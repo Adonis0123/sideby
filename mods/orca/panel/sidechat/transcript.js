@@ -1,0 +1,442 @@
+import { sidePhase } from '../shared.js'
+import { COMES } from './answer.js'
+import { FIX, fill, isDraft, SAID_MS } from './rules.js'
+
+// WHY: measured first text of these tools is 12 to 16 s, a whole answer up to 52 s (spec §3.64).
+const SLOW_TOOLS = ['grok', 'agy']
+const END_PX = 32
+
+export function createTranscript(side) {
+  const { el, text: t, familyName, morph, familyBadge, openHistory, copyText } = side.host
+  const { subject, current, chats, calm, look, ask } = side.state
+  const { icon, iconAct, copyShown, clockOf, seconds, actions, textButton, commandBox } = side.kit
+  const thread = el('div', { class: 'c-thread', role: 'log', tabindex: '-1', 'aria-live': 'off' })
+  const newest = el(
+    'button',
+    {
+      class: 'c-newest',
+      type: 'button',
+      tabindex: '-1',
+      title: t.newest,
+      'aria-label': t.newest,
+      onclick: () => toEnd(true),
+    },
+    icon('down', 16),
+  )
+  // WHY: one node for all redraws, so its short wait before it shows is not begun again.
+  const lookView = el(
+    'div',
+    { class: 'c-empty c-load', role: 'status' },
+    el('span', { class: 'c-spin', 'aria-hidden': 'true' }),
+    el('p', { class: 'state-desc' }, t.looking),
+  )
+
+  /** ADR-0150: one question with its answer. It stays on the page and is changed in place, so a long answer is not built again. */
+  function turnView() {
+    const q = el('div', { class: 'c-q' })
+    const by = el('div', { class: 'c-by' })
+    const said = el('span')
+    const line = el('div', { class: 'c-line' }, icon('terminal', 14), said)
+    const copy = iconAct('copy', t.copyQuestion, () => copyShown(copy, v.question))
+    const asked = el('div', { class: 'c-q-acts' }, copy)
+    const answer = el('div', {
+      class: 'msg assistant c-a',
+      onanimationend: (ev) => ev.target.classList.remove(...COMES),
+    })
+    const tail = el('div', { class: 'c-tail' })
+    const v = {
+      node: el('div', { class: 'c-turn' }, q, asked, el('div', { class: 'c-reply' }, by, line, answer, tail)),
+      q,
+      asked,
+      by,
+      line,
+      said,
+      answer,
+      tail,
+      blocks: [],
+      shown: 0,
+      length: 0,
+      arrivals: [],
+      drawn: [],
+    }
+    return v
+  }
+
+  function lineOf(turn, phase) {
+    const tool = (turn.excerpt?.running ?? []).join(', ')
+    if (phase === 'reading') return tool ? `${t.reading} · ${fill(t.runningTool, { tool })}` : t.reading
+    if (phase === 'slow') {
+      const family = side.answerer.accountOf(turn.account)?.family
+      return SLOW_TOOLS.includes(family) ? fill(t.slowTool, { tool: familyName(family) }) : t.slow
+    }
+    return tool ? fill(phase === 'streaming' ? t.runningTool : t.ranTool, { tool }) : ''
+  }
+
+  function putTurn(s, v, turn, isLast) {
+    const now = turn.sending ? 'reading' : sidePhase(turn, Date.now())
+    side.answer.takeAnswer(v, turn.answer ?? '', now === 'streaming', side.now.inView !== s)
+    // WHY: what stands below an answer waits for its last words, so it does not come above them and move.
+    const phase = v.shown < v.source.length ? 'streaming' : now
+    const growing = phase === 'reading' || phase === 'slow' || phase === 'streaming'
+    const asks = side.draft.askKey(turn)
+    if (v.asks !== asks) {
+      v.asks = asks
+      const items = side.all('item').flatMap((k) => (turn[k.id]?.length ? k.sent(turn[k.id], s) : []))
+      v.q.replaceChildren(...items, turn.question.trim())
+    }
+    v.question = turn.question
+    if (v.at !== turn.askedAt) {
+      v.at = turn.askedAt
+      v.asked.querySelector('time')?.remove()
+      v.asked.append(...[clockOf(turn.askedAt)].filter(Boolean))
+    }
+    v.node.classList.toggle('growing', growing)
+    const from = side.answerer.accountOf(turn.account)
+    morph(
+      v.by,
+      el(
+        'div',
+        { class: 'c-by' },
+        turn.account && familyBadge(from?.family ?? turn.account.split(':')[0], turn.account),
+        el('span', { class: 'c-by-name' }, turn.accountLabel ?? ''),
+        el(
+          'span',
+          { class: 'c-by-model' },
+          [turn.model, growing ? '' : seconds(turn.totalMs)].filter(Boolean).join(' · '),
+        ),
+      ),
+    )
+    const line = lineOf(turn, phase)
+    v.line.hidden = !line
+    if (v.said.textContent !== line) v.said.textContent = line
+    v.line.classList.toggle('wait', phase === 'reading' || phase === 'slow')
+    const about = { phase, growing, isLast }
+    morph(
+      v.tail,
+      el(
+        'div',
+        { class: 'c-tail' },
+        side.all('row').map((x) => x.draw(s, turn, about)),
+      ),
+    )
+  }
+  const row = (id, order, draw) => side.add('row', { id, order, draw })
+  const note = (key, text) => el('div', { class: 'c-note', key }, text)
+  row(
+    'now',
+    10,
+    (_s, _turn, { phase }) =>
+      phase === 'streaming' && el('div', { class: 'c-line wait', key: 'now' }, el('span', null, t.answering)),
+  )
+  // WHY: below the answer, so an answer that ends moves none of its lines.
+  row(
+    'unseen',
+    20,
+    (_s, turn, { growing }) =>
+      !growing &&
+      turn.answer &&
+      turn.unseen?.length > 0 &&
+      note('unseen', fill(t.unseen, { names: turn.unseen.join(', ') })),
+  )
+  row(
+    'cut',
+    30,
+    (_s, turn, { growing }) =>
+      !growing &&
+      turn.answer &&
+      turn.cut?.length > 0 &&
+      note('cut', fill(t.cutFiles, { names: turn.cut.join(', ') })),
+  )
+  row('stopped', 40, (_s, _turn, { phase }) => phase === 'stopped' && note('stopped', t.stopped))
+  row(
+    'problem',
+    50,
+    (s, turn, { phase, isLast }) =>
+      phase === 'failed' &&
+      (isLast || turn.answer) &&
+      side.problems.errorCard(s, {
+        code: turn.error?.choice ? 'who-changed' : turn.error?.code,
+        message: turn.error?.message,
+        command: turn.error?.command,
+        url: turn.error?.url,
+        question: turn.question,
+        ...side.draft.itemsOf(turn),
+        account: turn.account,
+        accountLabel: turn.accountLabel,
+        turn,
+        done: !isLast,
+      }),
+  )
+  row(
+    'acts',
+    60,
+    (s, turn, about) =>
+      !about.growing &&
+      (turn.answer || about.phase === 'stopped') &&
+      !(about.phase === 'failed' && turn.error?.code === 'not-saved' && about.isLast) &&
+      actions(side.all('act').map((x) => x.draw(s, turn, about))),
+  )
+  row(
+    'from',
+    70,
+    (_s, turn, { growing }) =>
+      !growing && turn.answer && turn.read && note('from', turn.read === 'whole' ? t.fromWhole : t.fromPart),
+  )
+  row(
+    'stop',
+    80,
+    (s, turn, { growing }) =>
+      growing &&
+      s.stopFailed === turn.id &&
+      el('div', { class: 'c-note warn', key: 'stop', role: 'alert' }, t.stopFailed),
+  )
+  side.add('act', {
+    id: 'copy',
+    order: 10,
+    draw(s, turn) {
+      const copied = s.copied === turn.id
+      return (
+        turn.answer &&
+        iconAct(
+          copied ? (s.copyFailed ? 'clear' : 'check') : 'copy',
+          copied ? (s.copyFailed ? t.copyFailed : t.copied) : t.copyAnswer,
+          () => void copyAnswer(s, turn),
+          { key: 'copy' },
+        )
+      )
+    },
+  })
+  side.add('act', {
+    id: 'again',
+    order: 20,
+    draw: (s, turn, { phase, isLast }) =>
+      phase === 'stopped' &&
+      isLast &&
+      textButton(t.again, () => void side.asking.retry(s, turn), {
+        key: 'again',
+        disabled: side.draft.held(s),
+      }),
+  })
+  side.add('act', {
+    id: 'time',
+    order: 90,
+    draw: (_s, turn) => clockOf(turn.askedAt && Date.parse(turn.askedAt) + (turn.totalMs ?? 0)),
+  })
+
+  /** WHY: an example is a whole question of its own; beside words or files it could only replace or leave them out. */
+  function drawExamples(s) {
+    for (const b of s.empty?.querySelectorAll('.c-example') ?? []) b.disabled = !side.draft.boxEmpty(s)
+  }
+  const emptyWords = () =>
+    side.tabs.stateOf(subject().session).tone === 'working' ? t.emptyText : t.emptyIdle
+  const emptyMark = () => el('div', { class: 'c-empty-mark', 'aria-hidden': 'true' }, icon('message', 24))
+  function empty() {
+    return el(
+      'div',
+      { class: 'c-empty', key: 'empty' },
+      emptyMark(),
+      el('div', { class: 'state-title' }, t.emptyTitle),
+      el('p', { class: 'state-desc c-empty-text' }, emptyWords()),
+      el(
+        'div',
+        { class: 'c-examples' },
+        [t.example1, t.example2, t.example3].map((q) =>
+          el(
+            'button',
+            {
+              class: 'c-example',
+              key: q,
+              type: 'button',
+              onclick: () => {
+                if (side.draft.boxEmpty(current())) void side.asking.send(current().id, { question: q })
+              },
+            },
+            q,
+          ),
+        ),
+      ),
+    )
+  }
+
+  function troubleView() {
+    const command = FIX[side.now.trouble]
+    const [title, text] = side.now.trouble === 'old' ? [t.oldTitle, t.oldText] : t.errors.lost
+    return el(
+      'div',
+      { class: 'c-empty', key: `trouble ${side.now.trouble}` },
+      emptyMark(),
+      el('div', { class: 'state-title' }, title),
+      el('p', { class: 'state-desc' }, text),
+      command && commandBox(command),
+      el(
+        'div',
+        { class: 'c-err-acts' },
+        el(
+          'button',
+          { class: 'btn btn-primary', type: 'button', onclick: () => void side.places.again() },
+          t.retry,
+        ),
+        !command &&
+          el('button', { class: 'btn', type: 'button', onclick: () => location.reload() }, t.reload),
+      ),
+    )
+  }
+
+  function chooseView() {
+    const rows = side.sessions.running()
+    return el(
+      'div',
+      { class: rows.length || side.places.ended().length ? 'c-choose' : 'c-empty', key: 'choose' },
+      rows.length
+        ? [
+            el('div', { class: 'state-title' }, t.chooseSession),
+            el('div', { class: 'c-list' }, rows.map(side.sessions.sessionRow)),
+          ]
+        : [
+            emptyMark(),
+            el('div', { class: 'state-title' }, t.noSessionTitle),
+            el('p', { class: 'state-desc' }, t.noSessionText),
+            el('button', { class: 'btn btn-primary', type: 'button', onclick: openHistory }, t.openHistory),
+          ],
+      side.places.ended().length > 0 &&
+        el(
+          'div',
+          { class: 'c-list' },
+          el('div', { class: 'c-list-h' }, t.ended),
+          side.places.ended().map(side.sessions.endedRow),
+        ),
+    )
+  }
+  function drawThread() {
+    const s = side.now.trouble ? null : current()
+    if (!s) {
+      thread._of = null
+      side.answer.settleAll(side.now.inView)
+      side.now.inView = null
+      if (side.now.trouble || !side.now.looking)
+        thread.replaceChildren(side.now.trouble ? troubleView() : chooseView())
+      else if (thread.firstElementChild !== lookView) thread.replaceChildren(lookView)
+      newest.classList.remove('on')
+      return
+    }
+    const chat = chats.get(s.id)
+    const all = chat?.turns ?? []
+    // WHY: a question asked again takes the place of the one that got no answer, instead of standing there twice.
+    const list = all.filter(
+      (x, i) => x.status !== 'failed' || x.answer || !all[i + 1] || !side.draft.sameAsk(all[i + 1], x),
+    )
+    if (s.sending) {
+      const last = list.at(-1)
+      if (last?.status === 'failed' && !last.answer && side.draft.sameAsk(last, s.sending)) list.pop()
+      list.push({ ...s.sending, id: 'sending', status: 'answering', sending: true })
+    }
+    const came = side.now.inView !== s
+    if (came) side.answer.settleAll(side.now.inView)
+    s.box ??= el('div', { class: 'c-turns' })
+    const nodes = []
+    if (chat?.omitted) nodes.push(el('div', { class: 'c-note' }, fill(t.omitted, { n: chat.omitted })))
+    for (const [i, turn] of list.entries()) {
+      let v = s.turns.get(turn.id)
+      if (!v) {
+        // WHY: the question on its way becomes the real one in place, so nothing on the page moves.
+        const waited = turn.id !== 'sending' && i === list.length - 1 ? s.turns.get('sending') : null
+        if (waited) s.turns.delete('sending')
+        v = waited ?? turnView()
+        s.turns.set(turn.id, v)
+      }
+      putTurn(s, v, turn, i === list.length - 1)
+      nodes.push(v.node)
+    }
+    if (s.error) nodes.push(side.problems.errorCard(s, s.error))
+    else if (s.unread && !chat?.turns) nodes.push(side.problems.errorCard(s, { ...s.unread, load: true }))
+    else if (s.gap) nodes.push(side.problems.errorCard(s, { code: 'gap', load: true }))
+    const reads = !list.length && !s.error && !isDraft(s.id) && !chat?.turns
+    if (!list.length && !s.error && !reads) {
+      s.empty ??= empty()
+      drawExamples(s)
+      s.empty.querySelector('.c-empty-text').textContent = emptyWords()
+      nodes.push(s.empty)
+    }
+    const stays = new Set(nodes)
+    for (const x of [...s.box.childNodes]) if (!stays.has(x)) x.remove()
+    // WHY: what stays is not taken off the page, or the words of an answer would fade in once more.
+    for (const [i, x] of nodes.entries()) {
+      const there = s.box.childNodes[i] ?? null
+      if (there !== x) s.box.insertBefore(x, there)
+    }
+    for (const id of [...s.turns.keys()]) if (!list.some((x) => x.id === id)) s.turns.delete(id)
+    side.now.inView = s
+    if (thread._of !== s) {
+      const old = thread._of && !calm() ? thread.firstElementChild : null
+      const top = thread.scrollTop
+      thread._of = s
+      thread.replaceChildren(s.box)
+      thread.scrollTop = s.stick ? thread.scrollHeight : (s.top ?? 0)
+      if (old) crossFade(old, top, side.now.parting)
+    } else if (s.stick) toEnd(false)
+    newest.classList.toggle('on', !s.stick)
+    side.sync.watch(s)
+    look(s.id)
+    if (came) side.tell('tab', s)
+  }
+  /**
+   * WHY: the old thread stays for the time the new one comes in, so no frame is empty. `apart` is for a side chat that
+   * was removed: what it said leaves first and the empty state comes after, since the two are words in the same place
+   * and would be read through each other.
+   */
+  function crossFade(old, top, apart) {
+    const ghost = el('div', { class: 'c-thread c-ghost', 'aria-hidden': 'true', inert: true }, old)
+    thread.after(ghost)
+    ghost.scrollTop = top
+    const move = { duration: apart ? 160 : 140, easing: 'ease-out' }
+    const turn = apart ? [{ opacity: 0, offset: 0.45 }] : []
+    ghost.animate([{ opacity: 1 }, ...turn, { opacity: 0 }], move).finished.then(
+      () => ghost.remove(),
+      () => ghost.remove(),
+    )
+    thread.firstElementChild.animate([{ opacity: 0 }, ...turn, { opacity: 1 }], move)
+  }
+  function toEnd(byUser) {
+    const s = thread._of
+    if (!s) return
+    s.stick = true
+    thread.scrollTo({ top: thread.scrollHeight, behavior: byUser && !calm() ? 'smooth' : 'instant' })
+  }
+
+  let frame = 0
+  /** WHY: pieces of several answers can come within one frame; the page is drawn once for all of them. */
+  function drawSoon() {
+    if (!side.now.shown || document.visibilityState === 'hidden') return
+    if (frame) return
+    frame = requestAnimationFrame(() => {
+      frame = 0
+      drawThread()
+    })
+  }
+
+  async function copyAnswer(s, turn) {
+    const got = await ask('copy', { chat: s.id, turn: turn.id })
+    // WHY: an answer that could not be saved is only here.
+    const done = got.copied || (await copyText(turn.answer))
+    s.copied = turn.id
+    s.copyFailed = !done
+    drawThread()
+    setTimeout(() => {
+      if (s.copied !== turn.id) return
+      s.copied = null
+      if (current() === s) drawThread()
+    }, SAID_MS)
+  }
+  function wire() {
+    thread.addEventListener('scroll', () => {
+      const s = thread._of
+      if (!s) return
+      // WHY: only going up means the user reads elsewhere; a box growing below also leaves the end for a frame.
+      const up = thread.scrollTop < (s.top ?? 0)
+      if (up || !s.stick) s.stick = thread.scrollHeight - thread.scrollTop - thread.clientHeight < END_PX
+      s.top = thread.scrollTop
+      newest.classList.toggle('on', !s.stick)
+    })
+  }
+  return { thread, newest, drawThread, toEnd, drawSoon, copyAnswer, drawExamples, wire }
+}

@@ -1,0 +1,67 @@
+# Side chat: where things are and how to add one
+
+`../sidechat.js` is only the door: it exports what the panel and its tests import. `view.js` builds one view: every part (`createTabs`, `createComposer`, …) gets the same `side` object and is reached through it as `side.<part>`; what `app.js` passes in is `side.host`, and the few flags that several parts write are `side.now`. What belongs to one side chat (its draft, who answers, a problem, the reading place) is in the `s` of its tab, so nothing depends on which tab is in front. The panel loads these files as they are: no build step, no package imports, only relative paths.
+
+## A new feature
+
+It lives in one folder, `features/<name>/`, and edits nothing else:
+
+| File | What it holds |
+| --- | --- |
+| `index.js` | `export default function <name>(side) { … }`, run once for each view after all parts are there and before the box is put together |
+| `text.js` | `export default { en: { … }, zh: { … } }`, the same keys in the same order; merged into `SIDE_TEXT`, so `side.host.text` has them. `errors` and `noWhole` are merged one level down. A key that is there already is refused |
+| `style.css` | classes start with `f-<name>-`. It is linked after the side chat's own styles and before `css/last.css`, which turns motion off for users who ask for that |
+
+`features.js`, `features-text.js` and `../index.html` name the folders. The ones there now are empty and wired already; only a feature with a new name adds a line to each of the three.
+
+Keep state inside the function, never at module level: one page can hold two views. A message to the worker goes through `side.state.ask(method, params)`. After every `await`, check that what you started from is still in its place. Nothing that arrives late may write `s.draft`. Call what `side` has, never put something of a feature on it.
+
+## The registry
+
+- `side.add(place, part)` puts a part in a place. `id` is its name there and must be its own; `order` sorts (50 when left out). Today's parts stand at 10, 20, 30 and so on, Send's key and button and the time at 90.
+- `side.all(place)` and `side.get(place, id)` read them. `side.on(moment, run)` hears a moment, `side.tell(moment, …)` says one. A listener that throws is logged and stops nothing.
+- A place or a moment that is not listed here throws.
+
+`s` is a tab's side chat, `a` who would answer (`null` when nobody), `turn` one question with its answer. `draw` runs often: it returns or changes nodes and starts nothing.
+
+| Place | What it is | Part |
+| --- | --- | --- |
+| `item` | a kind of thing a question carries beside its words, as `s[id]`, a list | below |
+| `tray` | a box above the question field | `{ id, order, at: 'over' \| 'box', node, draw(s, a) }`; `over` is above the frame of the box, `box` (as when left out) in it. `side.kit.fillBox(node, s, about, rows)` redraws and moves it only when `about` changed |
+| `tool` | a control beside Send, or in the line under the box | `{ id, order, at: 'box' \| 'under', node, draw?(s, a) }` |
+| `key` | a key pressed in the question field | `{ id, order, take(ev, s) }`; the first to return `true` has it. Not asked while an input method is composing. Enter sends at 90 |
+| `menu` | how `side.menus.openPop(id, rows, label, up)` places a popover | `{ id, over?(), under?(), align?: 'start' \| 'end', closed?() }`; `over` gives the button it stands above, `under` what it hangs from. The button that opens it needs `aria-haspopup="dialog"` and `side.menus.togglePop(id, open)`, or the press that should close it opens it again |
+| `attach` | a row of the `+` menu; with one row the button does it at once | `{ id, order, icon, label, run(), off?(s) }` |
+| `row` | a line under an answer | `{ id, order, draw(s, turn, { phase, growing, isLast }) }`, a node with a `key`, or nothing |
+| `act` | a button in the row of Copy | as `row` |
+| `icon` | a shape for `side.kit.icon(id)` | `{ id, path }`, 24 by 24, drawn as a line |
+| `problem` | what can be done about an error code; its words are `errors.<code>` in `text.js` | `{ id: code, cures: [names, the best first] }` |
+| `cure` | a button of a problem | `{ id: name, make(s, err), asks? }`; `make` returns `[label, run]`, or nothing when it cannot help now. `asks`: it asks again, so it waits for files on their way |
+
+| Moment | Said with | When |
+| --- | --- | --- |
+| `shown`, `hidden` | – | the Side chat tab is opened, left |
+| `tab` | `s` | another side chat is on screen |
+| `typed` | `s` | the user changed the question field |
+| `sent` | `s, turn` | sideby took the question |
+| `ended` | `chat, turn` | an answer ended, however it did; `turn` is undefined for a chat that was never opened here |
+
+### `item`
+
+`id` is the field in the draft, in the request, in a stored turn and in an error, so all four agree. Everything a draft goes through (sent, refused, taken back, moved to another tab, asked again, closed) loops over the kinds. All but `id` and `sent` can be left out:
+
+- `order`, `limit`, and `over`: fields set on `s` when a question that comes back brings more than `limit`
+- `placeholder`: the words of the empty field while the draft holds some; the last kind that has any wins
+- `fresh`: fields of `s` to set when the draft is emptied
+- `toAsk(list)`, `fromAsk(list)`: from the draft to the question and back
+- `toWire(list)`: what the request says. The worker and the bridge pass known fields only, so a new one must be let through there too
+- `idsOf(list)`: what makes two lists the same
+- `back(list, was)`: joins a refused question's list to what was added since
+- `still(list, s)`: what of an old question may be asked again
+- `waits(s)`: nothing is asked while it is true
+- `dropped(s, x)`: one that goes with its closed tab
+- `sent(list, s)`: its nodes in a question on screen
+
+### Settings
+
+`side.state.save(name, value)` keeps a small choice of a feature with the panel's settings and `side.state.saved(name)` reads it. All settings of the panel together have 64 KiB, and past that none is saved. Never the words of a question: they would outlive a removed side chat (ADR-0150). `side.host.openLink(url)` opens a web address outside Orca.

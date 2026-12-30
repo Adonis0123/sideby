@@ -1,0 +1,248 @@
+/* WHY: 96px are two lines of the question and the buttons; in a low panel a row of files and a quote have theirs too. It
+   grows as fast as a row that comes in (`MOVE_MS`), so the box never jumps ahead of what is in it. */
+.c-box {
+  --c-files-min: 0px;
+  --c-quotes-min: 0px;
+  display: flex;
+  flex-direction: column;
+  min-height: calc(96px + var(--c-files-min) + var(--c-quotes-min));
+  padding: 6px;
+  border: 1px solid var(--c-composer-line);
+  border-radius: var(--c-r-card);
+  background: var(--c-composer);
+  box-shadow: var(--c-shadow);
+  transition:
+    border-color 150ms var(--c-ease),
+    box-shadow 150ms var(--c-ease),
+    min-height 160ms ease-out;
+}
+
+@media (max-height: 560px) {
+  .c-box:has(.c-file-row) {
+    --c-files-min: 72px;
+  }
+
+  .c-box:has(.c-quote) {
+    --c-quotes-min: 38px;
+  }
+}
+
+.by-keys .c-box:has(> .c-input:focus) {
+  border-color: var(--c-ring);
+  box-shadow: 0 0 0 3px var(--sb-ring-halo);
+}
+
+.sb-side input:focus-visible {
+  border-color: var(--c-ring);
+}
+
+.sb-side input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--c-ring);
+  outline-offset: 1px;
+}
+
+.c-input {
+  flex: 0 100 auto;
+  width: 100%;
+  border: none;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--c-strong);
+  field-sizing: content;
+  scrollbar-width: thin;
+  min-height: 48px;
+  max-height: 160px;
+  padding: 4px 8px;
+}
+
+.c-input::placeholder {
+  color: var(--c-faint);
+}
+
+.c-tools {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.c-plus {
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin-right: auto;
+  padding: 0;
+  border: none;
+  border-radius: var(--c-r-md);
+  background: transparent;
+  color: var(--c-faint);
+  cursor: pointer;
+}
+
+.c-plus:hover,
+.c-plus[aria-expanded="true"] {
+  background: var(--sb-hover);
+  color: var(--sb-fg);
+}
+
+.c-plus.busy {
+  color: var(--sb-brand-text);
+}
+
+.c-who {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  height: 24px;
+  padding: 0 6px;
+  border: none;
+  border-radius: var(--c-r-md);
+  background: transparent;
+  font-size: var(--c-xs);
+  font-weight: 500;
+  color: var(--c-faint);
+  cursor: pointer;
+}
+
+.c-who:hover,
+.c-who[aria-expanded="true"] {
+  background: var(--sb-hover);
+}
+
+.c-who > .fam-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.c-who > .fam-icon > :is(svg) {
+  width: 12px;
+  height: 12px;
+}
+
+.c-unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.c-who.warn {
+  color: var(--sb-warn);
+}
+
+.c-who-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--c-fg);
+  white-space: nowrap;
+}
+
+.c-who-model {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.c-go {
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin-left: 6px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--sb-primary);
+  color: var(--sb-primary-fg);
+  cursor: pointer;
+}
+
+.c-go:disabled {
+  background: var(--c-off);
+  color: var(--c-soft);
+  cursor: default;
+}
+
+.c-go:hover:not(:disabled) {
+  background: var(--sb-primary-hover);
+}
+
+.c-go.busy {
+  background: var(--orca-secondary, var(--c-accent));
+  color: var(--orca-secondary-foreground, var(--c-text));
+}
+
+.c-go.busy > :is(svg) {
+  fill: currentColor;
+}
+
+.c-go.busy:disabled {
+  opacity: 0.5;
+}
+
+.c-go.busy:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--orca-secondary, var(--c-accent)) 80%, transparent);
+}
+
+.c-under {
+  flex: none;
+  display: flex;
+  height: 22px;
+  margin-top: 4px;
+}
+
+.c-whose {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 6px;
+  margin-left: 12px;
+  border: none;
+  border-radius: var(--c-r-sm);
+  background: transparent;
+  font-size: var(--c-2xs);
+  color: var(--c-faint);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.c-whose > :is(svg) {
+  flex-shrink: 0;
+}
+
+.c-whose:hover:not(:disabled) {
+  color: var(--c-fg);
+}
+
+.c-whose-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.c-whose-mode {
+  flex-shrink: 0;
+}
+
+.c-word {
+  display: inline-block;
+  max-width: 100%;
+  line-break: anywhere;
+}
+
+.c-input:focus-visible {
+  box-shadow: none;
+}
+
+.sb-side.bare .c-bar,
+.sb-side.bare .c-strip {
+  display: none;
+}

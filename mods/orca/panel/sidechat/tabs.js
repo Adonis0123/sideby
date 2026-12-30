@@ -1,0 +1,228 @@
+import { fill, isDraft, isRowOf, keyOf, MOVE_MS } from './rules.js'
+
+const EDGE_PX = 18
+const FADE_PX = 36
+
+export function createTabs(side) {
+  const { el, sessions, text: t, morph, familyBadge } = side.host
+  const { subject, wait, chats, answering, slotOf, calm } = side.state
+  const { icon, iconButton } = side.kit
+
+  const bar = el('div', { class: 'c-bar' })
+  const strip = el('div', { class: 'c-strip' })
+  const offerBox = el('div', { class: 'k-fold' })
+
+  const rowOf = (s) => sessions().find((r) => isRowOf(r, s))
+  const stateOf = (s) => {
+    const row = rowOf(s)
+    if (!row) return { word: t.endedWord, tone: '' }
+    if (row.status === 'busy') return { word: t.working, tone: 'working' }
+    if (row.status === 'needs-you') return { word: t.needsYou, tone: 'warn' }
+    return { word: '', tone: '' }
+  }
+
+  function drawBar() {
+    const s = subject()?.session
+    const state = s && stateOf(s)
+    morph(
+      bar,
+      el(
+        'div',
+        { class: 'c-bar' },
+        s &&
+          el(
+            'button',
+            {
+              class: 'c-subject',
+              key: side.now.at,
+              type: 'button',
+              title: `${s.title}\n${t.chooseSession}`,
+              'aria-haspopup': 'dialog',
+              'aria-expanded': String(side.now.open?.kind === 'subjects'),
+              onclick: () => side.menus.togglePop('subjects', side.sessions.openSubjects),
+            },
+            familyBadge(s.family, s.account),
+            el('span', { class: 'c-subject-title' }, s.title),
+            el('span', { class: 'c-subject-acct' }, s.accountLabel),
+            state.word &&
+              el(
+                'span',
+                { class: `c-state ${state.tone}`, title: state.word },
+                state.tone && el('span', { class: `status-dot ${state.tone}` }),
+                el('span', { class: 'c-state-word' }, state.word),
+              ),
+            elsewhere() &&
+              el('span', { class: 'c-fresh', role: 'img', 'aria-label': t.unread, title: t.unread }),
+            el('span', { class: 'c-chev', 'aria-hidden': 'true' }, icon('chevDown', 12)),
+          ),
+      ),
+    )
+  }
+  const elsewhere = () =>
+    [...wait].some((id) => chats.has(id) && keyOf(chats.get(id).session) !== side.now.at && !answering(id))
+
+  function drawOffer() {
+    const next = side.now.offer && !side.now.trouble ? side.now.offer : null
+    offerBox.classList.toggle('open', Boolean(next))
+    offerBox.inert = !next
+    // WHY: the line keeps its words while it folds away.
+    if (!next) return
+    morph(
+      offerBox,
+      el(
+        'div',
+        { class: 'k-fold open' },
+        el(
+          'div',
+          { class: 'k-fold-in' },
+          el(
+            'div',
+            { class: 'c-offer' },
+            el('span', { class: 'c-offer-text', title: next.title }, fill(t.frontNow, { title: next.title })),
+            el(
+              'button',
+              {
+                class: 'btn btn-sm',
+                type: 'button',
+                key: keyOf(next),
+                onclick: () => void side.places.openSubject(next),
+              },
+              t.frontGo,
+            ),
+          ),
+        ),
+      ),
+    )
+  }
+
+  const nameOf = (id) => (isDraft(id) ? draftName(slotOf(id)) || t.newTab : chats.get(id)?.title || t.newTab)
+  const draftName = (s) =>
+    s.sending?.question.trim() ||
+    s.error?.question?.trim() ||
+    (s.id !== subject()?.on && s.draft.trim().slice(0, 60))
+
+  function drawStrip() {
+    const sub = subject()
+    const tab = (id) => {
+      const s = slotOf(id)
+      const busy = s.sending || answering(id)
+      const fresh = !busy && wait.has(id) && sub.on !== id
+      const state = busy ? t.answering : fresh ? t.unread : ''
+      const alone = sub.tabs.length === 1 && isDraft(id)
+      return el(
+        'div',
+        { class: `c-tab${sub.on === id ? ' on' : ''}${alone ? ' alone' : ''}`, key: s.uid },
+        el(
+          'button',
+          {
+            class: 'c-tab-go',
+            type: 'button',
+            role: 'tab',
+            'aria-selected': String(sub.on === id),
+            title: nameOf(id),
+            'aria-label': [nameOf(id), state].filter(Boolean).join(', '),
+            onclick: () => side.places.pick(id),
+            onauxclick: (ev) => ev.button === 1 && side.places.close(id),
+          },
+          nameOf(id),
+        ),
+        el(
+          'span',
+          { class: 'c-tab-end' },
+          state && el('span', { class: busy ? 'c-spin' : 'c-fresh', 'aria-hidden': 'true' }),
+          el(
+            'button',
+            {
+              class: 'c-tab-x',
+              type: 'button',
+              title: t.closeTab,
+              'aria-label': `${t.closeTab}: ${nameOf(id)}`,
+              onclick: () => side.places.close(id),
+            },
+            icon('clear', 12),
+          ),
+        ),
+      )
+    }
+    morph(
+      strip,
+      el(
+        'div',
+        { class: 'c-strip' },
+        sub && el('div', { class: 'c-tabs', role: 'tablist' }, sub.tabs.map(tab)),
+        sub && iconButton('plus', t.newChat, () => side.places.fresh(), { key: 'new' }),
+        sub && el('span', { class: 'c-gap' }),
+        sub &&
+          iconButton('clock', t.allChats, () => side.menus.togglePop('chats', side.history.openChats), {
+            key: 'all',
+            'data-all': '',
+            'aria-haspopup': 'dialog',
+            'aria-expanded': String(side.now.open?.kind === 'chats'),
+          }),
+      ),
+    )
+    const on = strip.querySelector('.c-tab.on')
+    const name = on && `${on._key} ${nameOf(sub.on)}`
+    if (name !== strip._tab) {
+      strip._tab = name
+      if (on) follow()
+    }
+    drawEdges()
+  }
+  const tabsBox = () => strip.querySelector('.c-tabs')
+  const count = el('span', { class: 'c-count', 'aria-hidden': 'true', hidden: true })
+  function drawEdges() {
+    const box = tabsBox()
+    if (!box) return
+    const on = box.querySelector('.c-tab.on')
+    const before = on ? on.offsetLeft - box.scrollLeft : EDGE_PX
+    const after = on ? box.clientWidth - before - on.offsetWidth : EDGE_PX
+    // WHY: the tab in front is never faded while it fits; a narrow strip has less room for the fade beside it.
+    const room = (px) => `${px < 0 ? EDGE_PX : Math.min(px, FADE_PX)}px`
+    box.style.setProperty('--c-left', room(before))
+    box.style.setProperty('--c-right', room(after))
+    box.classList.toggle('more-left', box.scrollLeft > 1)
+    box.classList.toggle('more-right', box.scrollWidth - box.clientWidth - box.scrollLeft > 1)
+    // WHY: a narrow strip can show one tab only, so the list of chats says how many are open.
+    const n = box.scrollWidth - box.clientWidth > 1 ? String(box.childElementCount) : ''
+    if (count.textContent !== n) count.textContent = n
+    count.hidden = !n
+    const all = strip.querySelector('[data-all]')
+    if (all && count.parentNode !== all) all.append(count)
+  }
+  let followUntil = 0
+  /** WHY: a tab grows as it comes in, so the strip keeps it in sight on every frame until it has its size. */
+  function follow(atOnce = calm()) {
+    const going = followUntil > performance.now()
+    // WHY: a move in one step leaves nothing running that a later call could count on.
+    if (!atOnce) followUntil = performance.now() + MOVE_MS + 40
+    if (going) return
+    const from = tabsBox()?.scrollLeft ?? 0
+    const start = performance.now()
+    const step = () => {
+      const box = tabsBox()
+      const on = box?.querySelector('.c-tab.on')
+      if (!on) return
+      const right = on.nextElementSibling ? EDGE_PX : 0
+      const least = on.offsetLeft + on.offsetWidth + right - box.clientWidth
+      const left = Math.max(0, Math.min(EDGE_PX, box.clientWidth - on.offsetWidth - right))
+      const to = Math.max(0, Math.min(Math.max(box.scrollLeft, least), on.offsetLeft - left))
+      const k = atOnce ? 1 : Math.min(1, (performance.now() - start) / MOVE_MS)
+      const grows = on.getAnimations().length > 0
+      box.scrollLeft = grows ? to : from + (to - from) * (1 - (1 - k) ** 3)
+      drawEdges()
+      if (performance.now() < followUntil && !atOnce) requestAnimationFrame(step)
+      else {
+        box.scrollLeft = to
+        drawEdges()
+      }
+    }
+    step()
+  }
+  side.add('menu', { id: 'subjects' })
+  side.add('menu', { id: 'chats', under: () => strip })
+  function wire() {
+    strip.addEventListener('scroll', drawEdges, { capture: true, passive: true })
+  }
+  return { drawBar, bar, offerBox, strip, drawOffer, drawStrip, stateOf, rowOf, follow, wire }
+}

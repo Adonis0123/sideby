@@ -1,0 +1,231 @@
+.c-model {
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--sb-border);
+}
+
+.c-own {
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--sb-border);
+}
+
+.c-field,
+.c-effort {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  padding: 0 10px;
+  border: none;
+  border-radius: var(--c-r-sm);
+  background: transparent;
+  font-size: var(--c-s);
+  text-align: left;
+}
+
+.c-read > .c-effort {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
+.c-field {
+  cursor: pointer;
+}
+
+.c-field:hover {
+  background: var(--sb-hover);
+}
+
+.c-field-name {
+  flex-shrink: 0;
+  color: var(--c-soft);
+  font-size: var(--c-xs);
+  font-weight: 500;
+}
+
+.c-field-value {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.c-models {
+  max-height: 180px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.c-type {
+  width: calc(100% - 12px);
+  height: 28px;
+  margin: 2px 6px 6px;
+  padding: 0 8px;
+  border: 1px solid var(--sb-input-border);
+  border-radius: 6px;
+  background: var(--sb-surface);
+}
+
+.c-effort-fit {
+  position: relative;
+  flex: none;
+  display: grid;
+  max-width: 96px;
+  overflow: clip;
+  font-size: var(--c-xs);
+  font-weight: 500;
+}
+
+.c-effort-fit > [data-fit] {
+  grid-area: 1 / 1;
+  visibility: hidden;
+  white-space: nowrap;
+}
+
+.c-effort-fit > [data-fit]::before {
+  content: attr(data-fit);
+}
+
+.c-effort-now {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* WHY: one line with a stop for each level, as Orca Chat's: filled up to the thumb, which glides to where it is put. */
+.c-slide {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  touch-action: pan-y;
+  user-select: none;
+  cursor: pointer;
+  transition: --c-at 180ms var(--c-glide);
+}
+
+.c-slide.drags {
+  transition: none;
+}
+
+.c-slide::before,
+.c-slide::after,
+.c-stop::before {
+  content: "";
+  position: absolute;
+}
+
+.c-slide::before {
+  inset: 6px 0;
+  border-radius: 8px;
+  background:
+    linear-gradient(var(--sb-primary) 0 0) 0 0 / calc(11px + (100% - 22px) * var(--c-at) / var(--c-last)) 100%
+    no-repeat color-mix(in srgb, var(--sb-primary) 20%, transparent);
+}
+
+.c-slide::after {
+  top: 3px;
+  left: calc((100% - 22px) * var(--c-at) / var(--c-last));
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--sb-primary-fg);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--sb-primary) 40%, transparent),
+    0 1px 3px 0 rgb(0 0 0 / 0.1);
+  pointer-events: none;
+}
+
+.c-slide.none::before {
+  background: color-mix(in srgb, var(--sb-primary) 20%, transparent);
+}
+
+.c-slide:is(.none, .wait)::after {
+  visibility: hidden;
+}
+
+.c-slide.wait {
+  opacity: 0.5;
+}
+
+.c-seg {
+  display: flex;
+  flex: 1 0 auto;
+  justify-content: flex-end;
+  gap: 1px;
+  max-width: 100%;
+  min-height: 24px;
+}
+
+.c-seg.wait {
+  border-radius: 6px;
+  background: var(--sb-muted);
+}
+
+.c-seg-btn {
+  height: 24px;
+  padding: 0 6px;
+  border: none;
+  border-radius: var(--c-r-sm);
+  background: transparent;
+  color: var(--c-soft);
+  font-size: var(--c-xs);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.c-seg-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.c-seg-btn:hover:not(:disabled) {
+  background: var(--sb-hover);
+  color: var(--sb-fg);
+}
+
+.c-seg-btn.on {
+  background: var(--c-row-on);
+  color: var(--c-text);
+}
+
+.c-seg-btn.c-stop {
+  position: absolute;
+  top: 2px;
+  left: calc((100% - 22px) * var(--c-stop) / var(--c-last) - 1px);
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  font-size: 0;
+  cursor: pointer;
+}
+
+.c-stop::before {
+  inset: 10px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--sb-primary) 45%, transparent);
+  transition: background-color 180ms var(--c-ease);
+}
+
+.c-stop.past::before {
+  background: color-mix(in srgb, var(--sb-primary-fg) 70%, transparent);
+}
+
+.c-seg-btn.c-stop:focus-visible {
+  outline: 3px solid var(--c-ring);
+  outline-offset: 0;
+}
+
+.c-seg-btn.c-stop:hover {
+  background: transparent;
+}

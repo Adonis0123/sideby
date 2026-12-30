@@ -1,0 +1,133 @@
+.c-stage {
+  position: relative;
+  flex: 1 1 64px;
+  min-height: 0;
+  display: flex;
+}
+
+.c-thread {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden auto;
+  overflow-anchor: none;
+  padding: 40px calc(var(--c-gutter) + var(--c-inset)) 32px;
+  mask-image: linear-gradient(to top, transparent, black 24px);
+  scrollbar-width: thin;
+  outline: none;
+}
+
+.c-ghost {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.c-turns,
+.c-empty,
+.c-choose,
+.c-composer {
+  width: 100%;
+  max-width: var(--c-wide);
+  margin-inline: auto;
+}
+
+.c-turn + .c-turn {
+  margin-top: 16px;
+}
+
+.c-q {
+  width: fit-content;
+  max-width: 80%;
+  margin: 0 0 0 auto;
+  padding: 10px 14px;
+  border: 1px solid var(--c-user-line);
+  border-radius: var(--c-r-card);
+  background: var(--c-user);
+  color: var(--c-strong);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.c-q-acts {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  height: 26px;
+  margin: 0 -5px 18px 0;
+  /* WHY: a margin here would be a gap the pointer crosses on its way from the question, and the row would fade there. */
+  padding-top: 2px;
+}
+
+/* WHY: as in Orca Chat: what can be done with a message waits for the pointer or the keyboard, except under the newest
+   answer and where nothing can hover. */
+@media (hover: hover) {
+  .c-q-acts,
+  .c-turn:where(:not(:nth-last-child(1 of .c-turn:has(.c-acts)))) .c-acts {
+    opacity: 0;
+    transition: opacity 150ms var(--c-ease);
+  }
+
+  .c-q-acts:is(:hover, :has(:focus-visible)),
+  .c-q:hover + .c-q-acts,
+  .c-reply:is(:hover, :has(:focus-visible)) .c-acts {
+    opacity: 1;
+  }
+}
+
+.c-time {
+  padding-inline: 4px;
+  font-size: var(--c-xs);
+  color: var(--c-faint);
+}
+
+.c-by {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  color: var(--c-faint);
+}
+
+.c-by-model {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.c-by-name {
+  flex: none;
+}
+
+.c-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  margin-top: 8px;
+  color: var(--c-faint);
+}
+
+:where(.c-tail) > .c-line {
+  margin-top: 16px;
+}
+
+.c-line.wait::before {
+  content: "";
+  flex: 0 0 16px;
+  height: 16px;
+  background: var(--c-faint);
+  mask:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M21 12a9 9 0 1 1-6.219-8.56'/%3E%3C/svg%3E")
+    center / contain;
+  animation: sbSpin 1s linear infinite;
+}
+
+.c-line.wait > :is(svg) {
+  display: none;
+}
+
+.c-line.wait > :is(span) {
+  color: var(--c-fg);
+}

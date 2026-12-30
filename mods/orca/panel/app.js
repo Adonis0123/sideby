@@ -1100,6 +1100,8 @@ function loadPrefs(held) {
       /** ADR-0150: ids only: the side chats open as tabs by session, and those whose answer was not looked at yet. */
       sideTabs: sideTabsOf(raw.sideTabs),
       sideWait: Array.isArray(raw.sideWait) ? raw.sideWait.slice(-100) : [],
+      /** ADR-0150: small choices of a side chat's features, by feature; absent until one is made. */
+      sideMore: raw.sideMore && typeof raw.sideMore === 'object' ? raw.sideMore : undefined,
       /** ADR-0153: the AI the New session menu was left on. */
       startAi: typeof raw.startAi === 'string' ? raw.startAi : '',
       /** ADR-0141: which parts of the Skills list are open, by part, and the names used most last time. */
@@ -2007,15 +2009,24 @@ function buildShell() {
     kept: () => ({
       tabs: prefs.sideTabs,
       wait: prefs.sideWait,
+      more: prefs.sideMore,
     }),
-    keep: ({ tabs, wait }) => {
-      if (JSON.stringify([tabs, wait]) === JSON.stringify([prefs.sideTabs, prefs.sideWait])) return
+    keep: ({ tabs, wait, more }) => {
+      if (
+        JSON.stringify([tabs, wait, more]) ===
+        JSON.stringify([prefs.sideTabs, prefs.sideWait, prefs.sideMore])
+      )
+        return
       prefs.sideTabs = tabs
       prefs.sideWait = wait
+      prefs.sideMore = more
       savePrefs()
     },
     sessions: () => state.snapshot.sessions,
     openHistory: () => setMode('history'),
+    openLink: (href) => {
+      if (/^https?:\/\//i.test(href)) void orca?.shell?.openExternal?.(href)
+    },
     // ADR-0150, §3.64 item 19: the conversation in the reader can be quoted too.
     reading: (at) => {
       const box = at?.closest('.reader-msgs')

@@ -1,0 +1,220 @@
+.c-pop {
+  left: 8px;
+  right: 8px;
+  width: auto;
+  max-width: min(416px, calc(100% - 16px));
+  max-height: min(420px, calc(100% - 84px));
+  padding: 0;
+  border: 1px solid var(--c-float-line);
+  border-radius: var(--c-r-md);
+  background: var(--c-float);
+  backdrop-filter: blur(40px);
+  box-shadow: var(--c-float-shadow);
+  color: var(--orca-popover-foreground, var(--c-text));
+  scrollbar-width: thin;
+  transform: scale(0.95) translateY(-8px);
+}
+
+.c-pop.down {
+  transform-origin: top left;
+}
+
+.c-pop.up {
+  transform-origin: bottom right;
+  transform: scale(0.95) translateY(8px);
+}
+
+.c-pop.open {
+  transform: none;
+}
+
+.c-pop-who {
+  left: auto;
+  width: 416px;
+}
+
+.c-pop-add {
+  right: auto;
+  width: auto;
+  min-width: 190px;
+  transform-origin: bottom left;
+}
+
+.c-pop-add .c-item > :is(svg) {
+  flex-shrink: 0;
+  color: var(--sb-muted-fg);
+}
+
+.c-pop .c-kept-note {
+  padding-top: 6px;
+}
+
+.c-pop-chats {
+  left: auto;
+  width: min(340px, calc(100% - 16px));
+  transform-origin: top right;
+}
+
+.c-list-h {
+  padding: 6px 10px;
+  font-size: var(--c-xs);
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--c-soft);
+}
+
+.c-none {
+  margin: 0;
+  padding: 0 10px 6px;
+  font-size: var(--c-xs);
+  line-height: 16px;
+  color: var(--sb-muted-fg);
+}
+
+.c-pop .c-note {
+  padding: 0 10px 6px;
+  margin: 0;
+}
+
+.c-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 0 10px;
+  border: none;
+  border-radius: var(--c-r-sm);
+  background: transparent;
+  text-align: left;
+  font-size: var(--c-s);
+  cursor: pointer;
+}
+
+.c-pop :is(.c-item, .c-kept-row) {
+  border-radius: 0;
+}
+
+.c-item:has(.c-item-why) {
+  padding-block: 5px;
+}
+
+.c-item.on {
+  background: var(--c-row-on);
+}
+
+.c-item:disabled {
+  color: var(--sb-subtle-fg);
+  cursor: default;
+}
+
+.c-item:hover:not(:disabled) {
+  background: var(--sb-hover);
+}
+
+.c-pop :is(.c-item, .c-kept-row).on,
+.c-pop :is(.c-item, .c-field):hover:not(:disabled) {
+  background: var(--c-menu-on);
+}
+
+.c-pop .c-kept-row.on > .c-item,
+.c-pop:has(.c-item:hover:not(:disabled)) .c-item.on:not(:hover) {
+  background: transparent;
+}
+
+.c-item-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.c-item-why {
+  display: block;
+  margin-top: 1px;
+  font-size: var(--c-xs);
+  line-height: 16px;
+  white-space: normal;
+}
+
+.c-item:not(:disabled) .c-item-why {
+  color: var(--sb-muted-fg);
+}
+
+.c-news {
+  font-weight: 650;
+}
+
+.c-item-side {
+  flex-shrink: 0;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--c-xs);
+  color: var(--c-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.c-rail .c-item-side {
+  display: none;
+}
+
+.c-tick {
+  flex: 0 0 14px;
+  display: inline-flex;
+  color: var(--c-soft);
+}
+
+/* WHY: a removed side chat takes its whole row with it, a long way for the list below, so it goes at an even pace. */
+.c-kept.k-item {
+  transition-timing-function: ease-out;
+}
+
+.c-kept-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.c-kept-row.on {
+  border-radius: var(--c-r-sm);
+  background: var(--c-row-on);
+}
+
+.c-kept-row .ic-btn {
+  flex: none;
+  opacity: 0;
+}
+
+.c-kept:hover .ic-btn,
+.c-kept .ic-btn:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .c-kept-row .ic-btn,
+  .c-tab-x {
+    opacity: 1;
+  }
+}
+
+.c-sure {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 4px 8px 8px;
+  font-size: 11.5px;
+}
+
+.c-sure > :first-child {
+  flex: 1 1 150px;
+}
+
+.c-danger {
+  color: var(--sb-err);
+}
