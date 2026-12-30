@@ -139,6 +139,7 @@ export function createCode(side) {
         'aria-label': t.wrap,
         'aria-pressed': 'false',
         onclick: () => {
+          side.transcript.holdStill()
           const on = node.classList.toggle('wraps')
           wrap.setAttribute('aria-pressed', String(on))
           wrap.title = on ? (t.unwrap ?? t.wrap) : t.wrap

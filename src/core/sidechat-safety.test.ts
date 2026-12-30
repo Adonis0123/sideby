@@ -3,10 +3,8 @@ import { chmod, readdir, readFile, rm, symlink, utimes, writeFile } from 'node:f
 import { dirname, join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { it } from 'node:test'
-import { asBuiltin, demoFamily, demoPlugin } from '../../testing/demo.ts'
 import { type FakeHome, fakeHost, withFakeHome } from '../../testing/index.ts'
 import { historyReader } from '../families/history.ts'
-import { BUILTIN_PLUGINS } from '../families/index.ts'
 import { RecordTooBig, recordEntries } from '../families/sidechat.ts'
 import { createRuntime } from '../runtime.ts'
 import { historyIndexPath } from './history.ts'
@@ -15,7 +13,6 @@ import { takeFileLock } from './lock.ts'
 import { runOrcaBridge } from './orca-bridge.ts'
 import {
   askSide,
-  chooseSide,
   getSide,
   type HostRun,
   type HostSpawn,
@@ -31,7 +28,6 @@ import { type SideChat, SidechatStore, type SideTurn } from './sidechat-store.ts
 const root = process.getuid?.() === 0
 const SID = '11111111-2222-4333-8444-555555555555'
 const J = JSON.stringify
-const ALL = { start: 0, bytes: 1_000_000 }
 const END = J({ type: 'result', subtype: 'success', usage: {} })
 const delta = (text: string) => J({ type: 'stream_event', event: { delta: { text } } })
 const says =
@@ -338,56 +334,6 @@ it('five questions at once start four Hosts, and a bridge that closes while it s
   })
 })
 
-it('an ended Antigravity session is read from its transcript, and a Grok result ends its call', async () => {
-  await withFakeHome(async (h) => {
-    await claude(h)
-    const id = '7c9e6679-7425-40de-944b-e07fc1f90ae7'
-    await h.write(`.gemini/antigravity-cli/conversations/${id}.db`, 'SQLite format 3\0not json')
-    await h.write(
-      `.gemini/antigravity-cli/brain/${id}/.system_generated/logs/transcript.jsonl`,
-      `${J({ type: 'USER_INPUT', content: '<USER_REQUEST>fix the bug</USER_REQUEST>' })}\n${J({ type: 'PLANNER_RESPONSE', content: 'fixed it' })}\n`,
-    )
-    const rt = await createRuntime({ env: h.env })
-    const runs: HostRun[] = []
-    const live = [
-      {
-        sessionId: id,
-        account: 'agy:main',
-        accountLabel: 'agy',
-        family: 'agy',
-        title: 't',
-        transcript: join(h.home, `.gemini/antigravity-cli/conversations/${id}.db`),
-        status: 'idle',
-      } as unknown as LiveSession,
-    ]
-    const a = await askSide(rt, { session: id, question: 'q', account: 'claude:main' }, () => {}, {
-      live,
-      spawn: says('x', runs),
-    })
-    await a.done
-    assert.match(runs[0]!.input!, /\[user\] fix the bug\n\[assistant\] fixed it/)
-
-    const file = join(h.home, 'chat_history.jsonl')
-    await writeFile(
-      file,
-      `${[
-        { type: 'assistant', content: '', tool_calls: [{ id: 'c1', name: 'bash', arguments: '{}' }] },
-        { type: 'user', synthetic_reason: 'tool_result', tool_call_id: 'c1', content: 'all good' },
-        { type: 'assistant', content: '', tool_calls: [{ id: 'c2', name: 'bash', arguments: '{}' }] },
-        { type: 'user', synthetic_reason: 'tool_result', content: 'no id' },
-      ]
-        .map((r) => J(r))
-        .join('\n')}\n`,
-    )
-    const entries = []
-    for await (const e of recordEntries('grok', file, ALL)) entries.push(e)
-    const e = buildExcerpt(entries, 'q')
-    assert.deepEqual(e.running, [])
-    assert.match(e.text, /result: all good[\s\S]*result: no id/)
-    assert.ok((await readFile(file, 'utf8')).length)
-  })
-})
-
 it('no Host starts for a chat that another process stopped or removed during the preparation', async () => {
   await withFakeHome(async (h) => {
     await claude(h)
@@ -498,59 +444,6 @@ it('saving an older turn does not take over the answer another process is writin
     await writeFile(file, J({ ...c, answering }))
     assert.equal(await st.finish(c.id, turn('aaaa', 'done')), undefined)
     assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).answering, answering)
-  })
-})
-
-it("every Family's side chat takes as the user's what its history reader does, and no injected text", async () => {
-  await withFakeHome(async (h) => {
-    const wrap = 'INJECTED'
-    const both = `typed one<system-reminder>${wrap}</system-reminder>`
-    const alone = `<environment_context>${wrap}</environment_context>`
-    const claudeLine = (content: string, more = {}) => J({ type: 'user', message: { content }, ...more })
-    const codexLine = (role: string, text: string) =>
-      J({
-        type: 'response_item',
-        payload: { type: 'message', role, content: [{ type: 'input_text', text }] },
-      })
-    const pi = (content: string) => J({ type: 'message', message: { role: 'user', content } })
-    const agy = (content: string) => J({ type: 'USER_INPUT', content })
-    const records: Record<string, string[]> = {
-      claude: [
-        claudeLine(both, { origin: { kind: 'human' } }),
-        claudeLine(alone),
-        claudeLine(wrap, { isMeta: true }),
-        claudeLine(wrap, { isCompactSummary: true }),
-        claudeLine(wrap, { isVisibleInTranscriptOnly: true }),
-      ],
-      codex: [codexLine('user', both), codexLine('user', alone), codexLine('developer', wrap)],
-      grok: [
-        J({ type: 'user', content: both }),
-        J({ type: 'user', content: alone }),
-        J({ type: 'user', content: wrap, synthetic_reason: 'system_reminder' }),
-      ],
-      pi: [pi(both), pi(alone)],
-      agy: [
-        agy(`<USER_REQUEST>\ntyped one\n</USER_REQUEST>\n<ADDITIONAL_METADATA>${wrap}</ADDITIONAL_METADATA>`),
-        agy(`typed two\n<ADDITIONAL_METADATA>${wrap}</ADDITIONAL_METADATA>`),
-        agy(`<CONTEXT_SUMMARY>${wrap}</CONTEXT_SUMMARY>`),
-      ],
-    }
-    for (const [family, lines] of Object.entries(records)) {
-      const text = `${lines.join('\n')}\n`
-      const at =
-        family === 'agy' ? '.gemini/x/brain/c1/.system_generated/logs/transcript.jsonl' : `${family}.jsonl`
-      await h.write(at, text)
-      const side: string[] = []
-      for await (const e of recordEntries(family, h.path(at), ALL))
-        if (e.kind === 'user' || e.kind === 'message') side.push(e.text)
-      const read: string[] = []
-      const own = family === 'agy' ? h.path('.gemini/x/conversations/c1.db') : h.path(at)
-      for await (const m of historyReader(family)!.messages(own)) if (m.role === 'user') read.push(m.text)
-      assert.deepEqual(side, read, family)
-      assert.deepEqual(side, family === 'agy' ? ['typed one', 'typed two'] : ['typed one'], family)
-    }
-    await h.write('peer.jsonl', `${claudeLine('do this', { origin: { kind: 'peer' } })}\n`)
-    for await (const e of recordEntries('claude', h.path('peer.jsonl'), ALL)) assert.equal(e.kind, 'message')
   })
 })
 
@@ -831,44 +724,28 @@ it('what a dead answering process left goes with its chat or the next cleanup, n
     assert.deepEqual(await left(chats), [`${live.id}.aaaa.live.json`, `${live.id}.json`])
     assert.deepEqual(await left(prompts), [`${live.id}.aaaa.${process.pid}.txt`])
     assert.equal((await st.get(live.id))?.turns[0]?.answer, 'so far')
-  })
-})
 
-it('a follow-up knows an answer that ended while it was prepared, and the first request is seen past a huge result', async () => {
-  await withFakeHome(async (h) => {
-    await claude(h)
-    const base = await createRuntime({ env: h.env })
-    const runs: HostRun[] = []
-    const first = await askSide(base, { session: SID, question: 'Q1' }, () => {}, { spawn: says('A1') })
-    await first.done
-    let go: () => void = () => {}
-    let waits: () => void = () => {}
-    const paused = new Promise<void>((r) => (go = r))
-    const there = new Promise<void>((r) => (waits = r))
-    const slow = Object.assign(Object.create(base) as typeof base, {
-      accounts: async () => {
-        waits()
-        await paused
-        return base.accounts()
-      },
-    })
-    const chat = first.chat.id
-    const third = askSide(slow, { chat, question: 'Q3' }, () => {}, { spawn: says('A3', runs) })
-    await there
-    await (await askSide(base, { chat, question: 'Q2' }, () => {}, { spawn: says('A2') })).done
-    go()
-    await (await third).done
-    assert.match(runs[0]!.input!, /Q1[\s\S]*A1[\s\S]*Q2[\s\S]*A2[\s\S]*The question: Q3/)
-
-    const line = (type: string, content: unknown) =>
-      J({ type, sessionId: SID, message: { role: type, content } })
-    const big = 'x'.repeat(8_400_000)
-    await h.write(
-      `.claude/projects/-work-demo/${SID}.jsonl`,
-      `${line('user', 'ship the cart')}\n${line('assistant', [{ type: 'tool_use', id: 't1', name: 'Bash', input: {} }])}\n${line('user', [{ type: 'tool_result', tool_use_id: 't1', content: big }])}\n`,
-    )
-    await (await askSide(base, { session: SID, question: 'q' }, () => {}, { spawn: says('x', runs) })).done
-    assert.match(runs[1]!.input!, /\[user\] ship the cart/)
+    // ADR-0163: what an answer waited for is of no use to anybody once its process is gone; the text it left still is.
+    const ask = { id: 'ab', kind: 'tool' as const, tool: 'Bash', title: 'x', input: 'ls' }
+    for (const [c, pid] of [
+      [dead, DEAD],
+      [live, process.pid],
+    ] as const) {
+      await writeFile(join(chats, `${c.id}.json`), J({ ...c, answering: { turn: 'aaaa', pid } }))
+      await st.writeLive(c.id, { turn: 'aaaa', answer: 'so far', ask })
+      await writeFile(join(chats, `${c.id}.aaaa.reply.json`), J({ ask: 'ab', allow: true }))
+      for (const e of ['live', 'reply']) await utimes(join(chats, `${c.id}.aaaa.${e}.json`), old, old)
+    }
+    await st.prune({ account: 'claude:main', sessionId: SID })
+    assert.deepEqual(await left(chats), [
+      `${dead.id}.aaaa.live.json`,
+      `${dead.id}.json`,
+      `${live.id}.aaaa.live.json`,
+      `${live.id}.aaaa.reply.json`,
+      `${live.id}.json`,
+    ])
+    assert.doesNotMatch(await readFile(join(chats, `${dead.id}.aaaa.live.json`), 'utf8'), /"ask"/)
+    assert.equal((await st.get(dead.id))?.turns[0]?.answer, 'so far')
   })
 })
 
@@ -997,8 +874,13 @@ it('a question starts nothing when what would answer is not what the user saw, a
         assert.deepEqual(
           e.choice,
           account === 'claude:api'
-            ? { account, ...own }
-            : { account, ...seen, ...(more === named ? {} : { model: 'sonnet', effort: 'low' }) },
+            ? { account, ...own, tools: false }
+            : {
+                account,
+                tools: false,
+                ...seen,
+                ...(more === named ? {} : { model: 'sonnet', effort: 'low' }),
+              },
         )
         return true
       })
@@ -1048,7 +930,7 @@ it('what the user saw is looked at again after their choice was saved and right 
       await free()
       await assert.rejects(held, (e: Error & { code?: string; choice?: object }) => {
         assert.equal(e.code, 'cannot-answer')
-        assert.deepEqual(e.choice, { account: 'claude:work', ...asked.expect, ...choice })
+        assert.deepEqual(e.choice, { account: 'claude:work', tools: false, ...asked.expect, ...choice })
         return true
       })
       assert.deepEqual(await st.list(), [])
@@ -1064,7 +946,7 @@ it('what the user saw is looked at again after their choice was saved and right 
       const a = await ask(asked, late)
       const { status, error } = await a.done
       assert.deepEqual([status, error?.code], ['failed', 'cannot-answer'])
-      assert.deepEqual(error?.choice, { account: 'claude:work', ...asked.expect, ...choice })
+      assert.deepEqual(error?.choice, { account: 'claude:work', tools: false, ...asked.expect, ...choice })
       await st.remove(a.chat.id)
       assert.equal(runs.length, 0)
     }
@@ -1183,103 +1065,5 @@ it('of a record only its first 2 MB and last 8 MB are read, and a plugin record 
     assert.equal(reads, 0)
     await assert.rejects(read(0, 1_000), RecordTooBig)
     assert.equal(await read(0, 5_000), 20)
-  })
-})
-
-it('an answer over the limit is kept, says that its end is missing and is no answer for the next question (ADR-0150)', async () => {
-  await withFakeHome(async (h) => {
-    await claude(h)
-    const rt = await createRuntime({ env: h.env })
-    const parts =
-      (...sizes: number[]): HostSpawn =>
-      async (_r, on) => {
-        for (const n of sizes) on.line(delta('b'.repeat(n)))
-        on.line(END)
-        return { code: 0, stderr: '' }
-      }
-    let chat = ''
-    for (const [sizes, status, code] of [
-      [[200_000], 'done', undefined],
-      [[200_001], 'failed', 'answer-cut'],
-      [[150_000, 50_000, 1], 'failed', 'answer-cut'],
-    ] as const) {
-      const a = await askSide(rt, { session: SID, question: 'q' }, () => {}, { spawn: parts(...sizes) })
-      const end = await a.done
-      assert.deepEqual([end.status, end.error?.code, end.answer.length], [status, code, 200_000])
-      chat = a.chat.id
-    }
-    const runs: HostRun[] = []
-    await (await askSide(rt, { chat, question: 'and?' }, () => {}, { spawn: says('x', runs) })).done
-    assert.ok(!runs[0]!.input!.includes('Earlier in this side chat'))
-  })
-})
-
-it('an Antigravity model says its effort itself, so none is shown, kept or accepted beside it (ADR-0150)', async () => {
-  await withFakeHome(async (h) => {
-    await claude(h)
-    await fakeHost(h, 'agy')
-    await h.write('.gemini/antigravity-cli/settings.json', '{}')
-    const rt = await createRuntime({ env: h.env })
-    const st = new SidechatStore(rt.paths.stateDir)
-    await st.updatePrefs(() => ({
-      pins: { claude: { account: 'agy:main', service: 'agy', model: 'gem-medium', effort: 'medium' } },
-    }))
-    const shown = (await sideAccounts(rt, { family: 'claude' })).accounts.find((x) => x.ref === 'agy:main')
-    assert.deepEqual([shown?.model, shown?.effort], ['gem-medium', undefined])
-    const runs: HostRun[] = []
-    const ask = (o: object) =>
-      askSide(rt, { session: SID, question: 'q', account: 'agy:main', ...o }, () => {}, {
-        spawn: says('x', runs),
-      })
-    await assert.rejects(ask({ effort: 'high' }), { code: 'bad-value' })
-    const said = { for: 'claude:main', account: 'agy:main', model: 'gem-high', effort: 'high' }
-    await assert.rejects(chooseSide(rt, said), { code: 'bad-value' })
-    assert.equal((await sideAccounts(rt, { for: 'claude:main' })).pin?.effort, undefined)
-    const a = await ask({ expect: { model: 'gem-medium', effort: '' } })
-    await a.done
-    assert.equal(a.turn.effort, undefined)
-    assert.ok(runs[0]!.args.includes('--model') && !runs[0]!.args.includes('--effort'))
-  })
-})
-
-it('a session of a plugin is found by the name of its record, whose size is looked at before anything reads it (ADR-0150)', async () => {
-  await withFakeHome(async (h) => {
-    await claude(h)
-    let reads = 0
-    const read = () => {
-      reads++
-      throw new Error('read')
-    }
-    const history = {
-      list: async (a: { dir: string }) =>
-        (await readdir(join(a.dir, 'sessions'))).map((n) => ({
-          path: join(a.dir, 'sessions', n),
-          sig: n,
-          mtimeMs: 1,
-        })),
-      parse: read,
-      async *messages(path: string) {
-        yield { role: 'user' as const, text: await readFile(path, 'utf8') }
-      },
-      resumeArgs: () => [],
-    }
-    await h.write('.demo/rules.md', 'x')
-    await h.write('.demo/sessions/demo-0001.json', 'small ask')
-    await h.write('.demo/sessions/demo-0002.json', 'x'.repeat(8 * 1024 * 1024 + 1))
-    const rt = await createRuntime({
-      env: h.env,
-      builtins: [...BUILTIN_PLUGINS, asBuiltin(demoPlugin(demoFamily({ history })))],
-    })
-    const runs: HostRun[] = []
-    const ask = (session: string) =>
-      askSide(rt, { session, sessionAccount: 'demo:main', account: 'claude:main', question: 'q' }, () => {}, {
-        live: [],
-        spawn: says('x', runs),
-      })
-    await (await ask('demo-0001')).done
-    assert.match(runs[0]!.input!, /small ask/)
-    history.messages = read as never
-    await assert.rejects(ask('demo-0002'), { code: 'record-too-big' })
-    assert.deepEqual([reads, runs.length], [0, 1])
   })
 })

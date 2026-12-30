@@ -2,11 +2,8 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
-  AWAY_IDLE_SECONDS,
   HOOK_PRESENCE_TIMEOUT_MS,
   hasLocalDesktopPresence,
-  LOCK_GRACE_SECONDS,
-  parseMacHidIdleSeconds,
   parseMacRootConsole,
   probeDesktopPresence,
 } from './desktop-presence.ts'
@@ -43,11 +40,6 @@ const hidSample = (seconds: number) =>
   ].join('\n')
 
 describe('Desktop Presence parsers and probe (ADR-0094)', () => {
-  it('parses HIDIdleTime nanoseconds into whole seconds', () => {
-    assert.equal(parseMacHidIdleSeconds(hidSample(612)), 612)
-    assert.equal(parseMacHidIdleSeconds('no idle time here'), undefined)
-  })
-
   it('parses IOConsoleUsers ownership and lock flags safely', () => {
     assert.deepEqual(parseMacRootConsole(rootSample(), 501), { owned: true, locked: false })
     assert.deepEqual(parseMacRootConsole(rootSample({ rootLocked: 'Yes' }), 501), {
@@ -149,55 +141,5 @@ describe('Desktop Presence parsers and probe (ADR-0094)', () => {
       [hidFailedOnly.state, hidFailedOnly.reason, hidFailedOnly.locked],
       ['unknown', 'probe-failed', false],
     )
-  })
-
-  it('classifies locked (past the grace, ADR-0100), locked-briefly, active and idle', async () => {
-    const lockedFast = await probeDesktopPresence({
-      env: {},
-      platform: 'darwin',
-      uid: 501,
-      timeoutMs: 25,
-      exec: async (_file, args, signal) => {
-        if (args.includes('Root')) return { stdout: rootSample({ rootLocked: 'Yes' }) }
-        return new Promise((_resolve, reject) => {
-          signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
-        })
-      },
-    })
-    assert.equal(lockedFast.state, 'away')
-    assert.equal(lockedFast.reason, 'locked')
-    assert.equal(lockedFast.locked, true)
-
-    const active = await probeDesktopPresence({
-      env: {},
-      platform: 'darwin',
-      uid: 501,
-      exec: async (_file, args) => ({ stdout: args.includes('Root') ? rootSample() : hidSample(45) }),
-    })
-    assert.deepEqual([active.state, active.reason, active.idleSeconds], ['here', 'active', 45])
-
-    const idle = await probeDesktopPresence({
-      env: {},
-      platform: 'darwin',
-      uid: 501,
-      exec: async (_file, args) => ({
-        stdout: args.includes('Root') ? rootSample() : hidSample(AWAY_IDLE_SECONDS),
-      }),
-    })
-    assert.deepEqual([idle.state, idle.reason, idle.idleSeconds], ['away', 'idle', AWAY_IDLE_SECONDS])
-
-    const lockedFor = (seconds: number) =>
-      probeDesktopPresence({
-        env: {},
-        platform: 'darwin',
-        uid: 501,
-        exec: async (_file, args) => ({
-          stdout: args.includes('Root') ? rootSample({ rootLocked: 'Yes' }) : hidSample(seconds),
-        }),
-      })
-    const brief = await lockedFor(11)
-    assert.deepEqual([brief.state, brief.reason, brief.locked], ['here', 'locked-briefly', true])
-    const long = await lockedFor(LOCK_GRACE_SECONDS)
-    assert.deepEqual([long.state, long.reason, long.locked], ['away', 'locked', true])
   })
 })

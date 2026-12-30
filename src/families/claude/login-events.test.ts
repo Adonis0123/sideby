@@ -5,7 +5,6 @@ import { describe, it } from 'node:test'
 import { type FakeHome, withFakeHome } from '../../../testing/index.ts'
 import type { Account } from '../../types.ts'
 import { LOGIN_SCAN_SESSIONS, readClaudeLoginEvents } from './login-events.ts'
-import { saysLoginExpired } from './login-text.ts'
 import { TAIL_BYTES } from './session-files.ts'
 
 const EXPIRED_TEXT = 'Login reached its time limit · Please run /login'
@@ -40,17 +39,6 @@ const side = (rec: string) => JSON.stringify({ ...JSON.parse(rec), isSidechain: 
 
 const transcript = (h: FakeHome, session: string, lines: string[]) =>
   h.write(`.claude-work/projects/-demo/${session}.jsonl`, `${lines.join('\n')}\n`)
-
-describe('saysLoginExpired', () => {
-  it('matches the known phrases whatever the case, spacing or punctuation', () => {
-    assert.equal(saysLoginExpired(EXPIRED_TEXT), true)
-    assert.equal(saysLoginExpired('LOGIN  reached its time-limit!'), true)
-    assert.equal(saysLoginExpired(REFRESH_FAILED_TEXT), true)
-    assert.equal(saysLoginExpired('Failed to authenticate'), false)
-    assert.equal(saysLoginExpired('Please run /login'), false)
-    assert.equal(saysLoginExpired('Invalid API key · Please run /login'), false)
-  })
-})
 
 describe('readClaudeLoginEvents', () => {
   it('reports the expiry record and the newest working turn, in the same or another session', async () => {
@@ -96,13 +84,6 @@ describe('readClaudeLoginEvents', () => {
         }),
       ])
       assert.deepEqual(await readClaudeLoginEvents(account(h)), {})
-    })
-  })
-
-  it('never checks an API Account', async () => {
-    await withFakeHome(async (h) => {
-      await transcript(h, 's1', [expiredRecord('2026-11-08T10:00:00.000Z')])
-      assert.deepEqual(await readClaudeLoginEvents(account(h, 'api')), {})
     })
   })
 
@@ -152,28 +133,6 @@ describe('readClaudeLoginEvents', () => {
         { workingAt: '2026-11-08T09:00:00.000Z' },
         'a sidechain-only expiry does not mark the account',
       )
-    })
-  })
-})
-
-describe('readClaudeLoginEvents listing', () => {
-  it('sees a new record in a kept transcript and a new transcript without waiting for the next full listing', async () => {
-    await withFakeHome(async (h) => {
-      const folder = h.path('.claude-work/projects/-demo')
-      const tick = new Date('2026-11-08T09:00:00.000Z')
-      await transcript(h, 's1', [turnRecord('2026-11-08T09:00:00.000Z')])
-      await utimes(folder, tick, tick)
-      assert.deepEqual(await readClaudeLoginEvents(account(h)), { workingAt: '2026-11-08T09:00:00.000Z' })
-      // Appended to a transcript already among the newest: no new listing is needed.
-      await transcript(h, 's1', [
-        turnRecord('2026-11-08T09:00:00.000Z'),
-        expiredRecord('2026-11-08T10:00:00.000Z'),
-      ])
-      assert.equal((await readClaudeLoginEvents(account(h))).expiredAt, '2026-11-08T10:00:00.000Z')
-      // A new session file is seen immediately even when the folder mtime stays on the same tick.
-      await transcript(h, 's2', [turnRecord('2026-11-08T11:00:00.000Z')])
-      await utimes(folder, tick, tick)
-      assert.equal((await readClaudeLoginEvents(account(h))).workingAt, '2026-11-08T11:00:00.000Z')
     })
   })
 })

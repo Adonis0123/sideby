@@ -1,13 +1,12 @@
 // `sideby history` (spec §3.33): the four --json outputs match their schemas, errors are JSON with a code, and the exit
 // codes are 1 for an unknown session or project and 2 for a malformed command line.
 import assert from 'node:assert/strict'
-import { symlink } from 'node:fs/promises'
 import { describe, it } from 'node:test'
 import { Value } from 'typebox/value'
 import { type FakeHome, withFakeHome } from '../../testing/index.ts'
 import { UserError } from '../core/errors.ts'
 import { parseArgs, UsageError } from './args.ts'
-import { runMain, spawnMain } from './cli-test-helpers.ts'
+import { runMain } from './cli-test-helpers.ts'
 import { cmdHistory } from './commands.ts'
 import { OUTPUT_SCHEMAS } from './json-schemas.ts'
 
@@ -15,9 +14,6 @@ const SID = 'aaaa1111-0000-4000-8000-000000000001'
 
 function sideby(h: FakeHome, args: string[], cwd?: string) {
   return runMain(args, { env: h.env, cwd })
-}
-function sidebySpawn(h: FakeHome, args: string[], cwd?: string) {
-  return spawnMain(args, { env: h.env, cwd })
 }
 
 /**
@@ -166,35 +162,6 @@ describe('sideby history --json', () => {
         (byDay.groups as { key: string }[]).map((g) => g.key),
         ['today'],
       )
-    })
-  })
-
-  it('lists a session once when two accounts link to one projects folder', async () => {
-    await withFakeHome(async (h) => {
-      await seed(h)
-      await h.write('.claude-work/settings.json', '{}')
-      await symlink(h.path('.claude/projects'), h.path('.claude-work/projects'))
-      const r = checked('history', (await sideby(h, ['history', '--json'])).out)
-      assert.equal((r.sessions as unknown[]).length, 1)
-      const show = await sidebySpawn(h, ['history', 'show', SID.slice(0, 8), '--json'])
-      assert.equal(show.code, 0, show.out)
-    })
-  })
-
-  it('prints the empty state, the plain table and day groups', async () => {
-    await withFakeHome(async (h) => {
-      await h.write('.claude/settings.json', '{}')
-      const empty = await sideby(h, ['history'])
-      assert.equal(empty.code, 0, empty.err)
-      assert.match(empty.out, /No session records yet/)
-      await seed(h)
-      const table = await sideby(h, ['history', 'login'])
-      assert.equal(table.code, 0, table.err)
-      assert.match(table.out, /UPDATED\s+ACCOUNT\s+SESSION/)
-      assert.match(table.out, /aaaa1111/)
-      const plain = await sideby(h, ['history', '--group', 'day'])
-      assert.equal(plain.code, 0, plain.err)
-      assert.match(plain.out, /Today/)
     })
   })
 

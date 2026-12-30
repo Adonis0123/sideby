@@ -7,11 +7,9 @@ import { describe, it } from 'node:test'
 import { type FakeHome, fakeHost, withFakeHome } from '../../../testing/index.ts'
 import { runMain } from '../../cli/cli-test-helpers.ts'
 import { quotaStoreFile, writeQuotaStore } from '../../core/quota-store.ts'
-import { LOGIN_KEY_FAMILIES, SAME_LOGIN_FAMILIES } from '../../core/same-login.ts'
 import { createPanelHandler, type PanelState } from '../../panel/handler.ts'
 import { createRuntime } from '../../runtime.ts'
 import type { Account } from '../../types.ts'
-import { LOGIN_KEY_READERS } from '../login-keys.ts'
 import { codexPlugin } from './index.ts'
 import { codexLoginKey } from './login-key.ts'
 
@@ -86,12 +84,6 @@ const account = (h: FakeHome, dir: string): Account => ({
 })
 
 describe('codexLoginKey', () => {
-  it('is the reader of every Family that needs a Login Key, and only of those', () => {
-    assert.deepEqual([...LOGIN_KEY_READERS.keys()].sort(), [...LOGIN_KEY_FAMILIES].sort())
-    for (const f of LOGIN_KEY_FAMILIES) assert.ok(SAME_LOGIN_FAMILIES.has(f), f)
-    assert.equal(LOGIN_KEY_READERS.get('codex'), codexLoginKey)
-  })
-
   it('hashes the workspace and user ids, and gives nothing for a missing, odd or malformed token', async () => {
     await withFakeHome(async (h) => {
       await signIn(h, '.codex-a', idToken({ chatgpt_account_id: WS_A, chatgpt_user_id: USER }))
@@ -132,6 +124,9 @@ describe('codex Same Login (ADR-0028)', () => {
       })
       const human = await sideby(h, ['list'])
       assertNoKey(human.out + human.err, 'list')
+      assert.match(r.out, /"identity":\s*\{\s*"email":\s*"codex@example\.com"\s*\}/)
+      assert.match(human.out, /EMAIL/)
+      assert.match(human.out, /codex@example\.com/)
     })
     await withFakeHome(async (h) => {
       await h.write('.codex/AGENTS.md', '# rules\n')

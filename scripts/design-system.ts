@@ -13,7 +13,7 @@ import { type PanelThemeTokens, resolveTheme, THEME_TOKENS } from '../src/panel/
 import { BUILTIN_THEMES } from '../src/panel/themes.ts'
 
 const ROOT = resolve(import.meta.dirname, '..')
-export const SOURCE_DIR = join(ROOT, 'design-system')
+const SOURCE_DIR = join(ROOT, 'design-system')
 export const OUT_DIR = join(SOURCE_DIR, 'dist')
 
 type Value = string | Record<string, string>
@@ -39,7 +39,7 @@ function declarations(body: string): Map<string, string> {
 }
 
 /** The declarations of the first rule whose selector is exactly `selector`. */
-export function ruleOf(css: string, selector: string): Map<string, string> {
+function ruleOf(css: string, selector: string): Map<string, string> {
   const re = new RegExp(`(^|\\n)${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\{([^}]*)\\}`)
   const m = re.exec(css)
   if (!m)
@@ -50,7 +50,7 @@ export function ruleOf(css: string, selector: string): Map<string, string> {
 }
 
 /** The Panel's built-in tokens: the light block (`:root`) and the dark block (`:root[data-theme=dark]`). */
-export function rootTokens(): { light: Map<string, string>; dark: Map<string, string> } {
+function rootTokens(): { light: Map<string, string>; dark: Map<string, string> } {
   const css = tokenStyles(resolveTheme(undefined))
   const light = /^:root \{([^}]*)\}/.exec(css)
   const dark = /:root\[data-theme=dark\] \{([^}]*)\}/.exec(css)
@@ -71,7 +71,7 @@ function colorKeys(): (keyof PanelThemeTokens)[] {
 }
 
 /** The CSS variables the system defines from tokens.json. */
-export function tokenVars(): Set<string> {
+function tokenVars(): Set<string> {
   const names = [
     ...colorKeys().map((k) => THEME_TOKENS[k].slice(2)),
     ...SPACING,
@@ -86,7 +86,7 @@ export function tokenVars(): Set<string> {
  * What components/bundle.css holds: the Panel's rules, after a `:root` block with the variables they read that are
  * no token of the system (font stacks, sizes, weights, the focus outline, spark colors), at their light values.
  */
-export function bundleCss(): string {
+function bundleCss(): string {
   const tokens = tokenStyles(resolveTheme(undefined))
   const all = pageStyles()
   if (!all.startsWith(tokens))

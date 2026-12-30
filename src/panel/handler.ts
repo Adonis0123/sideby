@@ -2529,7 +2529,8 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
     writes?: (body: Record<string, unknown>) => boolean
     /** False runs it beside the write queue: a slow read or a probe must not hold other changes back. */
     queued?: boolean
-    run(body: Record<string, unknown>, gone: AbortSignal): Promise<unknown>
+    /** `came`: when the request arrived, before its body was read (ADR-0163). */
+    run(body: Record<string, unknown>, gone: AbortSignal, came: number): Promise<unknown>
   }
   /**
    * A change of one key in Claude's settings files that the page showed file by file before the user confirmed
@@ -3256,7 +3257,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           return { sessions, tabs, problems: listed.problems, home }
         })
         const { sessions, tabs, problems, home } = raw
-        const side = sideChats.marks()
+        const side = await sideChats.marks()
         return {
           sessions: sessions.map(
             // WHY: explicit field allowlist keeps server-only `orcaSessionId` out of the browser Panel (ADR-0088, ADR-0039 item 7).
@@ -5066,6 +5067,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
   }
 
   const handle = async (req: IncomingMessage, res: ServerResponse): Promise<boolean> => {
+    const came = Date.now()
     let reqUrl: URL
     try {
       reqUrl = new URL(req.url ?? '/', 'http://x')
@@ -5329,10 +5331,10 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
       const gone = new AbortController()
       res.once('close', () => gone.abort())
       const result = await (route.queued === false
-        ? route.run(body, gone.signal)
+        ? route.run(body, gone.signal, came)
         : serial(() => {
             if (isWrite) rtInFlight = null
-            return route.run(body, gone.signal)
+            return route.run(body, gone.signal, came)
           }))
       // A change may concern an Account whose read began before it: the next state reads again.
       if (isWrite) invalidateReads()

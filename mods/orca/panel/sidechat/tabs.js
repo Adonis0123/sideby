@@ -2,10 +2,11 @@ import { fill, isDraft, isRowOf, keyOf, MOVE_MS } from './rules.js'
 
 const EDGE_PX = 18
 const FADE_PX = 36
+const FOLLOW_MS = 3_000
 
 export function createTabs(side) {
   const { el, sessions, text: t, morph, familyBadge } = side.host
-  const { subject, wait, chats, answering, slotOf, calm } = side.state
+  const { subject, wait, chats, answering, asking, slotOf, calm } = side.state
   const { icon, iconButton } = side.kit
 
   const bar = el('div', { class: 'c-bar' })
@@ -52,14 +53,19 @@ export function createTabs(side) {
                 el('span', { class: 'c-state-word' }, state.word),
               ),
             elsewhere() &&
-              el('span', { class: 'c-fresh', role: 'img', 'aria-label': t.unread, title: t.unread }),
+              (elsewhere() === 'needs'
+                ? el('span', { class: 'c-needs', role: 'img', 'aria-label': t.needsYou, title: t.needsYou })
+                : el('span', { class: 'c-fresh', role: 'img', 'aria-label': t.unread, title: t.unread })),
             el('span', { class: 'c-chev', 'aria-hidden': 'true' }, icon('chevDown', 12)),
           ),
       ),
     )
   }
-  const elsewhere = () =>
-    [...wait].some((id) => chats.has(id) && keyOf(chats.get(id).session) !== side.now.at && !answering(id))
+  const elsewhere = () => {
+    const away = [...chats.values()].filter((c) => keyOf(c.session) !== side.now.at).map((c) => c.id)
+    if (away.some(asking)) return 'needs'
+    return away.some((id) => wait.has(id) && !answering(id)) ? 'fresh' : ''
+  }
 
   function drawOffer() {
     const next = side.now.offer && !side.now.trouble ? side.now.offer : null
@@ -107,7 +113,8 @@ export function createTabs(side) {
       const s = slotOf(id)
       const busy = s.sending || answering(id)
       const fresh = !busy && wait.has(id) && sub.on !== id
-      const state = busy ? t.answering : fresh ? t.unread : ''
+      const needs = Boolean(asking(id))
+      const state = needs ? t.needsYou : busy ? t.answering : fresh ? t.unread : ''
       const alone = sub.tabs.length === 1 && isDraft(id)
       return el(
         'div',
@@ -129,7 +136,8 @@ export function createTabs(side) {
         el(
           'span',
           { class: 'c-tab-end' },
-          state && el('span', { class: busy ? 'c-spin' : 'c-fresh', 'aria-hidden': 'true' }),
+          state &&
+            el('span', { class: needs ? 'c-needs' : busy ? 'c-spin' : 'c-fresh', 'aria-hidden': 'true' }),
           el(
             'button',
             {
@@ -188,6 +196,8 @@ export function createTabs(side) {
     const n = box.scrollWidth - box.clientWidth > 1 ? String(box.childElementCount) : ''
     if (count.textContent !== n) count.textContent = n
     count.hidden = !n
+    // WHY: ADR-0163: a tab that waits for the user can be one there is no room for.
+    count.classList.toggle('needs', Boolean(subject()?.tabs.some((id) => asking(id))))
     const all = strip.querySelector('[data-all]')
     if (all && count.parentNode !== all) all.append(count)
   }
@@ -209,10 +219,12 @@ export function createTabs(side) {
       const left = Math.max(0, Math.min(EDGE_PX, box.clientWidth - on.offsetWidth - right))
       const to = Math.max(0, Math.min(Math.max(box.scrollLeft, least), on.offsetLeft - left))
       const k = atOnce ? 1 : Math.min(1, (performance.now() - start) / MOVE_MS)
-      const grows = on.getAnimations().length > 0
+      // WHY: a panel that is just opening can start these moves late, all tabs at once; the end is known only after them.
+      const grows = [...box.children].some((x) => x.getAnimations().length > 0)
       box.scrollLeft = grows ? to : from + (to - from) * (1 - (1 - k) ** 3)
       drawEdges()
-      if (performance.now() < followUntil && !atOnce) requestAnimationFrame(step)
+      const more = performance.now() < followUntil || (grows && performance.now() - start < FOLLOW_MS)
+      if (more && !atOnce) requestAnimationFrame(step)
       else {
         box.scrollLeft = to
         drawEdges()
@@ -225,5 +237,5 @@ export function createTabs(side) {
   function wire() {
     strip.addEventListener('scroll', drawEdges, { capture: true, passive: true })
   }
-  return { drawBar, bar, offerBox, strip, drawOffer, drawStrip, stateOf, rowOf, follow, wire }
+  return { drawBar, bar, offerBox, strip, drawOffer, drawStrip, nameOf, stateOf, rowOf, follow, wire }
 }

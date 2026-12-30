@@ -1181,6 +1181,46 @@ const SidePinJson = Type.Object(
   },
   { description: 'Who the user chose to answer; without a model, that of the session or the default.' },
 )
+const SideStepJson = Type.Object(
+  {
+    id: Str,
+    kind: Type.Union([Type.Literal('tool'), Type.Literal('note')]),
+    tool: Type.Optional(Str),
+    title: Type.String({ description: 'What it does in one line; for a note, the words themselves.' }),
+    input: Type.Optional(Type.String({ description: 'What the tool was given, or its beginning.' })),
+    result: Type.Optional(Type.String({ description: 'The beginning of what it gave.' })),
+    status: Type.Union(
+      ['running', 'done', 'failed', 'denied'].map((s) => Type.Literal(s)),
+      { description: '`running` in an answer that ended: it did not come to its end.' },
+    ),
+  },
+  {
+    description:
+      'One thing an answer did, or words it wrote before it went on (ADR-0163); what looks like a key is taken out.',
+  },
+)
+const SideAskJson = Type.Object(
+  {
+    id: Str,
+    kind: Type.Union([Type.Literal('tool'), Type.Literal('question')]),
+    tool: Str,
+    title: Str,
+    input: Type.Optional(Type.String({ description: 'What the tool would be given.' })),
+    reason: Type.Optional(Type.String({ description: "The tool's own word for why it asks." })),
+    questions: Type.Optional(
+      Type.Array(
+        Type.Object({
+          id: Str,
+          question: Str,
+          header: Type.Optional(Str),
+          multiSelect: Type.Optional(Type.Boolean()),
+          options: Type.Array(Type.Object({ id: Str, label: Str, description: Type.Optional(Str) })),
+        }),
+      ),
+    ),
+  },
+  { description: 'What an answer waits for: a yes of the user, or their answers (ADR-0163).' },
+)
 const SideTurnJson = Type.Object({
   id: Str,
   question: Str,
@@ -1230,14 +1270,29 @@ const SideTurnJson = Type.Object({
     ),
   ),
   read: Type.Optional(SideReadJson),
+  tools: Type.Optional(
+    Type.Boolean({ description: 'This answer may use the tools of the session (ADR-0163).' }),
+  ),
+  mode: Type.Optional(
+    Type.String({ description: 'With `tools`: the permission mode it runs in, such as default or plan.' }),
+  ),
+  toolsWhy: Type.Optional(
+    Type.Literal('folder-gone', { description: 'No tools: the folder of the session is gone.' }),
+  ),
+  steps: Type.Optional(Type.Array(SideStepJson)),
+  stepsLeftOut: Type.Optional(Type.Integer({ description: 'How many of the first steps are not kept.' })),
+  ask: Type.Optional(SideAskJson),
   usage: Type.Optional(
     Type.Object({
       inputTokens: Type.Integer(),
       outputTokens: Type.Integer(),
       cachedTokens: Type.Optional(
         Type.Integer({
-          description: 'With `read: whole`: how many of the input tokens came from the cache.',
+          description: 'With `read: whole` or `tools`: how many of the input tokens came from the cache.',
         }),
+      ),
+      cold: Type.Optional(
+        Type.Boolean({ description: 'With `tools`: the first request found little in the cache.' }),
       ),
     }),
   ),
@@ -1259,6 +1314,7 @@ const SideTurnJson = Type.Object({
             effort: Str,
             // WHY: ADR-0156: a refusal kept by an earlier version has none.
             read: Type.Optional(SideReadJson),
+            tools: Type.Optional(Type.Boolean()),
           },
           { description: 'With `cannot-answer`: what would answer now, after it changed.' },
         ),
@@ -1304,6 +1360,9 @@ const SideChatJson = Type.Object(
     turns: Type.Array(SideTurnJson),
     kept: Type.Optional(SideKeptJson),
     keptRev: Type.Integer({ description: 'Goes up with every change of `kept`; `--rev` takes it.' }),
+    asking: Type.Optional(
+      Type.Literal(true, { description: 'In a list: its answer waits for the user (ADR-0163).' }),
+    ),
   },
   { description: 'A side chat (spec §3.64, ADR-0150).' },
 )
@@ -2808,6 +2867,19 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
           ),
         ),
       }),
+      Type.Object({
+        schemaVersion: Version,
+        type: Type.Literal('step'),
+        chat: Str,
+        turn: Str,
+        step: Type.Optional(SideStepJson),
+        oldest: Type.Optional(
+          Type.String({
+            description: 'The first step still kept; those before it went. Absent when none is kept.',
+          }),
+        ),
+        stepsLeftOut: Type.Integer({ description: 'How many of the first steps went so far.' }),
+      }),
       Type.Object({ schemaVersion: Version, type: Type.Literal('end'), chat: Str, turn: SideTurnJson }),
     ],
     { title: 'sideby sidechat ask --json (one object per line)' },
@@ -2819,6 +2891,22 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
   'sidechat-show': Type.Object(
     { schemaVersion: Version, chat: SideChatJson },
     { title: 'sideby sidechat show --json' },
+  ),
+  'sidechat-reply': Type.Object(
+    {
+      schemaVersion: Version,
+      chat: Str,
+      turn: Str,
+      ask: SideAskJson,
+      taken: Type.Boolean(),
+      allow: Type.Optional(Type.Boolean({ description: 'With `taken`: what was answered.' })),
+      code: Type.Optional(
+        Type.Literal('needs-user', {
+          description: 'Nothing was taken: only a person at a terminal, or in a panel, can say yes.',
+        }),
+      ),
+    },
+    { title: 'sideby sidechat reply --json' },
   ),
   'sidechat-stop': Type.Object(
     {
@@ -2888,6 +2976,10 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
           family: Str,
           familyTitle: Str,
           canAnswer: Type.Boolean(),
+          tools: Type.Boolean({
+            description:
+              'Its answer can use the tools of the session (ADR-0163): Claude Code, for a session of its own service.',
+          }),
           why: Type.Optional(Type.String({ description: 'Why it cannot answer.' })),
           code: Type.Optional(
             Type.String({ description: '`why` as a code: not-signed-in, no-safe-way or api-unsupported.' }),
@@ -2906,6 +2998,12 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
           model: Type.Optional(Str),
           effort: Type.Optional(Str),
         }),
+      ),
+      mode: Type.Optional(
+        Type.String({ description: 'With --session: its permission mode, which an answer with tools gets.' }),
+      ),
+      toolsWhy: Type.Optional(
+        Type.Literal('folder-gone', { description: 'No tools: the folder of the session is gone.' }),
       ),
       pin: Type.Optional(SidePinJson),
       follow: Type.Optional(

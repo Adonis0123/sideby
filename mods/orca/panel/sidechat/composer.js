@@ -124,7 +124,7 @@ export function createComposer(side) {
     if (side.shell.foot.hidden) return
     const a = side.answerer.answerer(s)
     for (const x of side.all('tray')) x.draw(s, a)
-    side.transcript.drawExamples(s)
+    side.transcript.drawEmpty(s)
     if (input._of !== s) {
       input._of = s
       input.value = s.draft

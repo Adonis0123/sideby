@@ -1,6 +1,6 @@
 // Regression tests for the Codex acceptance review (2026-10-05): every finding has a test here or next to it.
 import assert from 'node:assert/strict'
-import { lstat, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { asBuiltin, demoFamily, demoPlugin, seedDemoMain } from '../../testing/demo.ts'
@@ -8,7 +8,7 @@ import { snapshot, withFakeHome } from '../../testing/index.ts'
 import { claudeStatusline, redactLine, statusLineDiff, unifiedDiff } from '../quota/claude-statusline.ts'
 import { createRuntime } from '../runtime.ts'
 import type { Plugin } from '../types.ts'
-import { assertInside, writeFileAtomic, writeIfUnchanged } from './fs-safe.ts'
+import { assertInside, fileHash, writeFileAtomic, writeIfUnchanged } from './fs-safe.ts'
 
 const SECRET = 'FAKE-SECRET-VALUE-4242'
 
@@ -80,6 +80,20 @@ describe('conditional writes', () => {
       assert.deepEqual(await readdir(h.home), ['f.json'])
       assert.equal(await writeIfUnchanged(p, 'not-the-hash', 'three'), false)
       assert.equal(await readFile(p, 'utf8'), 'one')
+      // I02: a stale hash is refused before anything is created, so a folder that takes no new file is fine.
+      await chmod(h.home, 0o500)
+      try {
+        assert.equal(await writeIfUnchanged(p, 'not-the-hash', 'three'), false)
+      } finally {
+        await chmod(h.home, 0o700)
+      }
+      // I03: the Host saves the file while the new content is being written.
+      const racing = (async function* () {
+        await writeFile(p, 'host save')
+        yield 'three'
+      })()
+      assert.equal(await writeIfUnchanged(p, await fileHash(p), racing as never), false)
+      assert.equal(await readFile(p, 'utf8'), 'host save')
     })
     await withFakeHome(async (h) => {
       const p = await h.write('settings.json', 'original', 0o644)

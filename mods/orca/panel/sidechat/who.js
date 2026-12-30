@@ -2,6 +2,8 @@ import { modelName } from './names.js'
 import { fill, MOVE_MS, modelsKey, reasonOf, serviceOf } from './rules.js'
 
 const MODELS_WAIT_MS = 150
+/** ADR-0163: what the session's permission mode does without asking; of one not known here nothing is said. */
+const ACTS = { bypassPermissions: 'actsAlone', auto: 'actsAlone', acceptEdits: 'editsAlone' }
 
 export function createWho(side) {
   const { text: t, el, familyBadge, familyName } = side.host
@@ -86,6 +88,11 @@ export function createWho(side) {
           a.canAnswer &&
             side.say.blind(s, a) &&
             el('span', { class: 'c-item-why' }, fill(t.blind, { tool: familyName(a.family) })),
+          a.canAnswer &&
+            own(a) &&
+            a.tools === false &&
+            !got.toolsWhy &&
+            el('span', { class: 'c-item-why' }, t.recordOnly),
         ),
         a.canAnswer &&
           a.usedPercent !== undefined &&
@@ -144,9 +151,23 @@ export function createWho(side) {
           { class: 'c-picks', role: 'radiogroup', 'aria-label': t.who, key: 'list' },
           follow,
           all.filter(own).map(row),
+          got?.toolsWhy === 'folder-gone' &&
+            el('p', { class: 'c-none c-kept-note', key: 'folder' }, t.folderGone),
+          // WHY: ADR-0163: it holds for every account that can use the session's tools, and these are above it.
+          got?.mode &&
+            ACTS[got.mode] &&
+            all.some((a) => a.canAnswer && a.tools) &&
+            el('p', { class: 'c-none c-kept-note', key: 'mode' }, t[ACTS[got.mode]]),
           others.length > 0 && [
             el('div', { class: 'c-list-h', key: 'other' }, t.otherTools),
-            el('p', { class: 'c-none', key: 'note' }, t.otherNote),
+            el(
+              'p',
+              { class: 'c-none', key: 'note' },
+              // WHY: ADR-0163: no other service has tools yet, so it is said once for all of them.
+              others.some((a) => a.tools === false)
+                ? `${t.otherNote}${t.fullStop.slice(1)}${t.recordOnly}${t.fullStop.trim()}`
+                : t.otherNote,
+            ),
             others.map(row),
           ],
         ),

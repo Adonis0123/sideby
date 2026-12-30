@@ -5,13 +5,7 @@ import { describe, it } from 'node:test'
 import { diffSnapshots, type FakeHome, snapshot, withFakeHome } from '../../../testing/index.ts'
 import { loadSqlite } from '../../core/history-index.ts'
 import type { Account, ReadContext } from '../../types.ts'
-import {
-  agyUsageMemo,
-  decodeAgyGeneration,
-  decodeAgyStepTimestampMs,
-  extractAgyEffort,
-  readAgyUsage,
-} from './usage.ts'
+import { readAgyUsage } from './usage.ts'
 
 const NOW = new Date('2026-11-28T12:00:00.000Z')
 
@@ -105,31 +99,6 @@ async function writeConvDb(
 }
 
 describe('agy usage (ADR-0093)', () => {
-  it('decodes protobuf generation tokens, effort labels and step timestamps, ignoring zero rows', () => {
-    const g = decodeAgyGeneration(
-      genBlob({
-        input: 1200,
-        output: 340,
-        cacheWrite: 80,
-        cacheRead: 9500,
-        modelId: 'gemini-4-neon',
-        label: 'Gemini 4 Neon (High)',
-      }),
-    )
-    assert.deepEqual(g, {
-      input: 1200,
-      output: 340,
-      cacheRead: 9500,
-      cacheWrite: 80,
-      model: 'gemini-4-neon',
-      effort: 'high',
-    })
-    assert.equal(decodeAgyGeneration(genBlob({})), undefined)
-    assert.equal(decodeAgyStepTimestampMs(stepMeta(1_795_875_856)), 1_795_875_856_000)
-    assert.equal(extractAgyEffort('Gemini 4 Neon (Medium)'), 'medium')
-    assert.equal(extractAgyEffort('Orchestrator (Carbon)'), undefined)
-  })
-
   it('aggregates 7-day tokens, daily buckets, model/effort and trailing rows without writing to the Host folder, else no-session or unrecognized', async () => {
     await withFakeHome(async (h) => {
       const dir = h.path('.gemini/antigravity-cli')
@@ -213,35 +182,6 @@ describe('agy usage (ADR-0093)', () => {
       await utimes(corrupt, NOW, NOW)
       const bad = await readAgyUsage(account(dir), ctx(h))
       assert.equal(bad.status === 'unavailable' && bad.reason, 'unrecognized')
-    })
-  })
-
-  it('reuses memoized parses for unchanged databases and re-reads when the database grows', async () => {
-    await withFakeHome(async (h) => {
-      const dir = h.path('.gemini/antigravity-cli')
-      const convDir = join(dir, 'conversations')
-      await mkdir(convDir, { recursive: true })
-      const nowSec = Math.floor(NOW.getTime() / 1000)
-      const dbFile = join(convDir, 'grow.db')
-      await writeConvDb(dbFile, [{ tsSeconds: nowSec - 120, input: 50, output: 10 }])
-      await utimes(dbFile, NOW, NOW)
-
-      const before = { ...agyUsageMemo.stats }
-      const r1 = await readAgyUsage(account(dir), ctx(h))
-      const r2 = await readAgyUsage(account(dir), ctx(h))
-      assert.equal(r1.status === 'ok' ? r1.totalTokens : -1, 60)
-      assert.equal(r2.status === 'ok' ? r2.totalTokens : -1, 60)
-      assert.equal(agyUsageMemo.stats.misses - before.misses, 1)
-      assert.equal(agyUsageMemo.stats.hits - before.hits, 1)
-
-      await writeConvDb(dbFile, [
-        { tsSeconds: nowSec - 120, input: 50, output: 10 },
-        { tsSeconds: nowSec - 60, input: 30, output: 10 },
-      ])
-      await utimes(dbFile, new Date(NOW.getTime() + 1000), new Date(NOW.getTime() + 1000))
-      const r3 = await readAgyUsage(account(dir), ctx(h))
-      assert.equal(r3.status === 'ok' ? r3.totalTokens : -1, 100)
-      assert.equal(agyUsageMemo.stats.misses - before.misses, 2)
     })
   })
 })

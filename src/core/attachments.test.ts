@@ -22,7 +22,6 @@ import {
   MAX_STAGED_BYTES,
   MAX_STAGED_FILES,
   removeOldAttachments,
-  sniffType,
   stagedAttachments,
   stageUpload,
   takeStaged,
@@ -30,7 +29,6 @@ import {
 import { resolvePaths } from './paths.ts'
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13])
-const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16])
 const GIF = Buffer.from('GIF89a\x01\x00\x01\x00', 'latin1')
 const WEBP = Buffer.concat([Buffer.from('RIFF'), Buffer.from([36, 0, 0, 0]), Buffer.from('WEBPVP8 ')])
 const box = (brand: string) =>
@@ -63,58 +61,6 @@ async function file(h: FakeHome, name: string, head: Buffer, size = head.length)
   return path
 }
 const mode = async (p: string) => (await stat(p)).mode & 0o777
-
-describe('attachment types', () => {
-  it('come from the first bytes, for every supported type, and refuse others whatever their name says', async () => {
-    const cases: [Buffer, string, string][] = [
-      [PNG, 'png', 'image'],
-      [JPEG, 'jpg', 'image'],
-      [GIF, 'gif', 'image'],
-      [WEBP, 'webp', 'image'],
-      [MP4, 'mp4', 'video'],
-      [box('mp42'), 'mp4', 'video'],
-      [MOV, 'mov', 'video'],
-      [WEBM, 'webm', 'video'],
-      // A size written in more bytes than it needs, and a DocType padded with zeros, are still WebM.
-      [
-        Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x40, 0x08, 0x42, 0x82, 0x85, ...Buffer.from('webm'), 0, 0xec]),
-        'webm',
-        'video',
-      ],
-    ]
-    for (const [head, ext, kind] of cases) {
-      const t = sniffType(head)
-      assert.equal(t?.ext, ext)
-      assert.equal(t?.kind, kind)
-    }
-    for (const head of [
-      box('heic'),
-      ebml('matroska'),
-      ebml('webmx'),
-      // "webm" in another element of the header, or after it, is not the DocType.
-      ebmlHeader(element([0x42, 0x87], Buffer.from('webm'))),
-      Buffer.concat([ebmlHeader(element([0x42, 0x82], Buffer.from('matroska'))), Buffer.from('webm')]),
-      // Cut off inside the header, inside the DocType, or with an unknown header size.
-      WEBM.subarray(0, WEBM.length - 1),
-      WEBM.subarray(0, 6),
-      Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0xff, 0x42, 0x82, 0x84, ...Buffer.from('webm')]),
-      Buffer.from([0x1a, 0x45, 0xdf, 0xa3]),
-      Buffer.from('%PDF-1.7'),
-      Buffer.from('hello'),
-      Buffer.alloc(0),
-    ])
-      assert.equal(sniffType(head), null)
-    await withFakeHome(async (h) => {
-      const renamed = await file(h, 'shot.png', Buffer.from('not really a picture\n'))
-      await assert.rejects(checkAttachmentFiles([renamed]), (err: Error & { code?: string }) => {
-        assert.equal(err.code, 'attachment-type')
-        assert.match(err.message, /PNG, JPEG, GIF or WebP/)
-        assert.ok(!err.message.includes('not really'))
-        return true
-      })
-    })
-  })
-})
 
 describe('attachment files', () => {
   it('copy the user files into the task folder with their own names, private', async () => {

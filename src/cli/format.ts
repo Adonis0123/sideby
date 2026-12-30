@@ -37,7 +37,7 @@ function isWide(cp: number): boolean {
 }
 
 /** How many terminal columns `s` takes, colours left out. */
-export function displayWidth(s: string): number {
+function displayWidth(s: string): number {
   let w = 0
   for (const ch of s.replace(ANSI, '')) w += isWide(ch.codePointAt(0)!) ? 2 : 1
   return w

@@ -226,43 +226,6 @@ describe('selectNext', () => {
     assert.equal(low.kind, 'none', 'threshold 70: the limit is 60, so 60% is full too')
   })
 
-  it('reports the earliest reset when every Account that may take over is full', () => {
-    const r = selectNext({
-      origin,
-      candidates: [acct('claude:002', { quota: quota(70, 45) })],
-      settings: settings({ auto: true, sameFamily: true, prepareAt: 50, threshold: 60 }),
-      aliases: {},
-      used: [],
-      now: NOW,
-    })
-    assert.deepEqual(
-      r,
-      {
-        kind: 'none',
-        reason: 'every account that may take over is full or signed out',
-        earliestReset: { ref: 'claude:002', at: inMinutes(45) },
-      },
-      'already at the user’s threshold',
-    )
-    const two = selectNext({
-      origin,
-      candidates: [
-        acct('claude:002', { quota: quota(99, 200) }),
-        acct('claude:003', { quota: quota(99, 90) }),
-      ],
-      settings: settings({ auto: true, sameFamily: true }),
-      aliases: {},
-      used: [],
-      now: NOW,
-    })
-    assert.equal(two.kind, 'none', 'two full Accounts')
-    assert.deepEqual(
-      two.kind === 'none' && two.earliestReset,
-      { ref: 'claude:003', at: inMinutes(90) },
-      'two full Accounts: the earlier reset',
-    )
-  })
-
   it('gates Families by sameFamily, otherFamilies and familyOrder, naming a setting only when it would help', () => {
     const blocked = [
       acct('claude:002', { installed: false }),

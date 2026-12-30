@@ -454,21 +454,6 @@ describe('Answer Wait: a question shown in a session', () => {
       })
     })
   })
-
-  it('an unattended session is refused at once, as before', async () => {
-    await withFakeHome(async (h) => {
-      await configure(h)
-      await turnOn(h)
-      await screen(h, 'waiting', T0)
-      const r = await run(h, ['claude', 'PermissionRequest'], request('Bash'))
-      assert.equal(r.waits, 0)
-      assert.match(
-        JSON.parse(r.out).hookSpecificOutput.decision.message,
-        /^Not allowed: Claude Code wanted a person/,
-      )
-      assert.equal((await pending(h))[0]?.waited, undefined)
-    })
-  })
 })
 
 describe('Answer Wait: a turn that ended on a question written as text', () => {

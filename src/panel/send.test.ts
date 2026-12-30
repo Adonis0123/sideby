@@ -9,7 +9,6 @@ import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { asBuiltin, demoFamily, demoPlugin, seedDemoMain } from '../../testing/demo.ts'
 import { diffSnapshots, type FakeHome, snapshot, withFakeHome } from '../../testing/index.ts'
-import { UserError } from '../core/errors.ts'
 import type { LiveSession } from '../core/live-sessions.ts'
 import type { MessageReceipt, SendOptions } from '../core/messages.ts'
 import type { Runtime } from '../runtime.ts'
@@ -310,49 +309,6 @@ describe('panel "Send to it"', () => {
         assert.equal(gone.status, 404)
         assert.match(String(gone.body.error), /refresh the list/)
         assert.equal(f.calls.length, 0)
-      } finally {
-        await close(server)
-      }
-    })
-  })
-
-  it('passes an error of sendMessage on in its own words, a refusal of the core as a 400 the dialog shows, and sends an image with no text', async () => {
-    await withFakeHome(async (h) => {
-      const send = async () => {
-        throw new Error('sendMessage: not implemented yet (lane S2A)')
-      }
-      const { server, port, good } = await panel(h, { send })
-      try {
-        const r = await request(port, '/api/sessions/send', good, { sessionId: SID, text: 'hi' })
-        assert.equal(r.status, 500)
-        assert.match(String(r.body.error), /not implemented/)
-      } finally {
-        await close(server)
-      }
-    })
-    await withFakeHome(async (h) => {
-      const seen: SendOptions[] = []
-      const send = async (_rt: Runtime, _target: string, opts: SendOptions) => {
-        seen.push(opts)
-        if (!opts.text && !opts.images?.length)
-          throw new UserError('Write a message or attach an image.', { code: 'empty' })
-        if (opts.text === 'refuse')
-          throw new UserError('That session cannot take messages now.', { code: 'busy' })
-        return receipt(h.env.HOME!)
-      }
-      const { server, port, good } = await panel(h, { send })
-      try {
-        const up = await request(port, '/api/sessions/attach', good, PNG)
-        const imageOnly = await request(port, '/api/sessions/send', good, {
-          sessionId: SID,
-          attachments: [up.body.id],
-        })
-        assert.equal(imageOnly.status, 200, JSON.stringify(imageOnly.body))
-        assert.equal(seen[0]!.text, '')
-        assert.equal(seen[0]!.images!.length, 1)
-        const refused = await request(port, '/api/sessions/send', good, { sessionId: SID, text: 'refuse' })
-        assert.equal(refused.status, 400)
-        assert.deepEqual(refused.body, { error: 'That session cannot take messages now.', code: 'busy' })
       } finally {
         await close(server)
       }

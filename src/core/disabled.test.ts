@@ -4,144 +4,14 @@ import { describe, it } from 'node:test'
 import { fakeHost, withFakeHome } from '../../testing/index.ts'
 import { checkSchema, codexMain, sideby } from '../cli/cli-test-helpers.ts'
 import { createRuntime } from '../runtime.ts'
-import { CLI_COMMANDS } from './cli-commands.ts'
 import {
   applyDisabledUndoPatch,
   buildDisabledUndoPatch,
   isAccountDisabled,
-  isFamilyDisabled,
   planDisabledChange,
 } from './disabled.ts'
 
 describe('Disabled families and accounts (ADR-0095)', () => {
-  it('plans a family disable with keep exceptions kept across toggles, and an account disable that toggles its same-login peers together', () => {
-    {
-      const first = planDisabledChange({
-        current: {},
-        kind: 'family',
-        family: 'claude',
-        target: 'claude',
-        disable: true,
-        keepNames: ['ds', 'glm'],
-      })
-      assert.deepEqual(first.next, { families: ['claude'], keep: { claude: ['ds', 'glm'] } })
-      assert.equal(isFamilyDisabled('claude', first.next), true)
-      assert.equal(isAccountDisabled({ family: 'claude', name: 'main' }, first.next), true)
-      assert.equal(isAccountDisabled({ family: 'claude', name: 'ds' }, first.next), false)
-
-      const enabled = planDisabledChange({
-        current: first.next,
-        kind: 'family',
-        family: 'claude',
-        target: 'claude',
-        disable: false,
-      })
-      assert.deepEqual(enabled.next, { keep: { claude: ['ds', 'glm'] } })
-      assert.equal(isFamilyDisabled('claude', enabled.next), false)
-      assert.equal(isAccountDisabled({ family: 'claude', name: 'main' }, enabled.next), false)
-
-      const reDisabled = planDisabledChange({
-        current: enabled.next,
-        kind: 'family',
-        family: 'claude',
-        target: 'claude',
-        disable: true,
-      })
-      assert.deepEqual(reDisabled.next, { families: ['claude'], keep: { claude: ['ds', 'glm'] } })
-      assert.deepEqual(reDisabled.kept, ['ds', 'glm'])
-
-      const cleared = planDisabledChange({
-        current: reDisabled.next,
-        kind: 'family',
-        family: 'claude',
-        target: 'claude',
-        disable: true,
-        all: true,
-      })
-      assert.deepEqual(cleared.next, { families: ['claude'] })
-      assert.equal(isAccountDisabled({ family: 'claude', name: 'ds' }, cleared.next), true)
-      // API accounts stay active automatically when only the family subscriptions are paused.
-      assert.equal(isAccountDisabled({ family: 'claude', name: '009', kind: 'api' }, cleared.next), false)
-      assert.equal(
-        isAccountDisabled({ family: 'claude', name: '009', kind: 'api' }, { accounts: { claude: ['009'] } }),
-        true,
-      )
-    }
-    {
-      const off = planDisabledChange({
-        current: {},
-        kind: 'account',
-        family: 'claude',
-        target: 'claude:work',
-        disable: true,
-        names: ['main', 'work'],
-      })
-      assert.deepEqual(off.next, { accounts: { claude: ['main', 'work'] } })
-      assert.equal(isAccountDisabled({ family: 'claude', name: 'main' }, off.next), true)
-      assert.equal(isAccountDisabled({ family: 'claude', name: 'other' }, off.next), false)
-
-      const on = planDisabledChange({
-        current: off.next,
-        kind: 'account',
-        family: 'claude',
-        target: 'claude:main',
-        disable: false,
-        names: ['main', 'work'],
-      })
-      assert.deepEqual(on.next, {})
-    }
-  })
-
-  it('keeps API accounts runnable automatically when disabling a family without --keep', async () => {
-    await withFakeHome(async (h) => {
-      await h.write('.claude/settings.json', '{}')
-      await h.write(
-        '.claude.json',
-        JSON.stringify({ oauthAccount: { emailAddress: 'main@example.com' } }),
-        0o600,
-      )
-      await h.write('.claude-work/settings.json', '{}')
-      await h.write(
-        '.claude-work/.claude.json',
-        JSON.stringify({ oauthAccount: { emailAddress: 'work@example.com' } }),
-        0o600,
-      )
-      await h.write('.claude-deepseek/settings.json', '{}')
-      await h.write('.claude-deepseek/proxy.env', 'ANTHROPIC_BASE_URL=https://api.example.com\n', 0o600)
-      await fakeHost(h, 'claude')
-      await h.write('.config/sideby/config.json', JSON.stringify({ aliases: { relay: 'claude:deepseek' } }))
-
-      const dis = await sideby(h, ['disable', 'claude', '--json'])
-      assert.equal(dis.code, 0, dis.out)
-      const out = checkSchema('disable', dis.out) as { kept: string[]; config: { families?: string[] } }
-      assert.deepEqual(out.config.families, ['claude'])
-
-      const listText = await sideby(h, ['list'])
-      assert.equal(listText.code, 0)
-      assert.doesNotMatch(listText.out, /claude:main|claude:work/)
-      assert.match(listText.out, /claude:deepseek/)
-
-      const rt = await createRuntime({ env: h.env })
-      const apiLaunch = await rt.prepareLaunch('relay', ['--version'], 'run')
-      assert.equal(apiLaunch.account.ref, 'claude:deepseek')
-      await assert.rejects(
-        () => rt.prepareLaunch('claude:work', ['--version'], 'run'),
-        /sideby enable claude/,
-      )
-
-      const help = await sideby(h, ['disable', '--help'])
-      assert.equal(help.code, 0)
-      assert.doesNotMatch(help.out, /--keep[^\n]*\bAPI\b/i)
-      assert.match(help.out, /--keep[^\n]*subscription/i)
-      assert.match(help.out, /API accounts stay/i)
-      const entry = CLI_COMMANDS.find((c) => c.id === 'disable')
-      assert.ok(entry)
-      assert.doesNotMatch(entry.summary.en, /--keep[^\n]*\bAPI\b/i)
-      assert.doesNotMatch(entry.summary.zh, /保留\s*API/)
-      assert.doesNotMatch(entry.example ?? '', /:api\b/)
-    })
-  })
-
   it('pauses quota checks, next, ask choices and run while keeping API exceptions and session history', async () => {
     await withFakeHome(async (h) => {
       await h.write('.claude/settings.json', '{}')

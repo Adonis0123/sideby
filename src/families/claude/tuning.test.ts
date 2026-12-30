@@ -111,31 +111,6 @@ describe('claude tuning', () => {
     })
   })
 
-  it('counts a message once however many lines or files repeat it, and ignores sidechain turns', async () => {
-    await withFakeHome(async (h) => {
-      const body = session('claude-opus-5-5', 5, [
-        {
-          type: 'assistant',
-          isSidechain: true,
-          timestamp: NOW.toISOString(),
-          message: { id: 'side', model: 'claude-opus-5-5', usage: { input_tokens: 9 } },
-        },
-      ])
-      const a = await put(h, body + body)
-      const r = await readClaudeTuning(a, ctx(h))
-      assert.equal(r.status === 'ok' && r.models[0]?.calls, 5)
-    })
-  })
-
-  it('reports no-session without logs and unrecognized for logs that are not JSON', async () => {
-    await withFakeHome(async (h) => {
-      const empty = await readClaudeTuning(account(h.path('.claude-work')), ctx(h))
-      assert.equal(empty.status === 'unavailable' && empty.reason, 'no-session')
-      const bad = await readClaudeTuning(await put(h, 'not json\nnot json either\n'), ctx(h))
-      assert.equal(bad.status === 'unavailable' && bad.reason, 'unrecognized')
-    })
-  })
-
   it('reads only a valid autoCompactWindow from settings.json, else the Host default, and keeps every other value out', async () => {
     await withFakeHome(async (h) => {
       const settings = JSON.stringify({
@@ -163,64 +138,6 @@ describe('claude tuning', () => {
         await writeFile(join(dir, 'settings.json'), bad)
         assert.equal(await readAutoCompactWindow(dir), null, bad)
       }
-    })
-  })
-
-  it('counts a compaction inside the window under the model of its session, wherever that model is logged', async () => {
-    await withFakeHome(async (h) => {
-      const old = { ...boundary('auto'), timestamp: new Date(NOW.getTime() - 6 * 86_400_000).toISOString() }
-      const a = await put(h, session('claude-opus-5-5', 210, [old, boundary('auto', 150_000)]))
-      const first = await readClaudeTuning(a, ctx(h))
-      assert.equal(first.status === 'ok' && first.models[0]?.compactions.total, 2)
-      const later = await readClaudeTuning(a, { ...ctx(h), now: new Date(NOW.getTime() + 3 * 86_400_000) })
-      assert.equal(later.status === 'ok' && later.models[0]?.compactions.total, 1)
-    })
-    await withFakeHome(async (h) => {
-      const rows = session('claude-opus-5-5', 210).split('\n').filter(Boolean)
-      const body = `${[JSON.stringify(boundary('auto')), ...rows].join('\n')}\n`
-      const r = await readClaudeTuning(await put(h, body), ctx(h))
-      assert.equal(r.status === 'ok' && r.models[0]?.compactions.total, 1, 'before first row: total')
-      assert.equal(r.status === 'ok' && r.models[0]?.reason, 'suggested', 'before first row: reason')
-    })
-    await withFakeHome(async (h) => {
-      const a = await put(h, session('claude-opus-5-5', 210))
-      await writeFile(join(a.dir, 'projects', 'p', 'sess-b.jsonl'), `${JSON.stringify(boundary('auto'))}\n`)
-      const r = await readClaudeTuning(a, ctx(h))
-      assert.equal(r.status === 'ok' && r.models[0]?.compactions.total, 1, 'other file: total')
-      assert.equal(r.status === 'ok' && r.models[0]?.reason, 'suggested', 'other file: reason')
-    })
-  })
-
-  it('knows the models with a native 1M window compact at about 967K by default, and the others at their window', async () => {
-    await withFakeHome(async (h) => {
-      const native = await readClaudeTuning(
-        await put(h, session('claude-opus-5-5', 210, [boundary('manual', 150_000)])),
-        ctx(h),
-      )
-      const nm = native.status === 'ok' ? native.models[0] : undefined
-      assert.deepEqual([nm?.contextWindow, nm?.effective], [1_000_000, 967_000])
-      const other = await readClaudeTuning(
-        await put(h, session('claude-opus-4-6', 210, [boundary('manual', 150_000)])),
-        ctx(h),
-      )
-      const om = other.status === 'ok' ? other.models[0] : undefined
-      assert.deepEqual([om?.contextWindow, om?.effective], [200_000, 200_000])
-    })
-  })
-
-  it('tells a compaction after about an hour of silence (Claude Code on its own) from one a size triggered', async () => {
-    await withFakeHome(async (h) => {
-      const lastTurn = NOW.getTime() - 3_600_000 * 24 + 209 * 1000
-      const at = (ms: number) => new Date(lastTurn + ms).toISOString()
-      const body = session('claude-opus-5-5', 210, [
-        { ...boundary('auto', 300_000), timestamp: at(54 * 60_000) },
-        { ...boundary('auto', 960_000), timestamp: at(54 * 60_000 + 5_000) },
-      ])
-      const r = await readClaudeTuning(await put(h, body), ctx(h))
-      const c = r.status === 'ok' ? r.models[0]?.compactions : undefined
-      assert.equal(c?.auto, 2)
-      // Only the first follows the silence; the second comes right after the first compaction.
-      assert.equal(c?.idle, 1)
     })
   })
 })

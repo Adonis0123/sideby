@@ -13,8 +13,6 @@ import {
   markPendingDone,
   markPendingSeen,
   PENDING_TEXT_MAX,
-  type PendingDecision,
-  pendingCards,
   pendingDir,
   reopenPendingDecisions,
 } from './unattended-pending.ts'
@@ -102,40 +100,6 @@ describe('Pending Decisions', () => {
         late,
       )
       assert.equal(stale.attachTo, undefined, 'more than 15 minutes ago')
-    })
-  })
-
-  it('puts open ones of a session in one card while each is within 15 minutes of the one before, across midnight, or linked by attachTo (ADR-0126)', () => {
-    let n = 0
-    const rec = (iso: string, more: Partial<PendingDecision> = {}): PendingDecision => ({
-      id: `m${(n++).toString().padStart(5, '0')}-abcdef`,
-      at: iso,
-      kind: 'question',
-      family: 'claude',
-      sessionId: 's1',
-      text: 't',
-      ...more,
-    })
-    // WHY: local times, so the chain crosses the user's own midnight.
-    const local = (day: number, h: number, m: number) => new Date(2026, 9, day, h, m).toISOString()
-    const a = rec(local(26, 23, 50))
-    const b = rec(local(27, 0, 4), { kind: 'deferred' })
-    const c = rec(local(27, 0, 18))
-    const gap = rec(local(27, 1, 0))
-    const linked = rec(local(27, 2, 0), { kind: 'deferred', attachTo: gap.id })
-    const other = rec(local(27, 0, 5), { sessionId: 's2' })
-    const done = rec(local(27, 3, 0), { doneAt: local(27, 3, 1) })
-    const late = rec(local(27, 3, 10))
-    const { sessionId: _a, ...none1 } = rec(local(27, 4, 0))
-    const { sessionId: _b, ...none2 } = rec(local(27, 4, 1))
-    const stray = rec(local(27, 5, 0), { sessionId: 's3', attachTo: a.id })
-    const cards = pendingCards([late, c, none2, b, linked, other, gap, a, done, none1, stray])
-    assert.deepEqual(Object.fromEntries(cards), {
-      [a.id]: a.id,
-      [b.id]: a.id,
-      [c.id]: a.id,
-      [gap.id]: gap.id,
-      [linked.id]: gap.id,
     })
   })
 

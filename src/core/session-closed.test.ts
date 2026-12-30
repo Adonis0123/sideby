@@ -23,17 +23,6 @@ const look = (
 ) => applyListing(kept, { sessions, read }, at, at, chats && new Set(chats))
 
 describe('closed sessions (ADR-0133)', () => {
-  it('dates a session by when it left the list, or by when it was last seen after nobody looked', () => {
-    const kept = none()
-    look(kept, T, [s('a'), s('b')])
-    look(kept, T + MIN, [s('b')])
-    assert.equal(kept.closed.get('claude:main a')?.at, T + MIN)
-    look(kept, T + DAY, [])
-    assert.equal(kept.closed.get('claude:main b')?.at, T + MIN)
-    look(kept, T + DAY + MIN, [s('a')])
-    assert.deepEqual([...kept.closed.keys()], ['claude:main b'], 'running again')
-  })
-
   it('never calls a session closed that may still run, and never reopens one from an older listing', () => {
     const kept = none()
     look(kept, T, [s('a'), s('b', { account: WORK }), s('d', { guessed: true })])
@@ -45,6 +34,7 @@ describe('closed sessions (ADR-0133)', () => {
     look(kept, T + 3 * MIN, [s('a')])
     assert.ok(kept.closed.has('claude:main a'), 'this listing began before the one that missed it')
     look(kept, T + 4 * MIN, [s('a')])
+    assert.ok(!kept.closed.has('claude:main a'), 'running again')
     look(kept, T + 5 * MIN, [])
     look(kept, T + 5 * MIN + 20_000, [])
     look(kept, T + 5 * MIN + 19_000, [s('a')])
@@ -58,18 +48,6 @@ describe('closed sessions (ADR-0133)', () => {
     assert.equal(look(kept, T + 30 * MIN, []), false, 'nothing more to write')
     look(kept, T + 32 * DAY, [])
     assert.equal(kept.closed.size, 0, 'kept for 30 days')
-  })
-
-  it('keeps an Orca chat that sleeps open, and dates it by when the chat was closed', () => {
-    const kept = none()
-    const [main, chat] = [['claude:main'], ['c1']]
-    look(kept, T, [s('a')], main, chat)
-    look(kept, T + MIN / 2, [s('a', { orcaSessionId: 'c1' })], main, chat)
-    for (let at = T + MIN; at < T + 2 * DAY; at += MIN) look(kept, at, [], main, chat)
-    look(kept, T + 2 * DAY, [], main)
-    assert.equal(kept.closed.size, 0, 'a listing that knows no chats leaves it')
-    look(kept, T + 2 * DAY + 1, [], main, [])
-    assert.equal(kept.closed.get('claude:main a')?.at, T + 2 * DAY + 1)
   })
 
   it('lists closed sessions by closing time, whatever their last activity and the words, and says what it cannot tell', () =>

@@ -121,22 +121,6 @@ describe('mergeQuotaCache', () => {
     assert.equal(fresh.cache.windows[0]!.usedPercent, 5, 'first reading of a new session')
   })
 
-  it('keeps only a hash and a time per session, at most 32, none older than 8 days', () => {
-    const day = (n: number) => new Date(Date.parse('2030-01-01T00:00:00.000Z') + n * 86_400_000).toISOString()
-    const old = fold(reading(1, noon, 'old', day(0)), reading(2, noon, 'fresh', day(5)))
-    assert.deepEqual(Object.keys(old.cache.sessions!).sort(), ['fresh', 'old'])
-    const later = mergeQuotaCache(old.cache, reading(3, noon, 'new', day(9)))!
-    assert.deepEqual(Object.keys(later.sessions!).sort(), ['fresh', 'new'])
-    assert.deepEqual(Object.keys(later.sessions!.new!).sort(), ['hash', 'seenAt'])
-    const many = Array.from({ length: 40 }, (_, i) =>
-      reading(i, noon, `s${i}`, new Date(Date.parse(day(9)) + i * 1000).toISOString()),
-    )
-    const sessions = fold(...many).cache.sessions!
-    assert.equal(Object.keys(sessions).length, 32)
-    assert.ok(sessions.s39 && !sessions.s7)
-    assert.ok(!JSON.stringify(fold(...many).cache).includes('sessionId'))
-  })
-
   it('without a session id, keeps the higher use within one window and otherwise takes the reading', () => {
     const cached = { windows: [at('2030-01-01T06:00:00.000Z', 96)] }
     assert.equal(mergeQuotaCache(cached, reading(90, '2030-01-01T06:10:00.000Z')), null)

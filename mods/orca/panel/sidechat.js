@@ -10,6 +10,8 @@ export {
   reasonOf,
   sameAnswer,
   serviceOf,
+  stepDoes,
+  withStep,
 } from './sidechat/rules.js'
 export { SIDE_TEXT } from './sidechat/text.js'
 export { createSideView } from './sidechat/view.js'

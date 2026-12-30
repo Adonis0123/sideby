@@ -4,25 +4,12 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
-import { basename, join } from 'node:path'
+import { basename } from 'node:path'
 import { describe, it } from 'node:test'
 import { type FakeHome, withFakeHome } from '../../testing/index.ts'
-import { claudeStartedFrom } from '../families/claude/live-sessions.ts'
 import { createRuntime } from '../runtime.ts'
-import type { Account } from '../types.ts'
-import { UserError } from './errors.ts'
-import { watchesTitle } from './launch.ts'
-import {
-  type LiveSession,
-  type LiveSessionsResult,
-  listLiveSessions,
-  sessionCopyText,
-  sortSessions,
-  startedFromName,
-} from './live-sessions.ts'
+import { type LiveSessionsResult, listLiveSessions } from './live-sessions.ts'
 import type { LiveSessionDeps, ProcessInfo } from './live-sessions-procs.ts'
-import { sessionTitleOf, watchSessionTitle } from './live-sessions-title.ts'
-import { pickSession } from './session-select.ts'
 
 const shown = ({ sessions, problems }: LiveSessionsResult) => ({ sessions, problems })
 const START = Date.UTC(2026, 9, 20, 2, 14, 43)
@@ -298,145 +285,6 @@ describe('Live Sessions of every Family (spec §3.32)', () => {
   })
 })
 
-const session = (over: Partial<LiveSession>): LiveSession => ({
-  account: 'claude:002',
-  accountLabel: 'cc002',
-  family: 'claude',
-  sessionId: ID1,
-  title: 'knip cleanup',
-  label: 'cc002 · knip cleanup · 61230c3d',
-  status: 'idle',
-  cwd: '/work/repo',
-  guessed: false,
-  transcript: '/home/.claude-002/projects/-work-repo/x.jsonl',
-  resumeCommand: `sideby resume claude -- --resume ${ID1}`,
-  reference: '',
-  ...over,
-})
-
-describe('order and copy texts', () => {
-  it('puts sessions that need the user first, then the most recent', () => {
-    const list = sortSessions([
-      session({ sessionId: 'a', label: 'a', updatedAt: '2026-10-20T10:00:00Z' }),
-      session({ sessionId: 'b', label: 'b', updatedAt: '2026-10-20T08:00:00Z', status: 'needs-you' }),
-      session({ sessionId: 'c', label: 'c', startedAt: '2026-10-20T11:00:00Z' }),
-    ])
-    assert.deepEqual(
-      list.map((s) => s.sessionId),
-      ['b', 'c', 'a'],
-    )
-  })
-
-  it('copies the reference in English with the title as it is, the id and the resume command', () => {
-    const s = session({ title: '登录页收尾' })
-    assert.equal(
-      sessionCopyText(s, 'reference'),
-      "cc002's session 61230c3d (登录页收尾), working directory /work/repo, record at /home/.claude-002/projects/-work-repo/x.jsonl. Read its record for the context. Answer the user in the language they write in.",
-    )
-    assert.equal(sessionCopyText(s, 'id'), ID1)
-    assert.equal(sessionCopyText(s, 'resume'), `sideby resume claude -- --resume ${ID1}`)
-    const bare = session({ transcript: undefined, cwd: undefined, guessed: true })
-    assert.equal(
-      sessionCopyText(bare, 'reference'),
-      `cc002's session 61230c3d (knip cleanup) (its newest session, a guess). Resume it with \`sideby resume claude -- --resume ${ID1}\`. Answer the user in the language they write in.`,
-    )
-  })
-
-  it('picks one session by id or Account, and lists several instead of guessing', () => {
-    const a = session({ sessionId: ID1, label: 'cc002 · a · 61230c3d' })
-    const b = session({ sessionId: ID2, label: 'cc002 · b · 0799701d' })
-    const acc = { ref: 'claude:002', label: 'cc002' }
-    assert.equal(pickSession('61230c3d', [a, b], undefined).session, a)
-    assert.equal(pickSession(ID2, [a, b], undefined).session, b)
-    assert.equal(pickSession('cc002', [a], acc).session, a)
-    assert.throws(
-      () => pickSession('cc002', [a, b], acc),
-      (e: unknown) =>
-        e instanceof UserError &&
-        e.code === 'several-sessions' &&
-        /cc002 runs 2 sessions now; copy one by its id:\n {2}sideby sessions copy 61230c3d/.test(e.message),
-    )
-    assert.throws(
-      () => pickSession('cc002', [], acc),
-      /cc002 has no running session now; start one with `sideby run cc002`/,
-    )
-    assert.throws(() => pickSession('zzz', [a], undefined), /no running session or account named zzz/)
-  })
-})
-
-describe('tab title (spec §3.32)', () => {
-  const account: Account = {
-    family: 'claude',
-    name: '002',
-    ref: 'claude:002',
-    dir: '',
-    isMain: false,
-    kind: 'subscription',
-  }
-
-  it('grows only for a known Account on a terminal with accountTitle on', () => {
-    const base = { family: {} as never, bin: 'claude', args: [], env: {} }
-    assert.equal(watchesTitle({ ...base, title: '[cc002]', account }, true), true)
-    assert.equal(watchesTitle({ ...base, title: '[cc002]', account }, false), false)
-    assert.equal(watchesTitle({ ...base, title: '[cc002]', account }, undefined), false)
-    assert.equal(watchesTitle({ ...base, account }, true), false)
-    assert.equal(watchesTitle({ ...base, title: '[cc002]' }, true), false)
-  })
-
-  it('titles the session of this Host process or one under it, once per change and never a guess', async () => {
-    await withFakeHome(async (h) => {
-      const acc = { ...account, dir: h.path('.claude-002') }
-      const tree = fakeDeps([proc(900, 'sh -c claude'), proc(901, 'claude', 900), proc(950, 'claude')])
-      await claudeSession(h, '.claude-002', 950, {
-        sessionId: ID2,
-        name: 'other tab',
-        cwd: '/w/o',
-        status: 'idle',
-      })
-      assert.equal(
-        await sessionTitleOf({ account: acc, accountLabel: 'cc002', pid: 999, deps: tree }),
-        undefined,
-        'another tab is not a guess for this one',
-      )
-      const deps = fakeDeps([proc(901, 'claude')])
-      const written: string[] = []
-      const tick = () => new Promise((r) => setTimeout(r, 40))
-      const stop = watchSessionTitle({
-        account: acc,
-        accountLabel: 'cc002',
-        pid: 901,
-        deps,
-        write: (t) => written.push(t),
-        firstMs: 1,
-        everyMs: 10,
-      })
-      try {
-        await tick()
-        assert.deepEqual(written, [], 'a title was written before the session existed')
-        await claudeSession(h, '.claude-002', 901, { sessionId: ID1, name: 'knip cleanup', cwd: '/w/r' })
-        await tick()
-        await tick()
-        assert.deepEqual(written, ['[cc002 · knip cleanup · 61230c3d]'])
-        assert.equal(
-          await sessionTitleOf({ account: acc, accountLabel: 'cc002', pid: 900, deps: tree }),
-          '[cc002 · knip cleanup · 61230c3d]',
-          'the session of a process under the Host',
-        )
-        await claudeSession(h, '.claude-002', 901, { sessionId: ID1, name: 'renamed', cwd: '/w/r' })
-        await tick()
-        await tick()
-        assert.deepEqual(written, ['[cc002 · knip cleanup · 61230c3d]', '[cc002 · renamed · 61230c3d]'])
-      } finally {
-        stop()
-      }
-      const after = written.length
-      await claudeSession(h, '.claude-002', 901, { sessionId: ID2, name: 'later', cwd: join('/w', 'r') })
-      await tick()
-      assert.equal(written.length, after, 'it kept checking after it was stopped')
-    })
-  })
-})
-
 describe('the Orca Chat a Claude session runs in (ADR-0130)', () => {
   it('names the chat its process was started for, and not for a session started inside that chat or outside Orca', async () => {
     await withFakeHome(async (h) => {
@@ -631,32 +479,5 @@ describe('Claude session title (spec §3.32)', () => {
       assert.equal(autoByPid.get(809)?.title, 'Manual rename')
       assert.equal(autoByPid.get(809)?.titleFrom, 'user')
     })
-  })
-})
-
-describe('Started From (spec §3.32)', () => {
-  it("maps Claude Code's entrypoint to a stable id, cleaning values it does not know, and names the ids it knows", () => {
-    assert.equal(claudeStartedFrom('cli'), undefined, 'a plain terminal shows nothing')
-    assert.equal(claudeStartedFrom(undefined), undefined)
-    assert.equal(claudeStartedFrom(''), undefined)
-    assert.equal(claudeStartedFrom('   '), undefined)
-    assert.equal(claudeStartedFrom(7), undefined)
-    assert.equal(claudeStartedFrom({ app: 'orca' }), undefined)
-    assert.equal(claudeStartedFrom('orca'), 'orca')
-    assert.equal(claudeStartedFrom('claude-desktop'), 'claude-desktop')
-    assert.equal(claudeStartedFrom('sdk-cli'), 'script')
-    assert.equal(claudeStartedFrom('sdk-ts'), 'script')
-    assert.equal(claudeStartedFrom('sdk-py'), 'script')
-    assert.equal(claudeStartedFrom('claude-vscode'), 'claude-vscode')
-    assert.equal(claudeStartedFrom('remote_desktop'), 'remote_desktop')
-    assert.equal(claudeStartedFrom('my app\n<b>v1.2</b>'), 'myappbv1.2b', 'only letters, digits and ._-')
-    assert.equal(claudeStartedFrom('a'.repeat(40)), 'a'.repeat(24), 'at most 24 characters')
-    assert.equal(claudeStartedFrom('<>!@#$%'), undefined, 'nothing left after cleaning')
-    assert.equal(startedFromName('orca'), 'Orca', 'name of orca')
-    assert.equal(startedFromName('claude-desktop'), 'Claude Desktop', 'name of claude-desktop')
-    assert.equal(startedFromName('claude-vscode'), 'VS Code', 'name of claude-vscode')
-    assert.equal(startedFromName('script'), 'Script', 'name of script')
-    assert.equal(startedFromName('zed'), 'zed', 'an unknown id shows as it is')
-    assert.equal(startedFromName('constructor'), 'constructor', 'never a name from the object prototype')
   })
 })

@@ -1,14 +1,24 @@
 // WHY: ADR-0150, spec §3.64. `sideby sidechat`: a question about a session, answered beside it.
 import { UserError } from '../core/errors.ts'
 import { tildify } from '../core/paths.ts'
-import type { SideChat, SideRead, SideTaken, SideTurn, WholeWhy } from '../core/sidechat.ts'
+import type {
+  SideAnswer,
+  SideAsk,
+  SideChat,
+  SideRead,
+  SideStep,
+  SideTaken,
+  SideTurn,
+  WholeWhy,
+} from '../core/sidechat.ts'
 import { quoteText } from '../core/sidechat-excerpt.ts'
+import { askingMark } from '../core/sidechat-store.ts'
 import { createRuntime, type Runtime } from '../runtime.ts'
 import { type ParsedArgs, UsageError } from './args.ts'
 import { EXIT_PREVIEW, type Io, json } from './commands.ts'
 import { c } from './format.ts'
 
-const USAGE = `usage: sideby sidechat ask <session> "<question>"|- | list | show <chat> | stop <chat> [--turn <id>] | remove <chat> [--rev <n>] [--yes] | keep <chat> [--turn <id>,<id>] ["<text>"|-|--clear] [--rev <n>] [--yes] | take [<chat>] [--again] | accounts | use --session-account <account> (--account <account> [--model <m>] [--effort <e>] | --follow) | models <account>`
+const USAGE = `usage: sideby sidechat ask <session> "<question>"|- | list | show <chat> | stop <chat> [--turn <id>] | reply <chat> [--yes|--no] | remove <chat> [--rev <n>] [--yes] | keep <chat> [--turn <id>,<id>] ["<text>"|-|--clear] [--rev <n>] [--yes] | take [<chat>] [--again] | accounts | use --session-account <account> (--account <account> [--model <m>] [--effort <e>] | --follow) | models <account>`
 
 const flag = (a: ParsedArgs, name: string): string | undefined => {
   const v = a.flags.get(name)
@@ -26,8 +36,55 @@ function turnLine(t: SideTurn): string {
   return `${c.red('✗')} ${t.error?.message ?? 'no answer'}`
 }
 
+/** WHY: ADR-0163, decision 8: only a person at a terminal can say yes; a program that runs sideby must not say it for them. */
+const atTerminal = () => process.stdin.isTTY === true && process.stdout.isTTY === true
+
+const STEP_SAID: Partial<Record<SideStep['status'], string>> = { failed: 'failed', denied: 'not allowed' }
+const stepLine = (x: SideStep, ended = false): string => {
+  const said = ended && x.status === 'running' ? 'cut off' : STEP_SAID[x.status]
+  const what = x.title === x.tool ? x.title : `${x.tool}: ${x.title}`
+  return `${said ? c.red('✗') : c.dim('·')} ${c.dim(what)}${said ? ` ${c.red(said)}` : ''}`
+}
+
+function askLines(x: SideAsk): string[] {
+  const why = x.reason ? [c.dim(x.reason)] : []
+  if (!x.questions) return [`${c.yellow('?')} ${c.bold(x.tool)}: ${x.title}`, ...why, x.input ?? '']
+  return x.questions.flatMap((q) => [
+    `${c.yellow('?')} ${c.bold(q.question)}`,
+    ...q.options.map((o, i) => `  ${i + 1}. ${o.label}${o.description ? c.dim(`  ${o.description}`) : ''}`),
+  ])
+}
+
+/** ADR-0163: asks the person at the terminal. Nothing, or anything but a clear yes, is a no. */
+async function askPerson(
+  x: SideAsk,
+  { signal, stop }: { signal?: AbortSignal; stop?: () => void } = {},
+): Promise<{ allow: boolean; answers?: Record<string, SideAnswer> }> {
+  const { createInterface } = await import('node:readline/promises')
+  const rl = createInterface({ input: process.stdin, output: process.stderr })
+  if (stop) rl.on('SIGINT', stop)
+  const line = (text: string) => rl.question(text, signal ? { signal } : {})
+  try {
+    if (!x.questions) return { allow: /^y(es)?$/i.test((await line('Allow it? [y/N] ')).trim()) }
+    const answers: Record<string, SideAnswer> = {}
+    for (const q of x.questions) {
+      const many = q.multiSelect ? 'Numbers with commas' : 'A number'
+      const said = (
+        await line(`${q.question}\n${many}, or your own words (nothing: answer none of it): `)
+      ).trim()
+      if (!said) return { allow: false }
+      const picked = said.split(',').map((n) => q.options[Number(n.trim()) - 1]?.id ?? '')
+      const known = picked.every(Boolean) && (q.multiSelect || picked.length === 1)
+      answers[q.id] = known ? { options: picked } : { text: said }
+    }
+    return { allow: true, answers }
+  } finally {
+    rl.close()
+  }
+}
+
 async function ask(a: ParsedArgs, words: string[], io: Io, rt: Runtime): Promise<number> {
-  const { askSide, detachSide, stopSide, takeSideFiles } = await import('../core/sidechat.ts')
+  const { askSide, detachSide, replySide, stopSide, takeSideFiles } = await import('../core/sidechat.ts')
   const chat = flag(a, 'chat')
   const [session, ...rest] = chat ? [undefined, ...words] : words
   let question = [...rest, ...a.rest].join(' ')
@@ -51,9 +108,25 @@ async function ask(a: ParsedArgs, words: string[], io: Io, rt: Runtime): Promise
   if (skill === '' || others.length)
     throw new UsageError(`--skill takes the name of one skill for this question. ${USAGE}`)
   const files = await takeSideFiles(rt, a.every?.get('file') ?? [])
+  const person = !asJson && atTerminal()
+  const told = new Set<string>()
   let shown = 0
+  let inLine = false
   let from: SideRead | undefined
-  const asked = await askSide(
+  let asking = new AbortController()
+  const stop = () => {
+    asking.abort()
+    if (asked) void stopSide(rt, asked.chat.id, asked.turn.id).catch(() => {})
+  }
+  let asked: Awaited<ReturnType<typeof askSide>> | undefined
+  // ADR-0163: a panel may answer first, or the ask is withdrawn; the line in the terminal then goes away.
+  const answerIt = async (chat: string, turn: string, x: SideAsk) => {
+    const { signal } = asking
+    const said = await askPerson(x, { signal, stop }).catch(() => undefined)
+    if (!said || signal.aborted) return
+    await replySide(rt, { chat, turn, ask: x.id, ...said }).catch((err: Error) => io.err(err.message))
+  }
+  asked = await askSide(
     rt,
     {
       question,
@@ -67,6 +140,7 @@ async function ask(a: ParsedArgs, words: string[], io: Io, rt: Runtime): Promise
       ...(model ? { model } : {}),
       ...(effort ? { effort } : {}),
       ...(read ? { read: read as SideRead } : {}),
+      ...(person || a.flags.has('tools') ? { tools: true } : {}),
     },
     (ev) => {
       if (asJson) line(ev)
@@ -87,6 +161,24 @@ async function ask(a: ParsedArgs, words: string[], io: Io, rt: Runtime): Promise
             `${ev.turn.accountLabel} answers from ${ev.turn.read === 'whole' ? 'the whole conversation' : 'the last part of the conversation'} of ${ev.chat.session.accountLabel}'s session "${ev.chat.session.title}"; that session is not interrupted. Ctrl-C stops the answer.`,
           ),
         )
+        for (const l of toolLines(ev.turn, person)) io.err(c.dim(l))
+      } else if (ev.type === 'step') {
+        const { step } = ev
+        if (!step) return
+        const now = `${step.id} ${STEP_SAID[step.status] ?? ''}`
+        // WHY: a step comes first with the name of its tool only, and what it does a moment later.
+        if (step.kind === 'note' || told.has(now) || (step.status === 'running' && !step.input)) return
+        told.add(now)
+        if (inLine) io.err('')
+        inLine = false
+        io.err(stepLine(step))
+      } else if (ev.type === 'ask') {
+        asking.abort()
+        asking = new AbortController()
+        if (!ev.ask) return
+        io.err('')
+        for (const l of askLines(ev.ask)) io.err(l)
+        void answerIt(ev.chat, ev.turn, ev.ask)
       } else if (ev.type === 'end' && from === 'whole' && ev.turn.read === 'part')
         io.err(
           c.dim(
@@ -96,14 +188,15 @@ async function ask(a: ParsedArgs, words: string[], io: Io, rt: Runtime): Promise
       else if (ev.type === 'delta' && live) {
         process.stdout.write(ev.at < shown ? `\n\n${ev.text}` : ev.text)
         shown = ev.at + ev.text.length
+        inLine = shown > 0
       }
     },
+    { replies: person },
   ).catch(async (err: unknown) => {
     // WHY: ADR-0161: nobody else knows the copies made for this command.
     for (const f of files) await detachSide(rt, f.id)
     throw err
   })
-  const stop = () => void stopSide(rt, asked.chat.id, asked.turn.id).catch(() => {})
   process.on('SIGINT', stop)
   process.on('SIGTERM', stop)
   try {
@@ -118,9 +211,19 @@ async function ask(a: ParsedArgs, words: string[], io: Io, rt: Runtime): Promise
     io.err(c.dim(`${turnLine(t)}   ask more: sideby sidechat ask --chat ${asked.chat.id} "<question>"`))
     return 0
   } finally {
+    asking.abort()
     process.off('SIGINT', stop)
     process.off('SIGTERM', stop)
   }
+}
+
+function toolLines(t: SideTurn, person: boolean): string[] {
+  if (t.toolsWhy) return ['The folder of the session is gone, so this answer cannot use tools.']
+  if (!t.tools) return []
+  const no = person ? '' : ' Nobody can be asked here, so what needs a yes is refused.'
+  return [
+    `It can use the tools of the session, in permission mode ${t.mode}. It looks first, and changes something only when you ask for it.${no}`,
+  ]
 }
 
 const missedLines = (t: SideTurn): string[] => [
@@ -139,7 +242,14 @@ function showChat(chat: SideChat, io: Io): void {
     for (const s of t.skills ?? []) io.out(c.dim(`with the skill ${s.name}`))
     if (t.files?.length) io.out(c.dim(`with ${t.files.map((f) => f.name).join(', ')}`))
     io.out(`${c.bold('?')} ${t.question}`)
+    if (t.stepsLeftOut) io.out(c.dim(`(${t.stepsLeftOut} earlier steps are not kept)`))
+    for (const x of t.steps ?? [])
+      io.out(x.kind === 'note' ? c.dim(x.title) : stepLine(x, t.status !== 'answering'))
     if (t.answer) io.out(t.answer)
+    if (t.ask) {
+      for (const l of askLines(t.ask)) io.out(l)
+      io.out(c.yellow(`It waits for you: sideby sidechat reply ${chat.id}`))
+    }
     for (const l of missedLines(t)) io.out(c.dim(l))
     io.out(turnLine(t))
   }
@@ -258,12 +368,54 @@ async function keep(a: ParsedArgs, positionals: string[], io: Io, rt: Runtime): 
   return apply ? 0 : EXIT_PREVIEW
 }
 
-export async function cmdSidechat(a: ParsedArgs, io: Io, runtime?: Runtime): Promise<number> {
+/**
+ * ADR-0163: answers what a side chat waits for. A yes is only taken from a person at a terminal: an AI or a script that runs
+ * this gets what is asked, to tell its user. A no refuses only, so it is taken from anyone.
+ */
+async function reply(
+  a: ParsedArgs,
+  id: string | undefined,
+  io: Io,
+  rt: Runtime,
+  came: number,
+): Promise<number> {
+  const { getSide, replySide } = await import('../core/sidechat.ts')
+  const [yes, no, asJson] = [a.flags.has('yes'), a.flags.has('no'), a.flags.has('json')]
+  if (!id || (yes && no)) throw new UsageError(USAGE)
+  const chat = await getSide(rt, id)
+  const { id: turn, ask: x } = chat.turns.at(-1) ?? {}
+  if (!turn || !x) throw new UserError('This side chat waits for no answer of yours.', { code: 'ask-gone' })
+  const say = (more: object) => json(io, { chat: id, turn, ask: x, ...more })
+  // WHY: ADR-0163: who decides sees all of it first; with --json the answer on stdout comes after that.
+  const show = asJson ? io.err : io.out
+  if (!asJson || (!no && atTerminal())) for (const l of askLines(x)) show(l)
+  if (!no && !atTerminal()) {
+    const code = 'needs-user'
+    if (asJson) say({ taken: false, code })
+    else io.out('Only you can say yes: answer in the side chat, or run this in a terminal.')
+    return EXIT_PREVIEW
+  }
+  // WHY: ADR-0163: --yes and --no were decided when the command was given; a question here, when it is answered.
+  const clear = no || (yes && !x.questions)
+  const said = clear ? { allow: !no } : await askPerson(x)
+  await replySide(rt, { chat: id, turn, ask: x.id, ...said }, clear ? came : Date.now())
+  if (asJson) say({ taken: true, allow: said.allow })
+  else io.out(said.allow ? 'Allowed; the answer goes on.' : 'Not allowed; the answer goes on without it.')
+  return 0
+}
+
+export async function cmdSidechat(
+  a: ParsedArgs,
+  io: Io,
+  runtime?: Runtime,
+  came = Date.now(),
+): Promise<number> {
   const [sub, ...words] = a.positionals
   const asJson = a.flags.has('json')
   const rt = runtime ?? (await createRuntime())
   if (sub === 'ask') return ask(a, words, io, rt)
   if (sub === 'keep') return keep(a, words, io, rt)
+  if (sub === 'reply') return reply(a, words[0], io, rt, came)
   const core = await import('../core/sidechat.ts')
   const [id] = words
   switch (sub) {
@@ -277,7 +429,7 @@ export async function cmdSidechat(a: ParsedArgs, io: Io, runtime?: Runtime): Pro
           })
         : undefined
       const chats = await core.listSide(rt, target)
-      if (asJson) json(io, { chats })
+      if (asJson) json(io, { chats: chats.map((x) => ({ ...x, ...askingMark(x) })) })
       else if (!chats.length)
         io.out(
           'No side chats yet. Ask about a session without interrupting it: sideby sidechat ask <session> "what is it doing?" (`sideby sessions` lists them)',
@@ -285,7 +437,7 @@ export async function cmdSidechat(a: ParsedArgs, io: Io, runtime?: Runtime): Pro
       else
         for (const x of chats)
           io.out(
-            `${x.id}  ${x.title}  ${c.dim(`${x.session.accountLabel} · ${x.session.title} · ${x.turns.length} question(s)`)}`,
+            `${x.id}  ${x.title}  ${c.dim(`${x.session.accountLabel} · ${x.session.title} · ${x.turns.length} question(s)`)}${askingMark(x).asking ? c.yellow(`  waits for you: sideby sidechat reply ${x.id}`) : ''}`,
           )
       return 0
     }
@@ -300,8 +452,7 @@ export async function cmdSidechat(a: ParsedArgs, io: Io, runtime?: Runtime): Pro
       if (!id) throw new UsageError(USAGE)
       const r = await core.stopSide(rt, id, flag(a, 'turn'))
       if (asJson) json(io, { ...r })
-      else if (r.stopped)
-        io.out('Stopping. What was written so far is kept, unless the whole conversation was read.')
+      else if (r.stopped) io.out(`Stopping. \`sideby sidechat show ${id}\` shows what is kept of it.`)
       else {
         const last = r.chat.turns.at(-1)
         io.out(
@@ -367,6 +518,9 @@ export async function cmdSidechat(a: ParsedArgs, io: Io, runtime?: Runtime): Pro
               ? `${r.read === 'whole' ? c.green('→') : ' '} --read whole: ${r.whole.account} · ${r.whole.model} reads the whole conversation`
               : c.dim(`  --read whole cannot be used now: ${WHOLE_WHY[r.whole.why!]}`),
           )
+        if (r.mode)
+          io.out(c.dim(`  its own service can use the tools of the session, in permission mode ${r.mode}`))
+        if (r.toolsWhy) io.out(c.dim('  no answer can use tools: the folder of the session is gone'))
         if (r.reason) io.err(r.reason.message)
       }
       return 0

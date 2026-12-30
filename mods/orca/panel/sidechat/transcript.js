@@ -1,6 +1,6 @@
 import { sidePhase } from '../shared.js'
 import { COMES } from './answer.js'
-import { FIX, fill, isDraft, SAID_MS } from './rules.js'
+import { didThings, FIX, fill, isDraft, MOVE_MS, SAID_MS } from './rules.js'
 import { SIDE_TEXT } from './text.js'
 
 // WHY: measured first text of these tools is 12 to 16 s, a whole answer up to 52 s (spec §3.64).
@@ -16,8 +16,8 @@ const toGo = (x) => x.scrollHeight - x.clientHeight - x.scrollTop
 
 export function createTranscript(side) {
   const { el, text: t, familyName, morph, familyBadge, openHistory, copyText } = side.host
-  const { subject, current, chats, calm, look, ask } = side.state
-  const { icon, iconAct, copyShown, actions, textButton, commandBox } = side.kit
+  const { subject, current, chats, calm, look, ask, over } = side.state
+  const { icon, iconAct, copyShown, actions, textButton, commandBox, grow } = side.kit
   const thread = el('div', { class: 'c-thread', role: 'log', tabindex: '-1', 'aria-live': 'off' })
   const newest = el(
     'button',
@@ -86,8 +86,17 @@ export function createTranscript(side) {
       onanimationend: (ev) => ev.target.classList.remove(...COMES),
     })
     const tail = el('div', { class: 'c-tail' })
+    const parts = side.all('part').map((x) => ({ ...x, made: x.make() }))
+    const at = (where) => parts.filter((x) => x.at === where).map((x) => x.made.node)
     const v = {
-      node: el('div', { class: 'c-turn' }, q, asked, el('div', { class: 'c-reply' }, by, line, answer, tail)),
+      node: el(
+        'div',
+        { class: 'c-turn' },
+        q,
+        asked,
+        el('div', { class: 'c-reply' }, by, line, at('before'), answer, at('after'), tail),
+      ),
+      parts,
       q,
       asked,
       by,
@@ -133,7 +142,10 @@ export function createTranscript(side) {
     else if (next !== v.stage) Object.assign(v, { stage: next, stageAt: now })
     return sayStage(turn, v.stage)
   }
-  function lineOf(s, v, turn, phase) {
+  function lineOf(s, v, turn, phase, want) {
+    // WHY: ADR-0163: the line of the steps stands in this place and says the same.
+    if (turn.steps?.length) return []
+    if (want) return [t.needsYou]
     const tool = (turn.excerpt?.running ?? []).join(', ')
     if (phase === 'reading')
       return [
@@ -176,6 +188,7 @@ export function createTranscript(side) {
     // WHY: what stands below an answer waits for its last words, so it does not come above them and move.
     const phase = v.shown < v.source.length ? 'streaming' : now
     const growing = phase === 'reading' || phase === 'slow' || phase === 'streaming'
+    const want = growing && turn.ask && !over.has(turn.ask.id) ? turn.ask : null
     const asks = side.draft.askKey(turn)
     if (v.asks !== asks) {
       v.asks = asks
@@ -209,14 +222,14 @@ export function createTranscript(side) {
       ),
     )
     const putLine = () => {
-      const parts = lineOf(s, v, turn, phase).filter(Boolean)
+      const parts = lineOf(s, v, turn, phase, want).filter(Boolean)
       const line = parts.join(' · ')
       v.line.hidden = !line
       if (v.said.textContent === line) return
       const [word, ...more] = parts
       // WHY: in a narrow panel what comes second goes to the next line whole, never its last word alone.
       const rest = more.flatMap((x) => [' · ', el('span', { class: 'c-part' }, x)])
-      if (phase !== 'reading') return v.said.replaceChildren(...parts.slice(0, 1), ...rest)
+      if (phase !== 'reading' || want) return v.said.replaceChildren(...parts.slice(0, 1), ...rest)
       const comes = turn.stage && v.word && v.word !== word ? 'c-now c-now-in' : 'c-now'
       v.word = word
       const shown = el('span', null, el('span', { class: comes }, word), rest)
@@ -233,7 +246,7 @@ export function createTranscript(side) {
       // WHY: a question found under way is written before it is on the page; it is measured there before it is seen.
       if (v.node.isConnected === false) requestAnimationFrame(fit)
     }
-    const waits = phase === 'reading' || phase === 'slow'
+    const waits = !want && (phase === 'reading' || phase === 'slow')
     // WHY: as in Orca Chat each stage of the wait is also read out; the line under an old question is not.
     v.line.setAttribute('aria-live', waits ? 'polite' : 'off')
     putLine()
@@ -244,7 +257,8 @@ export function createTranscript(side) {
         }
       : null
     v.line.classList.toggle('wait', waits)
-    const about = { phase, growing, isLast }
+    const about = { phase, growing, isLast, want }
+    for (const x of v.parts) x.draw(s, x.made, turn, about)
     morph(
       v.tail,
       el(
@@ -259,8 +273,9 @@ export function createTranscript(side) {
   row(
     'now',
     10,
-    (s, _turn, { phase }) =>
+    (s, _turn, { phase, want }) =>
       phase === 'streaming' &&
+      !want &&
       el(
         'div',
         { class: 'c-line wait', key: 'now' },
@@ -286,13 +301,19 @@ export function createTranscript(side) {
       turn.cut?.length > 0 &&
       note('cut', fill(t.cutFiles, { names: turn.cut.join(', ') })),
   )
-  row('stopped', 40, (_s, _turn, { phase }) => phase === 'stopped' && note('stopped', t.stopped))
+  row(
+    'stopped',
+    40,
+    (_s, turn, { phase }) =>
+      phase === 'stopped' &&
+      note('stopped', didThings(turn) ? `${t.stopped}${t.fullStop.slice(1)}${t.doneStays}` : t.stopped),
+  )
   row(
     'problem',
     50,
     (s, turn, { phase, isLast }) =>
       phase === 'failed' &&
-      (isLast || turn.answer) &&
+      (isLast || turn.answer || didThings(turn)) &&
       side.problems.errorCard(s, {
         code: turn.error?.choice ? 'who-changed' : turn.error?.code,
         message: turn.error?.message,
@@ -362,12 +383,27 @@ export function createTranscript(side) {
     draw: (_s, turn) => timeOf(turn.askedAt && Date.parse(turn.askedAt) + (turn.totalMs ?? 0)),
   })
 
-  /** WHY: an example is a whole question of its own; beside words or files it could only replace or leave them out. */
-  function drawExamples(s) {
-    for (const b of s.empty?.querySelectorAll('.c-example') ?? []) b.disabled = !side.draft.boxEmpty(s)
+  /** ADR-0163: what is promised here is what the one who would answer can do. */
+  const canLook = () => Boolean(side.answerer.answerer(current())?.tools)
+  const emptyWords = () => {
+    const works = side.tabs.stateOf(subject().session).tone === 'working'
+    return canLook() ? (works ? t.emptyTools : t.emptyToolsIdle) : works ? t.emptyText : t.emptyIdle
   }
-  const emptyWords = () =>
-    side.tabs.stateOf(subject().session).tone === 'working' ? t.emptyText : t.emptyIdle
+  /** WHY: an example is a whole question of its own; beside words or files it could only replace or leave them out. */
+  function drawEmpty(s) {
+    if (!s.empty) return
+    const examples = [...s.empty.querySelectorAll('.c-example')]
+    for (const b of examples) b.disabled = !side.draft.boxEmpty(s)
+    const words = emptyWords()
+    if (s.empty._says === words) return
+    const text = s.empty.querySelector('.c-empty-text')
+    // WHY: who answers is known a moment after the view opened, and what it can do takes more lines to say.
+    grow(text, s.empty.isConnected && Boolean(s.empty._says), () => {
+      text.textContent = words
+    })
+    s.empty._says = words
+    examples[1].textContent = canLook() ? t.exampleLook : t.example2
+  }
   const emptyMark = () => el('div', { class: 'c-empty-mark', 'aria-hidden': 'true' }, icon('message', 24))
   function empty() {
     return el(
@@ -386,8 +422,9 @@ export function createTranscript(side) {
               class: 'c-example',
               key: q,
               type: 'button',
-              onclick: () => {
-                if (side.draft.boxEmpty(current())) void side.asking.send(current().id, { question: q })
+              onclick: (ev) => {
+                if (side.draft.boxEmpty(current()))
+                  void side.asking.send(current().id, { question: ev.currentTarget.textContent })
               },
             },
             q,
@@ -462,11 +499,18 @@ export function createTranscript(side) {
     const all = chat?.turns ?? []
     // WHY: a question asked again takes the place of the one that got no answer, instead of standing there twice.
     const list = all.filter(
-      (x, i) => x.status !== 'failed' || x.answer || !all[i + 1] || !side.draft.sameAsk(all[i + 1], x),
+      // WHY: ADR-0163: what it did stays in sight, since it may have changed something.
+      (x, i) =>
+        x.status !== 'failed' ||
+        x.answer ||
+        x.steps?.length ||
+        !all[i + 1] ||
+        !side.draft.sameAsk(all[i + 1], x),
     )
     if (s.sending) {
       const last = list.at(-1)
-      if (last?.status === 'failed' && !last.answer && side.draft.sameAsk(last, s.sending)) list.pop()
+      const nothing = last?.status === 'failed' && !last.answer && !last.steps?.length
+      if (nothing && side.draft.sameAsk(last, s.sending)) list.pop()
       list.push({ ...s.sending, id: 'sending', status: 'answering', sending: true })
     }
     const came = side.now.inView !== s
@@ -492,9 +536,8 @@ export function createTranscript(side) {
     const reads = !list.length && !s.error && !isDraft(s.id) && !chat?.turns
     if (!list.length && !s.error && !reads) {
       s.empty ??= empty()
-      drawExamples(s)
-      s.empty.querySelector('.c-empty-text').textContent = emptyWords()
       nodes.push(s.empty)
+      drawEmpty(s)
     }
     const stays = new Set(nodes)
     for (const x of [...s.box.childNodes]) if (!stays.has(x)) x.remove()
@@ -510,9 +553,11 @@ export function createTranscript(side) {
       const top = thread.scrollTop
       thread._of = s
       thread.replaceChildren(s.box)
+      sized?.disconnect()
+      sized?.observe(s.box)
       thread.scrollTop = s.stick ? thread.scrollHeight : (s.top ?? 0)
       if (old) crossFade(old, top, side.now.parting)
-    } else if (s.stick) toEnd(false)
+    } else followEnd()
     offerEnd()
     tick(s)
     side.sync.watch(s)
@@ -536,6 +581,21 @@ export function createTranscript(side) {
     )
     thread.firstElementChild.animate([{ opacity: 0 }, ...turn, { opacity: 1 }], move)
   }
+  /** WHY: ADR-0163: what the user opened grows below their click; going to the end would take the line they clicked away. */
+  const followEnd = () => thread._of?.stick && !thread._of.still && toEnd(false)
+  function holdStill() {
+    const s = thread._of
+    if (!s) return
+    clearTimeout(s.still)
+    s.still = setTimeout(() => {
+      s.still = null
+      if (thread._of !== s) return
+      s.stick = toGo(thread) <= NEAR_PX
+      offerEnd()
+    }, MOVE_MS + 60)
+  }
+  /** WHY: ADR-0163: a step or a card grows after it was drawn, and the end stays in sight on every frame of it. */
+  const sized = typeof ResizeObserver === 'function' ? new ResizeObserver(followEnd) : null
   function toEnd(byUser) {
     const s = thread._of
     if (!s) return
@@ -616,5 +676,16 @@ export function createTranscript(side) {
       if ((up || (ev.key === ' ' && ev.shiftKey && ev.target === thread)) && movesThread(ev.target)) leave()
     })
   }
-  return { thread, newest, drawThread, toEnd, drawSoon, copyAnswer, drawExamples, wire }
+  return {
+    thread,
+    newest,
+    drawThread,
+    toEnd,
+    followEnd,
+    holdStill,
+    drawSoon,
+    copyAnswer,
+    drawEmpty,
+    wire,
+  }
 }

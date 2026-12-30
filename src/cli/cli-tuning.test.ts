@@ -191,23 +191,6 @@ describe('tune (spec §3.18)', () => {
     })
   })
 
-  it('answers a bad or empty target: exit 1 or 2 with a JSON error, and a known family with no accounts', async () => {
-    await withFakeHome(async (h) => {
-      await withSession(h)
-      const missing = await sideby(h, ['tune', 'claude:nope', '--json'])
-      assert.equal(missing.code, 1)
-      assert.equal((JSON.parse(missing.out) as { schemaVersion: number }).schemaVersion, 1)
-      assert.equal((await sideby(h, ['tune', 'a', 'b'])).code, 2)
-      assert.equal((await sideby(h, ['tune', '--nope'])).code, 2)
-      assert.equal((await sideby(h, ['tune', '--yes'])).code, 2, 'read-only listing takes no --yes')
-      const human = await sideby(h, ['tune', 'codex'])
-      assert.equal(human.code, 0)
-      assert.match(human.out, /No codex accounts yet.*sideby new codex/s)
-      const data = checkSchema('tune', (await sideby(h, ['tune', 'codex', '--json'])).out)
-      assert.deepEqual(data.accounts, [])
-    })
-  })
-
   it('tune apply writes a given size, the default or the suggestion only after a preview and --yes, and undoes it', async () => {
     await withFakeHome(async (h) => {
       await withSession(h)

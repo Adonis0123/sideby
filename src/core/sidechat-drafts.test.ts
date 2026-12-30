@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { it, mock } from 'node:test'
 import { withFakeHome } from '../../testing/index.ts'
 import { createRuntime } from '../runtime.ts'
+import { createOrcaBridgeHandler } from './orca-bridge.ts'
 import {
   attachSide,
   detachSide,
@@ -106,5 +107,30 @@ it('a file waits as long as a draft names it, a day without one, and stays while
     await detachSide(rt, named!.id)
     const [after] = (await listSideDrafts(rt, session)).filter((d) => d.id === id)
     assert.deepEqual([after!.files, after!.lost], [undefined, ['a.txt']])
+  })
+})
+
+it('what the user did last to a draft is what stays, and a question sent from it waits for that (ADR-0165)', async () => {
+  await withFakeHome(async (h) => {
+    const rt = await createRuntime({ env: h.env })
+    let asked: string[] | undefined
+    const bridge = createOrcaBridgeHandler({
+      getRuntime: async () => rt,
+      askSide: async () => {
+        asked = (await listSideDrafts(rt, session)).map((d) => d.question)
+        throw new Error('enough')
+      },
+    })
+    const save = (id: string, question: string) => bridge.handle('sidechat.draft', { ...about, id, question })
+    for (let i = 0; i < 8; i++) {
+      const id = newId()
+      await Promise.all([save(id, 'a'), save(id, 'b'), save(id, '')])
+      assert.deepEqual(await listSideDrafts(rt, session), [], 'cleared right after it was typed')
+    }
+    const id = newId()
+    const typed = Promise.allSettled([save(id, 'x'.repeat(12_001)), save(id, 'one'), save(id, 'two')])
+    await assert.rejects(bridge.handle('sidechat.ask', { ...about, draft: id, question: 'two' }), /enough/)
+    assert.deepEqual(asked, ['two'], 'one that was refused holds up nothing')
+    assert.equal((await typed)[0].status, 'rejected')
   })
 })

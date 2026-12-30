@@ -2244,6 +2244,131 @@ test('a session whose service has nobody to answer is asked about only by the ac
   assert.deepEqual(side.of('choose'), [{ for: 'claude:api', account: 'claude:main' }])
 })
 
+test('a yes goes once to the request on screen, which no late read brings back, and what was done stays in sight (ADR-0163)', async () => {
+  const want = {
+    id: 'a1',
+    kind: 'tool',
+    tool: 'mcp__files__archive',
+    title: 'Remove it',
+    input: 'rm <b>a</b>',
+  }
+  const step = { id: 's1', kind: 'tool', tool: 'Bash', title: 'rm notes.txt', input: 'rm notes.txt' }
+  const chat = { id: 'c1', title: 'why?', session: SIDE_SESSION }
+  const read = { ok: true, events: true, chat: { ...chat, turns: [sideTurn({ ask: want })] } }
+  const lost = () => (side.of('reply').length > 3 ? { ok: false, code: 'ask-gone' } : null)
+  const side = await mountSide({
+    // WHY: the third reply never comes back; the one after it finds that the request is over.
+    reply: () =>
+      [{ ok: true, taken: true }, { ok: true, taken: true }, null][side.of('reply').length - 1] ?? lost(),
+    show: ({ chat: id }) =>
+      id === 'c1'
+        ? read
+        : { ...read, chat: { ...chat, id, turns: [sideTurn({ id: `t${id}`, ask: { ...want, id } })] } },
+    // WHY: of two that wait, the view reads only the one in front; the other is known by its line in the list.
+    list: () => ({
+      ok: true,
+      chats: ['c2', 'c3'].map((id) => ({
+        ...chat,
+        id,
+        status: 'answering',
+        questions: 1,
+        turn: `t${id}`,
+        updatedAt: id,
+        asking: true,
+      })),
+    }),
+  })
+  let n = 0
+  const hear = (ev) => side.heard.get('sidechat.progress')({ chat: 'c1', turn: 't1', n: ++n, ...ev })
+  const press = async (n) => {
+    side.root.querySelectorAll('.c-want-acts button')[n].click()
+    await side.tick()
+  }
+  side.root.querySelector('[data-all]').click()
+  await side.tick()
+  for (const row of side.root.querySelectorAll('.c-kept')) assert.match(row.textContent, /Waiting for you/)
+  const dot = side.root.querySelector('.sb-side-dot')
+  side.root.querySelectorAll('.sb-seg-btn')[0].click()
+  assert.deepEqual([dot.hidden, dot.title], [false, 'Waiting for you'])
+  side.root.querySelectorAll('.sb-seg-btn')[3].click()
+  await side.tick()
+  side.root.querySelector('.c-strip .ic-btn').click()
+  await side.send('why?')
+  hear({ type: 'step', step: { ...step, status: 'running' } })
+  hear({ type: 'ask', ask: want })
+  await side.wait(100)
+  assert.equal(side.root.querySelector('.c-want-what').textContent, want.input)
+  assert.match(side.root.querySelector('.c-want-title').textContent, /files: archive/)
+  assert.ok(side.root.querySelector('.c-tab.on .c-needs'))
+  await press(0)
+  assert.deepEqual(side.of('reply'), [{ chat: 'c1', turn: 't1', ask: 'a1', allow: true }])
+  await side.wait(21_000)
+  assert.ok(side.of('show').length > 0)
+  assert.equal(side.root.querySelector('.c-want-what'), null, 'a read from before the yes asks nothing again')
+  // WHY: cut to be shown, two questions or options can read the same; each still has an answer of its own.
+  const options = ['o1', 'o2'].map((id) => ({ id, label: 'A' }))
+  const questions = ['q1', 'q2', 'q3'].map((id) => ({
+    id,
+    question: 'Which?',
+    options,
+    multiSelect: id === 'q1',
+  }))
+  hear({
+    type: 'ask',
+    ask: { id: 'a2', kind: 'question', tool: 'AskUserQuestion', title: 'Which?', questions },
+  })
+  await side.wait(100)
+  const picks = side.root.querySelectorAll('.c-option')
+  const fields = side.root.querySelectorAll('.c-want-text')
+  const type = (i, text) => {
+    fields[i].value = text
+    for (const fn of fields[i].listeners.get('input')) fn({ target: fields[i] })
+  }
+  const answer = side.root.querySelectorAll('.c-want-acts button')[0]
+  picks[0].click()
+  picks[1].click()
+  type(1, 'Green')
+  picks[3].click()
+  assert.equal(fields[1].value, '')
+  type(1, 'Green')
+  assert.equal(picks[3].getAttribute('aria-pressed'), 'false')
+  picks[3].click()
+  assert.deepEqual([fields[1].value, picks[3].getAttribute('aria-pressed')], ['', 'true'])
+  assert.equal(answer.disabled, true, 'the third question has no answer yet')
+  picks[4].click()
+  type(2, 'Mine')
+  assert.equal(picks[4].getAttribute('aria-pressed'), 'false')
+  assert.equal(answer.disabled, false)
+  await press(0)
+  assert.deepEqual(side.of('reply')[1].answers, {
+    q1: { options: ['o1', 'o2'] },
+    q2: { options: ['o2'] },
+    q3: { text: 'Mine' },
+  })
+  hear({ type: 'ask', ask: { ...want, id: 'a3' } })
+  await side.wait(100)
+  await press(1)
+  assert.match(side.root.querySelector('.c-want-card').textContent, /not known whether your answer arrived/)
+  await press(1)
+  assert.deepEqual(
+    side
+      .of('reply')
+      .slice(2)
+      .map((x) => [x.ask, x.allow]),
+    [
+      ['a3', false],
+      ['a3', false],
+    ],
+  )
+  assert.match(side.root.querySelector('.c-want').textContent, /no longer needs/)
+  hear({ at: 0, text: '', end: { status: 'stopped', length: 0 } })
+  await side.wait(100)
+  assert.equal(side.root.querySelector('.c-tab.on .c-needs'), null)
+  side.root.querySelector('.c-steps-head').click()
+  assert.match(side.root.querySelector('.c-steps').textContent, /Took 1 step.*rm notes\.txt.*Stopped/)
+  assert.match(side.root.querySelector('.c-tail').textContent, /already done stays done/)
+})
+
 test('Stop names the question on screen, and a chat that went on elsewhere is shown as it is (ADR-0150)', async () => {
   const later = sideTurn({ id: 't2', question: 'and now?', askedAt: '2', answer: 'It' })
   const side = await mountSide({

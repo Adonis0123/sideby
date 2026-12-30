@@ -97,7 +97,8 @@ export function createKit(side) {
     const from = moves && !calm() ? box.getBoundingClientRect().height : null
     box._move?.cancel()
     box.inert = false
-    const size = (n) => ({ height: `${n}px`, minHeight: 0, overflow: 'clip' })
+    // WHY: a card that comes while another still opens can start below the gap above it, and no height is negative.
+    const size = (n) => ({ height: `${Math.max(0, n)}px`, minHeight: 0, overflow: 'clip' })
     if (card?.empties && from) {
       const move = box.animate([size(from), { ...size(0), opacity: 0 }], {
         duration: MOVE_MS,

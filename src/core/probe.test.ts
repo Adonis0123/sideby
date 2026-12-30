@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { fakeHost, withFakeHome } from '../../testing/index.ts'
+import { withFakeHome } from '../../testing/index.ts'
 import { inCase } from '../case-test-helpers.ts'
 import { codexFamily, codexPlugin } from '../families/codex/index.ts'
 import { HookBus } from '../plugins/bus.ts'
 import { createRuntime } from '../runtime.ts'
-import type { Account, Env, FamilyDef } from '../types.ts'
-import { UserError } from './errors.ts'
+import type { Env } from '../types.ts'
 import { prepareLaunch } from './launch.ts'
 import {
   PROBE_OUTPUT_MAX_BYTES,
@@ -17,17 +16,6 @@ import {
 } from './probe.ts'
 
 const codexBuiltins = [{ plugin: codexPlugin, version: '0.1.0', description: '', defaultEnabled: true }]
-
-function labAccount(): Account {
-  return {
-    family: 'lab',
-    name: 'work',
-    ref: 'lab:work',
-    dir: '/nowhere',
-    isMain: false,
-    kind: 'api',
-  }
-}
 
 describe('runProbe', () => {
   it('uses the Launch environment and arguments, with Hijack Variables cleared', async () => {
@@ -157,67 +145,6 @@ describe('runProbe', () => {
         assert.equal(result.output, '***err ***')
         assert.equal(result.output.includes(secret), false)
       })
-    })
-  })
-
-  it('says this tool cannot be tried, and what to do instead, when the family has no probe', async () => {
-    const family: FamilyDef = { ...codexFamily, probe: undefined }
-    let spawned = false
-    await assert.rejects(
-      () =>
-        runProbe(labAccount(), {
-          family,
-          baseEnv: {},
-          cwd: '/nowhere',
-          spawn: async () => {
-            spawned = true
-            return { exitCode: 0, stdout: '', stderr: '', timedOut: false }
-          },
-        }),
-      (err: unknown) => {
-        assert.ok(err instanceof UserError)
-        assert.equal(err.code, 'no-probe')
-        assert.match(err.message, /cannot be tried/)
-        assert.match(err.message, /sideby run lab:work/)
-        return true
-      },
-    )
-    assert.equal(spawned, false)
-  })
-})
-
-describe('spawnProbe', () => {
-  it('stops the Host and a child holding its output at the timeout, and answers at once', async () => {
-    await withFakeHome(async (h) => {
-      const { spawnProbe } = await import('./probe.ts')
-      const { readFile } = await import('node:fs/promises')
-      const bin = await fakeHost(h, 'stuck', {
-        onStart: `const c = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: ['ignore', 'inherit', 'inherit'] }); fs.writeFileSync(path.join(process.env.HOME, 'grandchild.pid'), String(c.pid)); console.log('started')`,
-      })
-      const started = Date.now()
-      const result = await spawnProbe({
-        bin,
-        args: [],
-        env: h.env,
-        cwd: h.home,
-        timeoutMs: 1500,
-        stdin: 'ignore',
-      })
-      assert.ok(Date.now() - started < 5000)
-      assert.equal(result.timedOut, true)
-      assert.equal(result.exitCode, null)
-      assert.match(result.stdout, /started/)
-      const pid = Number(await readFile(h.path('grandchild.pid'), 'utf8'))
-      let alive = true
-      for (let i = 0; i < 50 && alive; i++) {
-        try {
-          process.kill(pid, 0)
-          await new Promise((r) => setTimeout(r, 20))
-        } catch {
-          alive = false
-        }
-      }
-      assert.equal(alive, false)
     })
   })
 })

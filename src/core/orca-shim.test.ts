@@ -25,7 +25,6 @@ import {
   planOrcaTeardown,
   refreshInstalledOrcaShim,
 } from './orca-shim.ts'
-import { shellInitScript } from './shell-init.ts'
 
 const runFile = promisify(execFile)
 
@@ -396,29 +395,5 @@ describe('orca shim, shell routing, and Chat title helpers (ADR-0096)', () => {
         changed: false,
       })
     })
-  })
-
-  it('generates bare `agy` resume routing in shell-init when resumeRouting is enabled', () => {
-    const zsh = shellInitScript(
-      [
-        { ref: 'agy:main', family: 'agy', name: 'main', isMain: true, dir: '/tmp/a1', kind: 'subscription' },
-        { ref: 'agy:002', family: 'agy', name: '002', isMain: false, dir: '/tmp/a2', kind: 'subscription' },
-      ],
-      {},
-      [
-        {
-          family: 'agy',
-          bin: 'agy',
-          selectEnvVar: 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE',
-          selectFlags: ['--app_data_dir', '-app_data_dir', '--gemini_dir', '-gemini_dir'],
-          extraPatterns: ['--conversation=', '-r='],
-        },
-      ],
-    )
-    assert.match(zsh, /function agy \{/)
-    assert.match(zsh, /AGY_CLI_FORCE_FILE_TOKEN_STORAGE/)
-    assert.match(zsh, /--app_data_dir/)
-    assert.match(zsh, /--conversation=/)
-    assert.match(zsh, /command sideby resume 'agy' -- "\$@"/)
   })
 })

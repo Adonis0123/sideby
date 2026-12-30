@@ -64,7 +64,7 @@ const READERS: ReadonlyMap<string, LiveSessionReader> = new Map(
       family: r.family,
       // WHY: ADR-0150: the run that answers a side question is not a session of the user.
       read: async (...args: Parameters<LiveSessionReader['read']>) =>
-        (await r.read(...args)).filter((s) => !isSideRun(s.cwd)),
+        (await r.read(...args)).filter((s) => !isSideRun(s.cwd, s.sessionId)),
     },
   ]),
 )

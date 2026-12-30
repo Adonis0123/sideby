@@ -28,6 +28,8 @@ export const serviceOf = ({ ref, family, api, known }) =>
  */
 export function sameAnswer(shown, now) {
   if (!shown) return now.service === now.source
+  // WHY: ADR-0163: an answer that may act is never started for someone who saw one that only reads.
+  if (Boolean(shown.tools) !== Boolean(now.tools)) return false
   return ['ref', 'service', 'source', 'model', 'effort', 'read'].every(
     (k) => (shown[k] ?? '') === (now[k] ?? ''),
   )
@@ -39,7 +41,18 @@ export const modelsKey = (a) => `${serviceOf(a)} ${a.ref}`
  * now; only an answer meant for one Account (`fixed`) names it. `expect` is what is on screen: when that is not what
  * sideby finds, nothing starts. A choice is kept when it is made, so a question never makes one.
  */
-export function namedChoice({ ref, service, source, api, pinned, fixed, model = '', effort = '', read }) {
+export function namedChoice({
+  ref,
+  service,
+  source,
+  api,
+  pinned,
+  fixed,
+  model = '',
+  effort = '',
+  read,
+  tools,
+}) {
   const reads = read ? { read } : {}
   return {
     ...(fixed
@@ -49,7 +62,16 @@ export function namedChoice({ ref, service, source, api, pinned, fixed, model = 
         ? {}
         : { follow: true }),
     ...reads,
-    expect: { account: ref, service, source, model, effort, ...reads },
+    // WHY: ADR-0163: a sideby from before side chats had tools says nothing of them, and refuses what it does not know.
+    expect: {
+      account: ref,
+      service,
+      source,
+      model,
+      effort,
+      ...reads,
+      ...(tools === undefined ? {} : { tools }),
+    },
     remember: false,
     rememberRead: false,
   }
@@ -82,10 +104,65 @@ export function joinTurns(held = [], got = [], before = new Set()) {
   const joined = got.map((t) => {
     const h = mine.get(t.id)
     if (!h || t.status !== 'answering') return t
-    return h.status !== 'answering' || h.answer.startsWith(t.answer) ? h : t
+    if (h.status !== 'answering') return h
+    // WHY: ADR-0163: words written before a step leave the answer and become a step, so more steps are the later state.
+    // WHY: both numbers only ever grow, so of two with as many steps the one that dropped more is the later.
+    const more = stepCount(h) - stepCount(t) || (h.stepsLeftOut ?? 0) - (t.stepsLeftOut ?? 0)
+    const base = more > 0 || (!more && h.answer.startsWith(t.answer)) ? h : t
+    // WHY: the later of the two has the whole list; the other can only know that a step in it has ended.
+    const ended = new Map(
+      (base === h ? t : h).steps?.flatMap((x) => (x.status === 'running' ? [] : [[x.id, x]])),
+    )
+    const steps = base.steps?.map((x) => (x.status === 'running' && ended.get(x.id)) || x)
+    return same(steps, base.steps) ? base : { ...base, steps }
   })
   const known = new Set(got.map((t) => t.id))
   return [...joined, ...held.filter((t) => !known.has(t.id) && !before.has(t.id))]
+}
+/** ADR-0163: what an answer did may have changed something, so it stays in sight however the answer ended. */
+export const didThings = (turn) => Boolean(turn.steps?.some((x) => x.kind !== 'note'))
+const stepCount = ({ steps, stepsLeftOut = 0 }) => (steps?.length ?? 0) + stepsLeftOut
+/**
+ * ADR-0163: a step that came or changed, in its place. What goes is sideby's to say: `oldest` is the first step it still
+ * keeps, `stepsLeftOut` how many went before it. `late`: the event waited for a read, which can be the later of the two.
+ */
+export function withStep(
+  { steps = [], stepsLeftOut: left = 0 },
+  { step, oldest, stepsLeftOut },
+  late = false,
+) {
+  const now = stepsLeftOut ?? left
+  const was = step && steps.find((x) => x.id === step.id)
+  let next = steps
+  if (was)
+    next = steps.map((x) => (x === was && (step.status !== 'running' || x.status === 'running') ? step : x))
+  // WHY: a step the read left out was dropped since; it must not come back at the end of the list.
+  else if (step && !(late && now < left)) next = [...steps, step]
+  const at = next.findIndex((x) => x.id === oldest)
+  // WHY: a step not known here is newer than all that are, except for the one the event brings.
+  if (now >= left && at >= 0) next = next.slice(at)
+  else if (now > left) next = next.filter((x) => x.id === step?.id)
+  const count = Math.max(now, left)
+  return { steps: next, ...(count ? { stepsLeftOut: count } : {}) }
+}
+/** ADR-0163: what a tool does, for its icon and its plain word. */
+const DOES = {
+  run: ['Bash', 'PowerShell'],
+  read: ['Read', 'NotebookRead'],
+  change: ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'],
+  search: ['Grep', 'Glob', 'LS', 'ToolSearch'],
+  web: ['WebFetch', 'WebSearch'],
+  skill: ['Skill', 'SlashCommand'],
+  helper: ['Task', 'Agent'],
+  question: ['AskUserQuestion'],
+}
+/** ADR-0163: what a step does as one of the kinds with a word of its own, and the name of any other tool as people read it. */
+export function stepDoes({ kind, tool = '' }) {
+  if (kind === 'note') return { does: 'note', tool: '' }
+  const does = Object.keys(DOES).find((k) => DOES[k].includes(tool)) ?? 'other'
+  const [, server, operation] = /^mcp__(.+?)__(.+)$/.exec(tool) ?? []
+  // WHY: this is what a user says yes to, so the name stands as it is: two tools never look like one.
+  return { does, tool: server ? `${server}: ${operation}` : tool }
 }
 /** WHY: two accounts can hold a session with the same id; a row of the panel names its account by the label. */
 export const isRowOf = (row, session) =>

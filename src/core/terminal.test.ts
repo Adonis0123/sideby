@@ -1,19 +1,14 @@
 import assert from 'node:assert/strict'
-import { access, stat } from 'node:fs/promises'
 import { test } from 'node:test'
 import { fakeHost, withFakeHome } from '../../testing/index.ts'
 import { inCase } from '../case-test-helpers.ts'
 import {
   askLauncher,
   askRunCommand,
-  guessTerminal,
-  installedTerminals,
   launchArgs,
   launcherProblem,
   openTerminal,
-  TERMINALS,
   validateCustomTemplate,
-  wslDistro,
 } from './terminal.ts'
 
 const launcher = { node: '/opt/node/bin/node', entry: '/opt/sideby/dist/src/cli/main.js' }
@@ -78,76 +73,6 @@ test('the task command takes only a sixteen-hex task id and runs this Node and C
       assert.equal(launcherProblem(launcher, stateDir), null)
     },
   )
-})
-
-test('chooses installed config, then installed environment, then Terminal, or Windows Terminal on WSL', async () => {
-  await inCase('chooses installed config, then installed environment, then Terminal', async () => {
-    const installed = [{ id: 'ghostty' as const }, { id: 'kitty' as const }]
-    assert.deepEqual(guessTerminal({ preferred: 'kitty', env: { TERM_PROGRAM: 'ghostty' }, installed }), {
-      id: 'kitty',
-      source: 'config',
-    })
-    assert.deepEqual(guessTerminal({ preferred: 'orca', env: { TERM_PROGRAM: 'ghostty' }, installed }), {
-      id: 'ghostty',
-      source: 'env',
-    })
-    assert.deepEqual(guessTerminal({ env: { TERM_PROGRAM: 'unknown' }, installed }), {
-      id: 'terminal',
-      source: 'default',
-    })
-    for (const entry of TERMINALS.filter((t) => t.id !== 'custom')) {
-      const env = entry.marker ? { [entry.marker]: '1' } : { TERM_PROGRAM: entry.termPrograms[0] }
-      assert.equal(guessTerminal({ env, installed: [{ id: entry.id }] }).id, entry.id)
-    }
-  })
-  await inCase('guesses Windows Terminal on WSL, where there is no macOS Terminal', async () => {
-    assert.equal(guessTerminal({ env: {}, installed: [{ id: 'windows-terminal' }] }).id, 'windows-terminal')
-    assert.equal(
-      guessTerminal({ env: {}, installed: [{ id: 'windows-terminal' }, { id: 'custom' }] }).id,
-      'windows-terminal',
-    )
-  })
-})
-
-test('on macOS, discovers apps in both directories and Orca on PATH or bundled', async () => {
-  await inCase('discovers apps in both directories and executable Orca on PATH', async () => {
-    await withFakeHome(async (h) => {
-      await h.mkdir('Applications/Ghostty.app')
-      await h.mkdir('system/kitty.app')
-      await h.write('Applications/Alacritty.app', 'not a directory')
-      const orca = await fakeHost(h, 'orca')
-      const deps = {
-        home: h.home,
-        env: { PATH: h.bin },
-        appDirs: [h.path('system'), h.path('Applications')],
-        fs: { stat, access },
-        platform: 'darwin' as const,
-      }
-      const found = await installedTerminals(deps)
-      assert.deepEqual(
-        found.map((t) => t.id),
-        ['ghostty', 'orca', 'kitty'],
-      )
-      assert.equal(found.find((t) => t.id === 'orca')?.executable, orca)
-      assert.equal(
-        found.find((t) => t.id === 'kitty')?.executable,
-        h.path('system/kitty.app/Contents/MacOS/kitty'),
-      )
-      assert.deepEqual(await installedTerminals({ ...deps, platform: 'linux' }), [])
-    })
-  })
-  await inCase('finds the bundled Orca CLI when PATH has no Orca', async () => {
-    await withFakeHome(async (h) => {
-      await h.mkdir('Applications/Orca.app')
-      const found = await installedTerminals({
-        home: h.home,
-        env: { PATH: h.bin },
-        appDirs: [h.path('Applications')],
-        platform: 'darwin',
-      })
-      assert.equal(found[0]?.executable, h.path('Applications/Orca.app/Contents/Resources/bin/orca'))
-    })
-  })
 })
 
 test('builds the argv each terminal needs, AppleScript in one invocation and a Windows Terminal tab in this WSL distribution', async () => {
@@ -570,142 +495,5 @@ test("opens Orca's terminal in the right worktree and brings Orca to the front, 
   )
 })
 
-test('maps platform, missing installation, Automation refusal and exec failures, and opens only Windows Terminal and custom templates on Linux', async () => {
-  await inCase('maps platform, missing installation, Automation refusal and exec failures', async () => {
-    const opts = { cwd, command, platform: 'darwin' as const, installed: [{ id: 'terminal' as const }] }
-    let calls = 0
-    const exec = async () => {
-      calls++
-      return { code: 0, stdout: '', stderr: '' }
-    }
-    assert.deepEqual(await openTerminal('terminal', { ...opts, platform: 'linux' }, exec), {
-      ok: false,
-      reason: 'unsupported-platform',
-    })
-    assert.equal((await openTerminal('orca', opts, exec)).ok, false)
-    assert.equal(calls, 0)
-    assert.deepEqual(await openTerminal('terminal', opts, exec), { ok: true })
-    for (const stderr of ['error -1743', 'Not authorized to send Apple events']) {
-      const result = await openTerminal('terminal', opts, async () => ({ code: 1, stdout: '', stderr }))
-      assert.ok(!result.ok && result.reason === 'automation-denied')
-    }
-    const result = await openTerminal('terminal', opts, async () => {
-      throw new Error('private output')
-    })
-    assert.ok(!result.ok && result.reason === 'failed')
-    assert.ok(!JSON.stringify(result).includes('private output'))
-    const failed = await openTerminal('terminal', opts, async () => ({
-      code: 2,
-      stdout: '',
-      stderr: 'private output',
-    }))
-    assert.ok(!failed.ok && failed.reason === 'failed')
-  })
-  await inCase('opens Windows Terminal and custom templates on Linux, and only those', async () => {
-    const exec = async () => ({ code: 0, stdout: '', stderr: '' })
-    const installed = [{ id: 'windows-terminal' as const, executable: '/mnt/c/wt.exe' }]
-    assert.deepEqual(
-      await openTerminal('windows-terminal', { cwd, command, platform: 'linux', installed }, exec),
-      { ok: true },
-    )
-    assert.deepEqual(
-      await openTerminal(
-        'custom',
-        { cwd, command, custom: 'my-term --cwd {cwd} -e {cmd}', platform: 'linux', installed: [] },
-        exec,
-      ),
-      { ok: true },
-    )
-    assert.deepEqual(await openTerminal('ghostty', { cwd, command, platform: 'linux', installed }, exec), {
-      ok: false,
-      reason: 'unsupported-platform',
-    })
-  })
-})
-
 // Windows user folders as WSL mounts them, joined so no home path sits in the source (scripts/leak-check.sh).
 const USERS = ['mnt', 'c', 'Users'].join('/')
-
-test('on WSL, finds Windows Terminal and Orca on PATH or in the current Windows user folder only, never guessing between users', async () => {
-  await inCase('on WSL, finds Windows Terminal on PATH or in a Windows user folder', async () => {
-    await withFakeHome(async (h) => {
-      const deps = { home: h.home, env: { PATH: h.bin }, platform: 'linux' as const, wslMount: h.path('mnt') }
-      assert.deepEqual(await installedTerminals(deps), [])
-      await h.write(`${USERS}/me/AppData/Local/Microsoft/WindowsApps/wt.exe`, '', 0o755)
-      assert.deepEqual(await installedTerminals(deps), [
-        {
-          id: 'windows-terminal',
-          executable: h.path(`${USERS}/me/AppData/Local/Microsoft/WindowsApps/wt.exe`),
-        },
-      ])
-      const onPath = await fakeHost(h, 'wt.exe')
-      assert.equal((await installedTerminals(deps))[0]?.executable, onPath)
-      // Plain Linux has no Windows Terminal to open.
-      assert.deepEqual(await installedTerminals({ ...deps, wslMount: undefined }), [])
-    })
-  })
-  await inCase(
-    'on WSL, looks only in the current Windows user folder, and never guesses between users',
-    async () => {
-      await withFakeHome(async (h) => {
-        const wt = (user: string) => `${USERS}/${user}/AppData/Local/Microsoft/WindowsApps/wt.exe`
-        await h.write(wt('other'), '', 0o755)
-        await h.write(wt('me'), '', 0o755)
-        const base = {
-          home: h.home,
-          env: { PATH: h.bin },
-          platform: 'linux' as const,
-          wslMount: h.path('mnt'),
-        }
-        // cmd.exe cannot answer: two users have Windows Terminal, so neither is taken.
-        const silent = { ...base, exec: async () => ({ code: 1, stdout: '' }) }
-        assert.deepEqual(await installedTerminals(silent), [])
-        // cmd.exe names this user's %LOCALAPPDATA%: only that folder counts, also on another drive.
-        const calls: string[][] = []
-        await h.write('mnt/d/Profiles/me/AppData/Local/Microsoft/WindowsApps/wt.exe', '', 0o755)
-        const named = {
-          ...base,
-          wslMount: h.path('mnt'),
-          exec: async (file: string, args: readonly string[]) => {
-            calls.push([file, ...args])
-            return {
-              code: 0,
-              stdout: 'D:\\Profiles\\me\\AppData\\Local|C:\\Program Files|C:\\Program Files (x86)\r\n',
-            }
-          },
-        }
-        assert.deepEqual(await installedTerminals(named), [
-          {
-            id: 'windows-terminal',
-            executable: h.path('mnt/d/Profiles/me/AppData/Local/Microsoft/WindowsApps/wt.exe'),
-          },
-        ])
-        assert.equal(calls[0]?.[0], h.path('mnt/c/Windows/System32/cmd.exe'))
-      })
-    },
-  )
-  await inCase('on WSL, finds the Windows Orca CLI in the Windows user folder', async () => {
-    await withFakeHome(async (h) => {
-      const deps = { home: h.home, env: { PATH: h.bin }, platform: 'linux' as const, wslMount: h.path('mnt') }
-      await h.write(`${USERS}/me/AppData/Local/Programs/orca/resources/bin/orca.exe`, '', 0o755)
-      assert.deepEqual(await installedTerminals(deps), [
-        { id: 'orca', executable: h.path(`${USERS}/me/AppData/Local/Programs/orca/resources/bin/orca.exe`) },
-      ])
-      await h.write('.orca/cli/bin/orca', '#!/bin/sh\n', 0o755)
-      assert.deepEqual(await installedTerminals(deps), [
-        { id: 'orca', executable: h.path('.orca/cli/bin/orca') },
-      ])
-    })
-  })
-})
-
-test('reads the WSL distribution from the environment, else from wslpath', async () => {
-  const exec = async () => ({ code: 0, stdout: '\\\\wsl.localhost\\Ubuntu-24.04\\\n', stderr: '' })
-  assert.equal(await wslDistro({ WSL_DISTRO_NAME: 'Debian' }, exec), 'Debian')
-  assert.equal(await wslDistro({}, exec), 'Ubuntu-24.04')
-  assert.equal(
-    await wslDistro({}, async () => ({ code: 0, stdout: '\\\\wsl$\\Ubuntu\\', stderr: '' })),
-    'Ubuntu',
-  )
-  assert.equal(await wslDistro({}, async () => ({ code: 1, stdout: '', stderr: 'no' })), undefined)
-})

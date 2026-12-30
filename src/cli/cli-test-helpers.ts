@@ -29,6 +29,8 @@ export interface MainCall {
   env: Env
   cwd?: string
   input?: string
+  /** WHY: only a person at a terminal may say yes (ADR-0163); this process has none of its own. */
+  tty?: true
 }
 
 export function sideby(h: FakeHome, args: string[], extraEnv: Record<string, string> = {}): Promise<Run> {
@@ -84,11 +86,15 @@ export async function runMain(args: string[], call: MainCall): Promise<Run> {
         done()
       },
     })
-  const stdin = new PassThrough()
+  const tty = call.tty ? { isTTY: true } : {}
+  const stdin = Object.assign(new PassThrough(), tty)
   stdin.end(call.input ?? '')
   const fake = {
     stdin,
-    stdout: sink((s) => (out += s)),
+    stdout: Object.assign(
+      sink((s) => (out += s)),
+      tty,
+    ),
     stderr: sink((s) => (err += s)),
   }
   const saved = {

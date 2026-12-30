@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import { writeFile } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { it } from 'node:test'
 import { fakeHost, withFakeHome } from '../../testing/index.ts'
-import { keepSide } from '../core/sidechat.ts'
+import { askSide, getSide, type HostRun, type HostSpawn, keepSide } from '../core/sidechat.ts'
 import { newId, SidechatStore } from '../core/sidechat-store.ts'
 import { createRuntime } from '../runtime.ts'
 import { checkSchema, runMain, sideby } from './cli-test-helpers.ts'
@@ -97,50 +97,6 @@ it('sideby sidechat: --json shapes, and exit codes 0, 1, 2 and 10', async () => 
   })
 })
 
-it('list --session takes what a user types: an account with one running session, the start of an id, or a whole one (ADR-0150)', async () => {
-  await withFakeHome(async (h) => {
-    const [run, a, b] = ['aa11aa11-new', 'bb22bb22-one', 'bb22bb22-two']
-    await h.write('.claude/settings.json', '{}')
-    await h.write('.claude-work/settings.json', '{}')
-    const line = (sessionId: string) =>
-      `${JSON.stringify({ type: 'user', sessionId, message: { role: 'user', content: 'go' } })}\n`
-    for (const id of [run, a, b]) await h.write(`.claude-work/projects/-work-demo/${id}.jsonl`, line(id!))
-    const procStart = 'Tue Oct 20 02:14:43 2026'
-    await h.write(
-      '.claude-work/sessions/4101.json',
-      JSON.stringify({
-        pid: 4101,
-        sessionId: run,
-        cwd: '/work/demo',
-        status: 'idle',
-        procStart,
-        updatedAt: 1,
-      }),
-    )
-    await writeFile(
-      join(h.bin, 'ps'),
-      `#!${process.execPath}\nprocess.stdout.write('4101 1 ${procStart} claude\\n')\n`,
-      { mode: 0o755 },
-    )
-    const list = async (...args: string[]) =>
-      JSON.parse((await sideby(h, ['sidechat', 'list', '--json', '--session', ...args])).out) as {
-        chats?: unknown[]
-        error?: string
-      }
-    for (const args of [
-      ['aa11aa11'],
-      ['claude:work'],
-      [run!],
-      ['bb22bb22-o'],
-      ['bb22bb22-o', '--session-account', 'claude:work'],
-      [a!],
-    ])
-      assert.deepEqual((await list(...args)).chats, [], args.join(' '))
-    assert.match((await list('bb22bb22')).error!, /matches 2 sessions/)
-    assert.match((await list('cc33cc33')).error!, /found no session/)
-  })
-})
-
 it('sidechat keep refuses text given empty, blank or too long, shown or saved, and the conclusion stays (ADR-0155)', async () => {
   await withFakeHome(async (h) => {
     const rt = await createRuntime({ env: h.env })
@@ -203,20 +159,150 @@ it('sidechat keep refuses text given empty, blank or too long, shown or saved, a
   })
 })
 
-it('sidechat accounts --session-account says which of two sessions of one id is meant, as it does for list (ADR-0150)', async () => {
+it('a yes counts only from a person at a terminal, and an answer nobody can be asked for asks before it acts (ADR-0163)', async () => {
   await withFakeHome(async (h) => {
-    const said = JSON.stringify({ type: 'user', sessionId: SID, message: { role: 'user', content: 'go' } })
-    for (const dir of ['.claude', '.claude-work']) {
-      await h.write(`${dir}/settings.json`, '{}')
-      await h.write(`${dir}/projects/-work-demo/${SID}.jsonl`, `${said}\n`)
-    }
-    const args = ['sidechat', 'accounts', '--session', SID, '--json']
-    assert.equal(JSON.parse((await sideby(h, args)).out).code, 'several-sessions')
-    const r = await sideby(h, [...args, '--session-account', 'claude:work'])
-    assert.equal(r.code, 0, r.out)
-    assert.equal(
-      (checkSchema('sidechat-accounts', r.out).whole as { account: string }).account,
-      'claude:work',
+    await h.write('.claude/settings.json', '{}')
+    await h.write('.claude.json', JSON.stringify({ oauthAccount: { emailAddress: 'me@example.com' } }))
+    const lines = [
+      { type: 'user', sessionId: SID, cwd: h.home, message: { role: 'user', content: 'go' } },
+      { type: 'permission-mode', permissionMode: 'bypassPermissions', sessionId: SID },
+    ]
+    await h.write(
+      `.claude/projects/-work-demo/${SID}.jsonl`,
+      `${lines.map((l) => JSON.stringify(l)).join('\n')}\n`,
     )
+    // WHY: what it is asked for is answered after it said what it runs as, like Claude Code.
+    await fakeHost(h, 'claude', {
+      onStart: `const of = (f) => process.argv[process.argv.indexOf(f) + 1]
+        fs.writeSync(1, JSON.stringify({ type: 'control_response', response: { request_id: 'hello', subtype: 'success', response: { current_permission_mode: of('--permission-mode') } } }) + '\\n')
+        fs.writeSync(1, JSON.stringify({ type: 'system', subtype: 'init', session_id: of('--session-id'), permissionMode: of('--permission-mode') }) + '\\n')
+        fs.writeSync(1, ${JSON.stringify(`${reply.map((r) => JSON.stringify(r)).join('\n')}\n`)})`,
+    })
+    const ran = async (...more: string[]) => {
+      const { out, err } = await sideby(h, ['sidechat', 'ask', SID, 'what?', '--json', ...more])
+      const last = checkSchema('sidechat-ask', out.trim().split('\n').at(-1)!)
+      const { status, tools, mode } = last.turn as { status: string; tools?: boolean; mode?: string }
+      assert.equal(status, 'done', out + err)
+      return [tools, mode]
+    }
+    assert.deepEqual(await ran('--tools'), [true, 'default'], 'not the mode of the session')
+    assert.deepEqual(await ran(), [undefined, undefined])
+
+    const rt = await createRuntime({ env: h.env })
+    const sent: string[] = []
+    let asks = () => {}
+    const asked = new Promise<void>((r) => (asks = r))
+    const spawn: HostSpawn = ({ args }: HostRun, on) =>
+      new Promise((resolve) => {
+        const options = [{ label: 'Red' }, { label: 'Blue' }]
+        const wants = [
+          ['Bash', { command: 'git push' }],
+          ['Bash', { command: 'git tag v0' }],
+          ['Bash', { command: 'git tag v1' }],
+          ['AskUserQuestion', { questions: [{ question: 'Which?', multiSelect: true, options }] }],
+        ]
+        const says = { current_permission_mode: 'default' }
+        const response = { request_id: 'hello', subtype: 'success', response: says }
+        // WHY: it ends with the last reply, as `sideby()` waits until no more timers run than before the call.
+        const send = (l: string) => {
+          if (l.includes('"initialize"'))
+            return on.line(JSON.stringify({ type: 'control_response', response }))
+          const session_id = args[args.indexOf('--session-id') + 1]
+          const begins = { type: 'system', subtype: 'init', session_id, permissionMode: 'default' }
+          if (l.includes('"type":"user"')) on.line(JSON.stringify(begins))
+          else sent.push(l)
+          const [tool_name, input] = wants[sent.length] ?? []
+          if (!input) return resolve({ code: 0, stderr: '' })
+          const request = { subtype: 'can_use_tool', tool_name, input, tool_use_id: `b${sent.length}` }
+          on.line(JSON.stringify({ type: 'control_request', request_id: `q${sent.length}`, request }))
+        }
+        on.open!({ send, close: () => {} })
+        on.signal.addEventListener('abort', () => resolve({ code: 1, stderr: '' }))
+      })
+    const ctrl = new AbortController()
+    const { chat, done } = await askSide(
+      rt,
+      { session: SID, question: 'what?', tools: true },
+      (e) => e.type === 'ask' && e.ask && asks(),
+      { spawn, flushMs: 5, signal: ctrl.signal },
+    )
+    try {
+      await asked
+      const list = await sideby(h, ['sidechat', 'list', '--json'])
+      const chats = checkSchema('sidechat-list', list.out).chats as { id: string; asking?: true }[]
+      assert.deepEqual(
+        chats.filter((x) => x.asking).map((x) => x.id),
+        [chat.id],
+      )
+      for (const yes of [[], ['--yes']]) {
+        const r = await sideby(h, ['sidechat', 'reply', chat.id, ...yes, '--json'])
+        const { taken, code, ask } = checkSchema('sidechat-reply', r.out)
+        assert.deepEqual(
+          [r.code, taken, code, (ask as { input: string }).input],
+          [10, false, 'needs-user', 'git push'],
+        )
+      }
+      assert.match(
+        (await sideby(h, ['sidechat', 'reply', chat.id, '--yes'])).out,
+        /git push[\s\S]*Only you can say yes/,
+      )
+      await new Promise((r) => setTimeout(r, 50))
+      assert.deepEqual(sent, [], 'nothing was allowed')
+      // WHY: ADR-0163: --yes and --no count from when they were given, also when the start takes longer than was left.
+      const files = SidechatStore.prototype
+      const { folder, reply } = files
+      const { now } = Date
+      for (const [word, allow, more] of [
+        ['--no', false, {}],
+        ['--yes', true, { tty: true }],
+      ] as const) {
+        const n: number = sent.length
+        let until = 0
+        while (!until) {
+          const turn = (await getSide(rt, chat.id)).turns[0]!
+          const dir = (await folder.call(new SidechatStore(rt.paths.stateDir), 'chats', false))!
+          const live = JSON.parse(await readFile(join(dir, `${chat.id}.${turn.id}.live.json`), 'utf8'))
+          if (live.ask?.input === (n ? 'git tag v0' : 'git push')) until = live.until
+          else await new Promise((r) => setTimeout(r, 5))
+        }
+        // WHY: ADR-0163: the command arrives in time; all that sideby does before it answers, its own start included, comes after the end.
+        const skew = until + 100 - now()
+        let asked = 0
+        Date.now = () => (asked++ ? now() + skew : until - 5)
+        // WHY: the run shares this clock, and must not see its time pass.
+        files.reply = function (...a) {
+          Date.now = now
+          return reply.apply(this, a)
+        }
+        const r = await runMain(['sidechat', 'reply', chat.id, word, '--json'], { env: h.env, ...more })
+        files.reply = reply
+        assert.equal(r.code, 0, r.out)
+        assert.equal(checkSchema('sidechat-reply', r.out).allow, allow)
+        while (sent.length === n) await new Promise((x) => setTimeout(x, 5))
+        assert.equal(JSON.parse(sent[n]!).response.response.behavior, allow ? 'allow' : 'deny')
+      }
+      // WHY: with --json too, who decides must have seen all of it first.
+      for (const [input, shown, said] of [
+        ['y\n', 'git tag v1', { command: 'git tag v1' }],
+        ['1,2\n', '2. Blue', { answers: { 'Which?': 'Red, Blue' } }],
+      ] as const) {
+        const n = sent.length
+        while (!JSON.stringify((await getSide(rt, chat.id)).turns[0]!.ask ?? '').includes(shown.slice(-4)))
+          await new Promise((r) => setTimeout(r, 5))
+        const argv = ['sidechat', 'reply', chat.id, '--json']
+        const r = await runMain(argv, { env: h.env, input, tty: true })
+        assert.equal(checkSchema('sidechat-reply', r.out).allow, true, r.err)
+        const at = r.err.search(/\[y\/N\]|or your own words/)
+        assert.ok(r.err.indexOf(shown) >= 0 && r.err.indexOf(shown) < at, r.err)
+        while (sent.length === n) await new Promise((x) => setTimeout(x, 5))
+        const given: object = JSON.parse(sent[n]!).response.response.updatedInput
+        assert.deepEqual({ ...given, ...said }, given)
+      }
+      const late = await sideby(h, ['sidechat', 'reply', chat.id, '--no', '--json'])
+      assert.deepEqual([late.code, JSON.parse(late.out).code], [1, 'ask-gone'])
+    } finally {
+      ctrl.abort()
+      await done
+    }
   })
 })

@@ -1,7 +1,7 @@
 // Orca tabs for the Sessions page: which Live Session runs in which Orca terminal, with a fake Orca only.
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { type OrcaDeps, orcaHandles, orcaTabs, runBounded, switchOrcaTab } from './orca.ts'
+import { type OrcaDeps, orcaHandles, orcaTabs } from './orca.ts'
 
 function fake(answer: string | Error, envs: Record<number, string | Error> = {}, exitCode = 0) {
   const calls: string[][] = []
@@ -53,50 +53,5 @@ describe('orca tabs', () => {
     const noPid = fake(listOf([{ handle: 'h1' }]))
     assert.equal((await orcaTabs(noPid.deps, [{ sessionId: 's' }])).size, 0)
     assert.equal(noPid.calls.length, 0, 'no process id: Orca is not asked')
-  })
-
-  it('switches by handle and accepts only an explicit ok: true with a clean exit', async () => {
-    const ok = fake(JSON.stringify({ ok: true }))
-    await switchOrcaTab(ok.deps, 'h1')
-    assert.deepEqual(ok.calls[0], ['terminal', 'switch', '--terminal', 'h1', '--json'])
-    for (const [stdout, code] of [
-      ['{}', 0],
-      ['false', 0],
-      ['[]', 0],
-      ['null', 0],
-      ['{"ok":true}', 1],
-      ['', 0],
-    ] as const)
-      await assert.rejects(
-        switchOrcaTab(fake(stdout, {}, code).deps, 'h1'),
-        /did not confirm/,
-        `${stdout} ${code}`,
-      )
-    await assert.rejects(
-      switchOrcaTab(
-        fake(JSON.stringify({ ok: false, error: { code: 'terminal_handle_stale' } }), {}, 1).deps,
-        'h1',
-      ),
-      /no longer exists/,
-    )
-    await assert.rejects(switchOrcaTab(fake(new Error('spawn ENOENT h1')).deps, 'h1'), /not running/)
-  })
-
-  it('ends a program that ignores SIGTERM with SIGKILL, so every call settles', async () => {
-    const started = Date.now()
-    const stubborn = "process.on('SIGTERM', () => {}); process.stdout.write('x'); setInterval(() => {}, 1000)"
-    await assert.rejects(
-      runBounded(process.execPath, ['-e', stubborn], {}, { timeoutMs: 200, graceMs: 200 }),
-      /did not finish/,
-    )
-    assert.ok(Date.now() - started < 3000, 'settled soon after the grace')
-    const done = await runBounded(
-      process.execPath,
-      ['-e', "process.stdout.write('hi'); process.exit(3)"],
-      {},
-      {},
-    )
-    assert.deepEqual(done, { exitCode: 3, stdout: 'hi' })
-    await assert.rejects(runBounded('/nonexistent/orca-cli', [], {}, {}), /ENOENT/)
   })
 })

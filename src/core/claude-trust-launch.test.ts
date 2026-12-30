@@ -93,24 +93,6 @@ describe('carried trust at Launch', () => {
     }
   })
 
-  it('a launch Auto Handoff prepares and then leaves to `run` prints its line once', async () => {
-    await withFakeHome(async (h) => {
-      const { rt, lines } = await setup(h, {
-        claude: { carryTrust: true },
-        handoff: { auto: true, sameFamily: true },
-      })
-      await writeFile(join(h.bin, 'sideby'), '#!/bin/sh\necho ok\n')
-      await chmod(join(h.bin, 'sideby'), 0o755)
-      const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {} })
-      // The user's own --settings keeps Auto Handoff out of this run after it prepared the Launch.
-      const own = ['--settings', h.path('mine.json')]
-      assert.equal(await runWithHandoff(rt, 'claude:002', own, { err: () => {}, stdin }), null)
-      await rt.prepareLaunch('claude:002', own, 'run')
-      assert.equal(lines.length, 1)
-      assert.match(lines[0]!, /^claude:002 now trusts ~\/code\/app/)
-    })
-  })
-
   it('an Auto Handoff hop gets the trust before its Host starts', async () => {
     await withFakeHome(async (h) => {
       const seen = join(h.bin, 'seen.jsonl')

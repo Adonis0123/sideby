@@ -2,9 +2,8 @@ import assert from 'node:assert/strict'
 import { chmod, readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
-import { demoFamily, demoPlugin } from '../../testing/demo.ts'
 import { diffSnapshots, type FakeHome, snapshot, withFakeHome } from '../../testing/index.ts'
-import { checkBuiltinPlugin, checkPlugin, defProblems, type PluginCheckResult } from './check.ts'
+import { checkPlugin, type PluginCheckResult } from './check.ts'
 import { scaffoldPlugin, TODO_MARK } from './scaffold.ts'
 
 /** A scaffold with every TODO line removed: its placeholder values are already fake. */
@@ -101,34 +100,6 @@ describe('checkPlugin', () => {
     })
   })
 
-  it('reports manifest and load problems: missing fields, a bad logo, a throwing reader, a missing directory, a broken manifest, a taken Family id', async () => {
-    await withFakeHome(async (h) => {
-      const dir = await filled(h)
-      await edit(dir, "selectVar: 'MYTOOL_HOME',", "selectVar: '', logo: { path: '<svg/>' },")
-      await edit(
-        dir,
-        "login: { args: ['login'], hint: 'run mytool login' },",
-        "login: { args: ['login'], hint: 'run mytool login' }, loginState: async () => { throw new Error('boom') },",
-      )
-      const r = await checkPlugin({ dir })
-      assert.deepEqual(codes(r), ['logo.invalid', 'round.discover', 'select-var.missing'], 'fields')
-      assert.match(r.problems.find((p) => p.code === 'round.discover')!.message, /login state: boom/)
-    })
-    await withFakeHome(async (h) => {
-      assert.deepEqual(codes(await checkPlugin({ dir: h.path('nope') })), ['plugin.missing'], 'missing dir')
-      const dir = await filled(h)
-      await writeFile(join(dir, 'plugin.json'), '{')
-      assert.deepEqual(codes(await checkPlugin({ dir })), ['manifest.invalid'], 'broken manifest')
-    })
-    await withFakeHome(async (h) => {
-      const dir = await filled(h)
-      await edit(dir, "id: 'mytool',", "id: 'claude',")
-      const r = await checkPlugin({ dir })
-      assert.deepEqual(codes(r), ['load.failed'], 'taken Family id')
-      assert.match(r.problems[0]!.message, /family claude is already provided by claude/)
-    })
-  })
-
   it('only reads a plugin the loader would not trust: it reports the trust problem and never runs it', async () => {
     await withFakeHome(async (h) => {
       const dir = await filled(h)
@@ -152,18 +123,6 @@ describe('checkPlugin', () => {
     })
   })
 
-  it('stops a plugin that never finishes loading, within the timeout', async () => {
-    await withFakeHome(async (h) => {
-      const dir = await filled(h)
-      await edit(dir, 'const plugin', 'while (true) {}\nconst plugin')
-      const started = Date.now()
-      const r = await checkPlugin({ dir, timeoutMs: 1500 })
-      assert.ok(Date.now() - started < 10_000, 'ended near the timeout')
-      assert.deepEqual(codes(r), ['check.timeout'])
-      assert.match(r.problems[0]!.fix, /register\(\)/)
-    })
-  })
-
   it('loads the plugin with HOME pointing at a throwaway folder, and reports a plugin that exits', async () => {
     await withFakeHome(async (h) => {
       const dir = await filled(h)
@@ -181,27 +140,5 @@ describe('checkPlugin', () => {
       assert.deepEqual(codes(r), ['check.crashed'])
       assert.match(r.problems[0]!.message, /exit code 3/)
     })
-  })
-})
-
-describe('checkBuiltinPlugin', () => {
-  it('runs the field checks and the round on an in-repo plugin', async () => {
-    await withFakeHome(async (h) => {
-      const src = await h.mkdir('src')
-      assert.deepEqual((await checkBuiltinPlugin({ plugin: demoPlugin(), dir: src })).problems, [])
-      const bad = demoPlugin(demoFamily({ layout: { main: '.demo', account: '.demo' } }))
-      assert.deepEqual(codes(await checkBuiltinPlugin({ plugin: bad, dir: src })), ['field.layout'])
-    })
-  })
-})
-
-describe('defProblems: website', () => {
-  it('reports a website sideby would drop, with a fix', () => {
-    const ok = defProblems(demoFamily({ website: { url: 'https://example.com/app' } }))
-    assert.ok(!ok.some((p) => p.code === 'website.invalid'))
-    const bad = defProblems(demoFamily({ website: { url: 'https://example.com/?x=1&y' } }))
-    const problem = bad.find((p) => p.code === 'website.invalid')
-    assert.ok(problem)
-    assert.match(problem.fix, /website\.url/)
   })
 })

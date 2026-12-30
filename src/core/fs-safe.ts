@@ -203,7 +203,7 @@ export type OpenRegularFileResult =
 
 export interface ReadRegularFileOptions extends OpenRegularFileOptions {
   maxBytes: number
-  /** The file must lie in this folder with no link on the way, as `openRegularFileUnder` checks it. */
+  /** WHY: ADR-0165: the file must lie in this folder with no link on the way, as `openRegularFileUnder` checks it. */
   under?: string
 }
 

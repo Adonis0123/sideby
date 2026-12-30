@@ -34,29 +34,6 @@ function cacheFile(h: FakeHome, name: string): string {
 }
 
 describe('statusline-tap', () => {
-  it('caches rate limits and passes output and exit code of the original command through', async () => {
-    await withFakeHome(async (h) => {
-      const input = await readFile(INPUT)
-      const r = await tap(
-        ['--orig-b64', b64('cat >/dev/null; printf hi; printf oops >&2; exit 3')],
-        h.env,
-        input,
-      )
-      assert.equal(r.code, 3)
-      assert.equal(r.stdout, 'hi')
-      assert.equal(r.stderr, 'oops')
-      const file = cacheFile(h, 'main')
-      assert.equal((await stat(file)).mode & 0o777, 0o600)
-      const cache = JSON.parse(await readFile(file, 'utf8'))
-      assert.equal(cache.version, 1)
-      assert.ok(Number.isFinite(Date.parse(cache.observedAt)))
-      assert.deepEqual(cache.windows, [
-        { label: '5h', windowMinutes: 300, usedPercent: 42.4, resetsAt: '2026-10-05T12:00:00.000Z' },
-        { label: '7d', windowMinutes: 10080, usedPercent: 10, resetsAt: '2026-10-11T12:00:00.000Z' },
-      ])
-    })
-  })
-
   it('passes stdin bytes, output and exit code through, also for non-JSON stdin or an unwritable state directory', async () => {
     await withFakeHome(async (h) => {
       const input = await readFile(INPUT)
@@ -67,21 +44,16 @@ describe('statusline-tap', () => {
       const r = await tap(['--orig-b64', b64('cat')], h.env, input)
       assert.equal(r.code, 0, 'exact stdin')
       assert.equal(r.stdout, input.toString('utf8'), 'exact stdin')
+      assert.equal((await stat(cacheFile(h, 'main'))).mode & 0o777, 0o600)
+      assert.deepEqual(JSON.parse(await readFile(cacheFile(h, 'main'), 'utf8')).windows, [
+        { label: '5h', windowMinutes: 300, usedPercent: 42.4, resetsAt: '2026-10-05T12:00:00.000Z' },
+        { label: '7d', windowMinutes: 10080, usedPercent: 10, resetsAt: '2026-10-11T12:00:00.000Z' },
+      ])
       await h.write('blocked', 'a file, not a directory')
       const env = { ...h.env, XDG_STATE_HOME: h.path('blocked') }
       const blocked = await tap(['--orig-b64', b64('printf ok')], env, input)
       assert.equal(blocked.code, 0, 'unwritable state')
       assert.equal(blocked.stdout, 'ok', 'unwritable state')
-    })
-  })
-
-  it('prints a default line without an original command', async () => {
-    await withFakeHome(async (h) => {
-      const r = await tap([], h.env, await readFile(INPUT))
-      assert.equal(r.code, 0)
-      assert.equal(r.stdout, '5h 42% · 7d 10%\n')
-      const empty = await tap([], h.env, '{}')
-      assert.equal(empty.stdout, '\n')
     })
   })
 

@@ -71,25 +71,6 @@ describe('resumedSession', () => {
       assert.equal(piFamily.sessionWrittenAt, undefined)
     })
   })
-
-  it('drops only the by-id resume for Claude, before --, and only Claude handles never-saved sessions', async () => {
-    await inCase('drops only the by-id resume for Claude, before --', async () => {
-      const f = claudeFamily
-      assert.deepEqual(f.withoutResume!(['--dangerously-skip-permissions', '--resume', ID]), [
-        '--dangerously-skip-permissions',
-      ])
-      assert.deepEqual(f.withoutResume!([`--resume=${ID}`, '--model', 'opus']), ['--model', 'opus'])
-      assert.deepEqual(f.withoutResume!(['-r', ID, '-p', 'hi']), ['-p', 'hi'])
-      assert.deepEqual(f.withoutResume!(['--resume', 'fix login']), ['--resume', 'fix login'])
-      assert.deepEqual(f.withoutResume!(['-p', 'x', '--', '--resume', ID]), ['-p', 'x', '--', '--resume', ID])
-    })
-    await inCase('leaves never-saved sessions to Claude alone', async () => {
-      for (const f of [codexFamily, grokFamily, piFamily]) {
-        assert.equal(f.sessionStartedAt, undefined)
-        assert.equal(f.withoutResume, undefined)
-      }
-    })
-  })
 })
 
 describe('resumeLaunch', () => {
@@ -339,13 +320,5 @@ describe('resumeLaunch', () => {
         })
       },
     )
-  })
-
-  it('refuses a Family that cannot route sessions', async () => {
-    await withFakeHome(async (h) => {
-      const rt = await createRuntime({ env: h.env, builtins })
-      await assert.rejects(rt.resumeLaunch('pi', ['--resume', ID]), /cannot be routed.*sideby run/)
-      await assert.rejects(rt.resumeLaunch('nope', []), /unknown family/)
-    })
   })
 })

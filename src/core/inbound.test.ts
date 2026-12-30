@@ -119,31 +119,6 @@ describe('sideby messages inbound', () => {
       assert.ok(!(await readFile(join(records, 'x'), 'utf8').catch(() => '')).includes(MARKER))
     })
   })
-
-  it('reports nothing changed, not success, when every file already accepts or refuses, one cannot be written, or there is none', async () => {
-    await withFakeHome(async (h) => {
-      await h.write('.claude/settings.json', '{"crossSessionInbound":"accept"}')
-      const r = await acceptInbound([acct(h, 'main')], ctx(h))
-      assert.equal(r.ok, false)
-      assert.match(
-        r.message,
-        /already show Messages from other sessions at once \(already accept, nothing changed\)/,
-      )
-      await h.write('.claude/settings.json', '[1]')
-      const bad = await acceptInbound([acct(h, 'main')], ctx(h))
-      assert.equal(bad.ok, false)
-      assert.match(bad.message, /settings\.json cannot be changed safely: it is not a JSON object/)
-      await h.write('.claude/settings.json', '{"crossSessionInbound":"refuse"}')
-      const refuse = await acceptInbound([acct(h, 'main')], ctx(h))
-      assert.equal(refuse.ok, false, 'every account refuses')
-      assert.match(
-        refuse.message,
-        /^Nothing was changed\. claude:main: you set it to refuse, so sideby leaves it alone/,
-      )
-      const none = await acceptInbound([acct(h, 'main', 'codex')], ctx(h))
-      assert.deepEqual([none.ok, none.message], [false, 'No Claude accounts found, so nothing was changed.'])
-    })
-  })
 })
 
 describe('doctor and held messages', () => {

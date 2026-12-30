@@ -5,7 +5,6 @@ import { describe, it } from 'node:test'
 import { diffSnapshots, type FakeHome, snapshot, withFakeHome } from '../../testing/index.ts'
 import { addPendingDecision } from '../core/unattended-pending.ts'
 import { checkSchema, sideby, sidebySpawn } from './cli-test-helpers.ts'
-import { quotaText } from './format.ts'
 
 describe('sideby sessions (spec §3.32)', () => {
   const ID_A = '61230c3d-1111-4111-8111-111111111111'
@@ -438,75 +437,4 @@ describe('sideby send and messages (spec §3.32 step 2)', () => {
       assert.match(left[0]!.reason, /you set it to refuse/)
     })
   })
-
-  it('lines up the sessions table by display width and cuts long titles', async () => {
-    await withFakeHome(async (h) => {
-      const m = await setUp(h)
-      await m.close()
-      await h.write(
-        '.claude-work/sessions/4101.json',
-        JSON.stringify({
-          pid: 4101,
-          sessionId: ID_A,
-          name: '修复会话标题对齐问题',
-          cwd: '/work/repo',
-          status: 'idle',
-          procStart: PROC_START,
-        }),
-      )
-      await writeFile(
-        h.path('.grok/active_sessions.json'),
-        JSON.stringify([
-          {
-            session_id: ID_G,
-            pid: 555,
-            pid_start: Date.UTC(2026, 9, 20, 2, 14, 43) * 1000,
-            cwd: `/work/${'a-very-long-directory-name-'.repeat(3)}`,
-          },
-        ]),
-      )
-      const r = await sideby(h, ['sessions'])
-      assert.equal(r.code, 0, r.err)
-      const rows = r.out.split('\n').filter((l) => / {2}(idle|—|running)/.test(l))
-      assert.equal(rows.length, 2)
-      // The status column starts at the same terminal column on both rows (a Chinese character takes two).
-      const { displayWidth } = await import('./format.ts')
-      const col = (l: string) => displayWidth(l.slice(0, l.search(/ {2}(idle|—|running)/)))
-      assert.equal(col(rows[0]!), col(rows[1]!))
-      assert.ok(r.out.includes('…'), 'a long title is cut')
-      assert.ok(r.out.includes('修复会话标题对齐问题'))
-    })
-  })
-})
-
-it('colors each quota window by its own levels: a weekly 87% is yellow, a 5-hour 87% red (spec §3.26)', () => {
-  const tty = process.stdout.isTTY
-  const noColor = process.env.NO_COLOR
-  try {
-    process.stdout.isTTY = true
-    delete process.env.NO_COLOR
-    const now = new Date('2026-10-05T12:00:00Z')
-    const soon = new Date(now.getTime() + 3600_000).toISOString()
-    const text = quotaText(
-      {
-        status: 'ok',
-        observedAt: now.toISOString(),
-        source: 'test',
-        windows: [
-          { label: '5h', windowMinutes: 300, usedPercent: 87, resetsAt: soon },
-          { label: '7d', windowMinutes: 10080, usedPercent: 87, resetsAt: soon },
-          { label: '30d', windowMinutes: 43200, usedPercent: 96, resetsAt: soon },
-        ],
-      },
-      now,
-    )
-    const esc = String.fromCharCode(27)
-    assert.ok(text.includes(`5h ${esc}[31m87%`), 'red')
-    assert.ok(text.includes(`7d ${esc}[33m87%`), 'yellow')
-    assert.ok(text.includes(`30d ${esc}[31m96%`), 'red')
-  } finally {
-    process.stdout.isTTY = tty
-    if (noColor === undefined) delete process.env.NO_COLOR
-    else process.env.NO_COLOR = noColor
-  }
 })

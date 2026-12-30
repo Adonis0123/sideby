@@ -1,5 +1,5 @@
 import { applySideProgress, keptNewer } from '../shared.js'
-import { FIX, joinTurns } from './rules.js'
+import { FIX, joinTurns, withStep } from './rules.js'
 
 const SLOW_MS = 15_000
 const POLL_MS = 1_000
@@ -26,6 +26,7 @@ export function createSync(side) {
     ask,
     answering,
     removed,
+    over,
   } = side.state
   const { live } = side.kit
 
@@ -50,19 +51,49 @@ export function createSync(side) {
     if (turn.answer) turn.stage = undefined
     else if (stage && (newer || !turn.stage)) turn.stage = stage
   }
-  function put(turn, ev) {
+  function put(turn, ev, late = false) {
     const place = placeOf(ev.chat, turn.id)
     const whole = place.whole && ev.n === place.n + 1
+    if (ev.type === 'step' || ev.type === 'ask') {
+      if (ev.type === 'step') Object.assign(turn, withStep(turn, ev, late))
+      else {
+        if (turn.ask && turn.ask.id !== ev.ask?.id) over.add(turn.ask.id)
+        turn.ask = ev.ask ?? undefined
+      }
+      // WHY: a step can stand in the row of the pieces or beside it; only one in the row can say that another was lost.
+      if (ev.n !== undefined) places.set(ev.chat, { turn: turn.id, n: ev.n, whole })
+      return true
+    }
     if (ev.end && !whole) return false
     const { answer, missed } = applySideProgress(turn.answer ?? '', ev.at, ev.text)
     if (missed || (ev.end && ev.end.length !== answer.length)) return false
     turn.answer = answer
     putStage(turn, ev.stage, true)
     places.set(ev.chat, { turn: turn.id, n: ev.n, whole })
-    if (ev.end) Object.assign(turn, ev.end, { answer })
+    if (ev.end) {
+      Object.assign(turn, ev.end, { answer })
+      delete turn.ask
+    }
     return true
   }
+  /** ADR-0163: something began or stopped waiting for the user: every place that says so. */
+  function told() {
+    tellBadge()
+    if (!side.now.shown) return
+    side.tabs.drawStrip()
+    side.transcript.drawThread()
+    if (side.now.open?.kind === 'chats') side.history.redrawChats()
+    if (side.now.open?.kind === 'subjects') side.menus.redraw(side.sessions.sessionLists())
+  }
   function progress(ev) {
+    if (ev.type === 'ask' && chats.has(ev.chat)) {
+      chats.get(ev.chat).asking = ev.ask
+      if (ev.ask && side.now.shown) live.textContent = `${t.needsYou}: ${side.tabs.nameOf(ev.chat)}`
+    }
+    takePiece(ev)
+    if (ev.type === 'ask') told()
+  }
+  function takePiece(ev) {
     const turn = lastTurn(ev.chat)
     if (turn?.id !== ev.turn || early.has(ev.chat) || !put(turn, ev)) {
       if (!early.has(ev.chat)) early.set(ev.chat, [])
@@ -117,6 +148,7 @@ export function createSync(side) {
     }
     misses.delete(id)
     if (chat.status === 'stopped') wait.delete(id)
+    chat.asking = null
     if (seen(id)) live.textContent = chat.status === 'done' ? t.unread : ''
     if (chat.status === 'failed') void side.answerer.readAnswerers(chat.session)
     look(id)
@@ -183,6 +215,15 @@ export function createSync(side) {
     // WHY: what sideby saved is a moment behind the events, so what follows it cannot be told from here.
     if (last?.status === 'answering' && !was.turns?.includes(last))
       places.set(id, { ...placeOf(id, last.id), whole: false })
+    if (last?.status === 'answering') {
+      const read = now.turns?.at(-1)
+      const held = was.turns?.find((x) => x.id === last.id)?.ask
+      // WHY: ADR-0163: with events, a request that came while this was read is only held here; without them, only the read knows.
+      const asks = [read?.id === last.id && read.ask, events !== false && held]
+      // WHY: a read from before an answered request must not hide the one that came after it.
+      last.ask = asks.find((x) => x && !over.has(x.id))
+    } else if (last) delete last.ask
+    chat.asking = last?.ask
     chat.status = last?.status
     chats.set(id, chat)
     s.events = events
@@ -196,7 +237,7 @@ export function createSync(side) {
     const pieces = early.get(id)
     early.delete(id)
     if (last?.status === 'answering' && pieces) {
-      const from = pieces.findIndex((ev) => ev.turn === last.id && !put(last, ev))
+      const from = pieces.findIndex((ev) => ev.turn === last.id && !put(last, ev, true))
       if (from >= 0) early.set(id, pieces.slice(from))
       chat.status = last.status
     }
@@ -240,7 +281,8 @@ export function createSync(side) {
         continue
       }
       const stale = Boolean(held) && (count !== c.questions || status !== c.status)
-      chats.set(c.id, { ...was, ...c, stale, ...keptNewer(was, c) })
+      // WHY: ADR-0163: a line of the list names a request only while there is one.
+      chats.set(c.id, { ...was, asking: null, ...c, stale, ...keptNewer(was, c) })
     }
   }
 
@@ -267,5 +309,6 @@ export function createSync(side) {
     writing,
     progress,
     putStage,
+    told,
   }
 }

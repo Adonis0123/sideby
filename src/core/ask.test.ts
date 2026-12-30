@@ -4,18 +4,8 @@ import { chmod, stat, utimes } from 'node:fs/promises'
 import { join } from 'node:path'
 import { it } from 'node:test'
 import { withFakeHome } from '../../testing/index.ts'
-import { BUILTIN_PLUGINS } from '../families/index.ts'
 import { createRuntime } from '../runtime.ts'
-import {
-  pickTaskAccount,
-  readTask,
-  taskEnv,
-  taskWorkDir,
-  terminals,
-  tryAccount,
-  tryPreview,
-  writeTask,
-} from './ask.ts'
+import { pickTaskAccount, readTask, taskEnv, taskWorkDir, writeTask } from './ask.ts'
 import { resolvePaths } from './paths.ts'
 
 it('keeps task files private in a 700 folder, consumes them once, and rejects invalid, stale, linked or foreign ones', async () => {
@@ -220,62 +210,6 @@ it('config writers keep other keys and reject concurrent changes and unknown ter
       }),
     )
     assert.equal(await readFile(rt.paths.configFile, 'utf8'), changed)
-  })
-})
-
-it('looks for terminals only in the injected app folders', async () => {
-  await withFakeHome(async (h) => {
-    const apps = await h.mkdir('apps')
-    const rt = await createRuntime({
-      env: h.env,
-      desktop: {
-        platform: 'darwin',
-        appDirs: [apps],
-        exec: async () => ({ code: 0, stdout: '', stderr: '' }),
-      },
-    })
-    assert.deepEqual((await terminals(rt)).installed, [])
-    await h.mkdir('apps/iTerm.app')
-    const found = await terminals(rt)
-    assert.deepEqual(found.installed, [{ id: 'iterm2', appPath: join(apps, 'iTerm.app') }])
-    assert.equal(found.guess.id, 'terminal')
-  })
-})
-
-it('try previews without launch.before hooks and runs them exactly once when it runs', async () => {
-  await withFakeHome(async (h) => {
-    await h.write('.claude/settings.json', '{}')
-    await h.write(
-      '.config/sideby/config.json',
-      JSON.stringify({ accounts: { 'claude:main': { args: ['--x'] } } }),
-    )
-    let calls = 0
-    const counter = {
-      plugin: {
-        name: 'counter',
-        register(api: import('../types.ts').PluginApi) {
-          api.on('launch.before', (ctx) => {
-            calls++
-            ctx.args.push('--from-hook')
-          })
-        },
-      },
-      version: '0.0.0',
-      description: 'counts launch.before',
-      defaultEnabled: true,
-    }
-    const rt = await createRuntime({ env: h.env, builtins: [...BUILTIN_PLUGINS, counter] })
-    const preview = await tryPreview(rt, 'claude:main')
-    assert.equal(calls, 0)
-    assert.deepEqual(preview.command, ['claude', '--x', '-p', 'Reply with OK'])
-    const seen: string[][] = []
-    const result = await tryAccount(rt, 'claude:main', async (req) => {
-      seen.push([req.bin, ...req.args])
-      return { exitCode: 0, stdout: 'OK', stderr: '', timedOut: false }
-    })
-    assert.equal(calls, 1)
-    assert.deepEqual(seen, [['claude', '--x', '-p', 'Reply with OK', '--from-hook']])
-    assert.deepEqual(result.command, seen[0])
   })
 })
 

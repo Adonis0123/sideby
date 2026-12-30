@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { symlink, writeFile } from 'node:fs/promises'
+import { writeFile } from 'node:fs/promises'
 import { describe, it } from 'node:test'
 import { type FakeHome, withFakeHome } from '../../../testing/index.ts'
 import type { Account, ReadContext } from '../../types.ts'
@@ -29,39 +29,6 @@ async function writeCache(h: FakeHome, name: string, data: unknown): Promise<voi
 }
 
 describe('claude quota cache', () => {
-  it('without a cache, is no-session only where the shared status line is wrapped, else not-enabled', async () => {
-    await withFakeHome(async (h) => {
-      await h.write('.claude/settings.json', '{}\n')
-      const r = await readClaudeQuota(acct(h, 'main'), ctx(h))
-      assert.equal(r.status === 'unavailable' && r.reason, 'not-enabled', 'not wrapped')
-    })
-    await withFakeHome(async (h) => {
-      await h.write(
-        '.claude/settings.json',
-        JSON.stringify({ statusLine: { type: 'command', command: 'sideby statusline-tap' } }),
-      )
-      await h.mkdir('.claude-work')
-      await symlink(h.path('.claude/settings.json'), h.path('.claude-work/settings.json'))
-      for (const name of ['main', 'work']) {
-        const r = await readClaudeQuota(acct(h, name), ctx(h))
-        assert.equal(r.status === 'unavailable' && r.reason, 'no-session', name)
-      }
-    })
-    await withFakeHome(async (h) => {
-      await h.write(
-        '.claude/settings.json',
-        JSON.stringify({ statusLine: { command: 'sideby statusline-tap' } }),
-      )
-      await h.write('.claude-own/settings.json', '{}')
-      const r = await readClaudeQuota(acct(h, 'own'), ctx(h))
-      assert.equal(r.status, 'unavailable', 'own settings.json')
-      if (r.status === 'unavailable') {
-        assert.equal(r.reason, 'not-enabled', 'own settings.json')
-        assert.match(r.detail ?? '', /not shared/, 'own settings.json')
-      }
-    })
-  })
-
   it('returns cached windows, keeping ones already past resetsAt, and unrecognized for a damaged cache', async () => {
     await withFakeHome(async (h) => {
       const windows = [

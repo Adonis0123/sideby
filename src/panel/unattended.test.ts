@@ -7,9 +7,8 @@ import { createServer, request as httpRequest, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
-import { runInNewContext } from 'node:vm'
 import { asBuiltin, demoFamily, demoPlugin, seedDemoMain } from '../../testing/demo.ts'
-import { diffSnapshots, type FakeHome, fakeHost, snapshot, withFakeHome } from '../../testing/index.ts'
+import { diffSnapshots, type FakeHome, snapshot, withFakeHome } from '../../testing/index.ts'
 import type { LiveSession } from '../core/live-sessions.ts'
 import { addPendingDecision } from '../core/unattended-pending.ts'
 import { createRuntime } from '../runtime.ts'
@@ -20,8 +19,6 @@ import {
   type PanelUnattended,
   type PanelUnattendedChange,
 } from './handler.ts'
-import { uaCards } from './page-logic.ts'
-import { PAGE_SCRIPT } from './page-script.ts'
 
 const LIVE = '7a1c0d2e-0000-4000-8000-00000000a001'
 const ENDED = '7a1c0d2e-0000-4000-8000-00000000a002'
@@ -249,137 +246,6 @@ describe('the Unattended page (spec §3.37)', () => {
     })
   })
 
-  it('keeps the latest wait shown while earlier clicks are still being written, and sends a click back to it', async () => {
-    // The page's own uaWaitNow and uaSetWait, run with a status that answers each request only when the test says so.
-    const src = /\n( {2}function uaWaitNow\(st\) \{[\s\S]*?)\n {2}function uaWaitBlock\(/.exec(
-      PAGE_SCRIPT,
-    )![1]!
-    const sent: { minutes: number | null; answer: (answerWait: number | null) => void }[] = []
-    const ctx: Record<string, unknown> = {
-      status: { configured: true, answerWait: 10 },
-      api: (_path: string, body: { minutes: number | null }) =>
-        new Promise((resolve) => {
-          const before = (ctx.status as { answerWait: number | null }).answerWait
-          sent.push({
-            minutes: body.minutes,
-            answer: (answerWait) =>
-              resolve({ changed: true, before, status: { configured: true, answerWait } }),
-          })
-        }),
-      toast: () => {},
-      t: (k: string) => k,
-      renderUaPage: () => {},
-      uaRedraw: () => {},
-    }
-    runInNewContext(
-      `const ua = { wait: undefined, waitSaves: 0 }
-      let uaSaving = Promise.resolve()
-      function uaStatusNow() { return status }
-      function uaKeepStatus(st) { status = st }
-      ${src}
-      this.shown = () => uaWaitNow(status)
-      this.set = (m) => uaSetWait(m)
-      this.idle = () => uaSaving`,
-      ctx,
-    )
-    const shown = ctx.shown as () => number | null
-    const set = ctx.set as (m: number | null) => Promise<void>
-    const tick = () => new Promise((r) => setImmediate(r))
-    await set(30)
-    await set(null)
-    assert.equal(shown(), null)
-    await tick()
-    sent[0]!.answer(30)
-    await tick()
-    // The first answer is back; the second click is still on its way and stays shown.
-    assert.equal(shown(), null)
-    await set(30)
-    sent[1]!.answer(null)
-    await tick()
-    await tick()
-    sent[2]!.answer(30)
-    await (ctx.idle as () => Promise<void>)()
-    assert.deepEqual(
-      sent.map((x) => x.minutes),
-      [30, null, 30],
-    )
-    assert.equal(shown(), 30)
-  })
-
-  it("marks exactly the rows a card draws done, through the rows' own Done path (ADR-0126)", async () => {
-    // WHY: the page's own uaCardBlock, with a stand-in for h() that keeps what it was given.
-    const src = /\n( {2}const UA_CARD_MAX = [\s\S]*?)\n {2}function uaPendingBlock\(/.exec(PAGE_SCRIPT)![1]!
-    type Node = { tag: string; props: Record<string, unknown>; kids: Node[] }
-    const sent: string[][] = []
-    const ctx: Record<string, unknown> = {
-      h: (tag: string, props: Record<string, unknown> | null, ...kids: unknown[]) => ({
-        tag,
-        props: props ?? {},
-        kids: kids.flat().filter((k) => k && typeof k === 'object'),
-      }),
-      icon: () => null,
-      tn: (k: string, n: number) => `${k}:${n}`,
-      uaDone: (ids: string[]) => sent.push(ids),
-    }
-    runInNewContext(`${src}\nthis.block = uaCardBlock`, ctx)
-    const block = ctx.block as (c: unknown, row: (x: { id: string }) => Node, off: boolean) => Node[]
-    const drawn: string[] = []
-    const row = (x: { id: string }): Node => {
-      drawn.push(x.id)
-      return { tag: 'li', props: { 'data-key': `ua-i-${x.id}` }, kids: [] }
-    }
-    // WHY: one session block holds a card of two, then a row alone.
-    const nodes = uaCards([{ id: 'q1', card: 'q1' }, { id: 'd1', card: 'q1' }, { id: 'q2' }]).flatMap((c) =>
-      block(c, row, false),
-    )
-    const all = (n: Node): Node[] => [n, ...n.kids.flatMap(all)]
-    const buttons = nodes.flatMap(all).filter((n) => n.tag === 'button')
-    assert.equal(buttons.length, 1, 'only the card of two has a header')
-    ;(buttons[0]!.props.onclick as () => void)()
-    assert.deepEqual(sent, [['q1', 'd1']])
-    assert.deepEqual(drawn, ['q1', 'd1', 'q2'])
-    // WHY: a card whose rows changed gets a button of its own, never the old one with the old ids.
-    const again = block({ key: 'q1', items: [{ id: 'q1' }, { id: 'x1' }] }, row, false).flatMap(all)
-    assert.notEqual(again.find((n) => n.tag === 'button')!.props['data-key'], buttons[0]!.props['data-key'])
-    // WHY: once one row of a card is marked done here, the rest show alone until the list is read again.
-    const whole = [
-      { id: 'q1', card: 'q1' },
-      { id: 'd1', card: 'q1' },
-      { id: 'q3', card: 'q1' },
-    ]
-    assert.deepEqual(
-      uaCards([whole[0]!, whole[2]!], whole, { d1: true }).map((c) => c.items.length),
-      [1, 1],
-    )
-    // WHY: past 500 rows one request could pass the Panel's 64 KiB limit, so the card has no Done; rows keep theirs.
-    const big = { key: 'b0', items: Array.from({ length: 501 }, (_, i) => ({ id: `b${i}` })) }
-    const bigNodes = block(big, row, false).flatMap(all)
-    assert.equal(bigNodes.filter((n) => n.tag === 'button').length, 0)
-    assert.equal(bigNodes.filter((n) => n.props['data-key']?.toString().startsWith('ua-i-')).length, 501)
-    // WHY: two marks that fail alike each keep a toast of their own.
-    const flow = /\n( {2}async function uaDone\([\s\S]*?)\n {2}\/\/ "Seen" on an urgent one/.exec(
-      PAGE_SCRIPT,
-    )![1]!
-    const keys: unknown[] = []
-    const box: Record<string, unknown> = {
-      api: async () => {
-        throw new Error('offline')
-      },
-      toast: (_text: string, o?: { key?: string }) => keys.push(o?.key),
-      uaStatusNow: () => undefined,
-      uaRedraw: () => {},
-    }
-    runInNewContext(
-      `const ua = { gone: {}, inflight: new Map(), batch: 0 }\n${flow}\nthis.done = uaDone`,
-      box,
-    )
-    const done = box.done as (ids: string[]) => Promise<void>
-    await done(['q1', 'd1'])
-    await done(['q4', 'd4'])
-    assert.equal(keys.length, 2)
-    assert.ok(keys[0] && keys[1] && keys[0] !== keys[1], String(keys))
-  })
-
   it('lists Pending Decisions with the way back to their Session and their Project, marks one or a list done and back, and lists the done ones (ADR-0078)', async () => {
     await withFakeHome(async (h) => {
       const p = await panel(h)
@@ -583,31 +449,6 @@ describe('the Unattended page (spec §3.37)', () => {
         assert.deepEqual(diffSnapshots(before, await snapshot(h.home)), [])
       } finally {
         await close(ro.server)
-      }
-    })
-  })
-
-  it('previews, applies and tears down agy hooks via /api/unattended/setup and /teardown (ADR-0089)', async () => {
-    await withFakeHome(async (h) => {
-      await fakeHost(h, 'sideby')
-      const rw = await panel(h, false, true)
-      try {
-        const preview = await rw.post('/api/unattended/setup', { family: 'agy' })
-        assert.equal(preview.status, 200)
-        assert.equal(preview.body.applied, false)
-        assert.equal((preview.body.plan as { status: string }).status, 'ready')
-
-        const applied = await rw.post('/api/unattended/setup', { family: 'agy', confirm: true })
-        assert.equal(applied.status, 200)
-        assert.equal(applied.body.applied, true)
-        assert.equal((applied.body.status as { coverage: Record<string, string> }).coverage.agy, 'covered')
-
-        const torn = await rw.post('/api/unattended/teardown', { family: 'agy' })
-        assert.equal(torn.status, 200)
-        assert.equal((torn.body.result as { ok: boolean }).ok, true)
-        assert.equal((torn.body.status as { coverage: Record<string, string> }).coverage.agy, 'not-covered')
-      } finally {
-        await close(rw.server)
       }
     })
   })

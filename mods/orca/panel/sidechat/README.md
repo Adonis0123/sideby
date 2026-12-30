@@ -10,7 +10,7 @@ It lives in one folder, `features/<name>/`, and edits nothing else:
 | --- | --- |
 | `index.js` | `export default function <name>(side) { … }`, run once for each view after all parts are there and before the box is put together |
 | `text.js` | `export default { en: { … }, zh: { … } }`, the same keys in the same order; merged into `SIDE_TEXT`, so `side.host.text` has them. `errors` and `noWhole` are merged one level down. A key that is there already is refused |
-| `style.css` | classes start with `f-<name>-`. It is linked after the side chat's own styles and before `css/last.css`, which turns motion off for users who ask for that |
+| `style.css` | classes start with `f-<name>-` (those of `features/tools/` start with `c-`, as its tests know them). It is linked after the side chat's own styles and before `css/last.css`, which turns motion off for users who ask for that |
 
 `features.js`, `features-text.js` and `../index.html` name the folders. The ones there now are empty and wired already; only a feature with a new name adds a line to each of the three.
 
@@ -34,7 +34,8 @@ Keep state inside the function, never at module level: one page can hold two vie
 | `strip` | a button at the end of the row of tabs, before the list of chats | `{ id, order, draw(sub) }`; `sub.on` is the tab in front. A button of `side.kit.iconButton` with a `key`, or nothing |
 | `menu` | how `side.menus.openPop(id, rows, label, up)` places a popover | `{ id, over?(), under?(), align?: 'start' \| 'end', closed?() }`; `over` gives the button it stands above, `under` what it hangs from. The button that opens it needs `aria-haspopup="dialog"` and `side.menus.togglePop(id, open)`, or the press that should close it opens it again |
 | `attach` | a row of the `+` menu; with one row the button does it at once | `{ id, order, icon, label, run(), off?(s) }` |
-| `row` | a line under an answer | `{ id, order, draw(s, turn, { phase, growing, isLast }) }`, a node with a `key`, or nothing |
+| `part` | a box of an answer that stays and is changed in place, so what the user opened, picked or typed in it stays (the steps of an answer, a request that waits for the user) | `{ id, order, at: 'before' \| 'after', make(), draw(s, made, turn, { phase, growing, isLast, want }) }`; `at` says on which side of the text. `make` is called once for each answer and returns an object with a `node`, where the part keeps what it knows; `draw` gets that same object. `want` is the request the answer waits with, or `null` |
+| `row` | a line under an answer | `{ id, order, draw(s, turn, { phase, growing, isLast, want }) }`, a node with a `key`, or nothing |
 | `act` | a button in the row of Copy | as `row` |
 | `icon` | a shape for `side.kit.icon(id)` | `{ id, path }`, 24 by 24, drawn as a line |
 | `problem` | what can be done about an error code; its words are `errors.<code>` in `text.js` | `{ id: code, cures: [names, the best first] }` |
@@ -74,6 +75,13 @@ Keep state inside the function, never at module level: one page can hold two vie
 - `side.files.addPath(s, path)` adds a file of the session's project by its path as `files` lists it, with the limit, the chip and the words of an uploaded one. It answers whether the file is there in the end. `side.files.loadThumbs(s)` reads the small pictures of files that came back with a kept draft.
 - `side.draft.inBox(s)` is what stands in the box and `side.draft.wireOf(…)` its items as a request says them. `side.draft.draftOf({ question, quotes, files, … })` is the way back: `Object.assign(s, …)`, only while `side.draft.untouched(s)`, and only for `opened` and `loaded`.
 - `side.places.freeTab(sub)` is an empty side chat of that session, a new tab when there is none; a second argument lists those not to use. `side.places.aboutOf(s)` is `{ session, sessionAccount }` for a request. `side.draft.homeOf(s)` is where the box of `s` is now, since a removed side chat's words move to another tab; `null` once it is gone.
+
+### Steps and requests (ADR-0163)
+
+- `turn.steps`, `turn.stepsLeftOut` and `turn.ask` follow the events by themselves (`rules.js`: `withStep`, `joinTurns`; `sync.js`: `put`, `took`). sideby says which steps are gone; nothing here counts them.
+- `side.state.asking(id)` is what a side chat waits for, also of one that was never opened. `side.state.over` holds the requests that were answered or taken back, so a late read brings none of them back. After a change call `side.sync.told()`: it draws every place that says so (tab, session names, list, badge).
+- What opens because the user pressed it calls `side.transcript.holdStill()` first, or the thread goes to its end and takes the line away from under the pointer.
+- Titles, inputs, results and options come from the session, from pages and from files: put them in as text, never as markup.
 
 ### Menus and held keys
 

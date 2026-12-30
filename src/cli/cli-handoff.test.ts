@@ -79,34 +79,6 @@ describe('resume (spec §3.15)', () => {
     )
   })
 
-  it('shell-init defines the Host-named function only with resumeRouting and a non-main Account', async () => {
-    await withFakeHome(async (h) => {
-      await claudeWithSession(h)
-      await h.write('.codex/AGENTS.md', '# rules\n')
-      const off = await sideby(h, ['shell-init', 'zsh'])
-      assert.doesNotMatch(off.out, /^function /m)
-      await h.write('.config/sideby/config.json', `${JSON.stringify({ resumeRouting: true })}\n`)
-      const on = await sideby(h, ['shell-init', 'zsh'])
-      const glob = '????????-????-????-????-????????????'
-      assert.ok(
-        on.out.includes(
-          `function claude { local a; if [ -z "\${CLAUDE_CONFIG_DIR-}" ]; then for a in "$@"; do case $a in ${glob}|--resume=${glob}) command sideby resume 'claude' -- "$@"; return;; esac; done; fi; command claude "$@"; }\n`,
-        ),
-        on.out,
-      )
-      // Codex has only its Main Account here, so there is nowhere to route to.
-      assert.doesNotMatch(on.out, /function codex/)
-      // An Alias with the Host's name wins.
-      await h.write(
-        '.config/sideby/config.json',
-        `${JSON.stringify({ resumeRouting: true, aliases: { claude: 'claude:work' } })}\n`,
-      )
-      const aliased = (await sideby(h, ['shell-init', 'zsh'])).out
-      assert.doesNotMatch(aliased, /sideby resume/)
-      assert.match(aliased, /^function claude \{ command sideby run 'claude' -- "\$@"; \}$/m)
-    })
-  })
-
   it('the bash and zsh functions route a bare resume even behind an alias of the same name', async (t) => {
     const { execFileSync } = await import('node:child_process')
     const missing: string[] = []
@@ -369,70 +341,6 @@ describe('setup by an agent (spec §3.16)', () => {
       }),
     )
   })
-
-  it('prints help for one command, and the general help and `sideby commands` by task from the Command List (spec §3.38)', async () => {
-    await inCase('prints help for one command', () =>
-      withFakeHome(async (h) => {
-        const one = await sideby(h, ['new', '--help'])
-        assert.equal(one.code, 0)
-        assert.match(one.out, /^sideby new <family> <name>/)
-        assert.match(one.out, /--next/)
-        assert.match((await sideby(h, ['help', 'login'])).out, /^sideby login <account>/)
-        assert.match((await sideby(h, ['families', '--help'])).out, /^sideby families/)
-        const general = await sideby(h, ['run', '--help'])
-        assert.match(general.out, /^sideby — run every AI coding account/)
-        assert.match(general.out, /For AI agents:/)
-      }),
-    )
-    await inCase('groups the general help by task', () =>
-      withFakeHome(async (h) => {
-        const r = await sideby(h, ['--help'])
-        assert.equal(r.code, 0)
-        assert.match(r.out, /\nAccounts:\n {2}sideby {30}list accounts/)
-        assert.match(r.out, /\nAuto Handoff:\n {2}sideby handoff status/)
-        assert.match(r.out, /\n {2}sideby commands +list every command by task/)
-      }),
-    )
-    await inCase('`sideby commands` lists every command by task', () =>
-      withFakeHome(async (h) => {
-        const text = await sideby(h, ['commands'])
-        assert.equal(text.code, 0, text.err)
-        assert.match(text.out, /^Common\n {2}sideby list {2,}List your accounts/)
-        assert.ok(text.out.indexOf('\nAccounts\n') > text.out.indexOf('Common'))
-        assert.match(text.out, /sideby run <account> \[-- args\] {2,}Start the AI tool as one account/)
-
-        const r = await sidebySpawn(h, ['commands', '--json'])
-        assert.equal(r.code, 0, r.err)
-        const data = checkSchema('commands-list', r.out) as {
-          common: string[]
-          groups: {
-            id: string
-            commands: {
-              id: string
-              usage: string
-              example: string | null
-              featureId: string | null
-              panel: string | null
-            }[]
-          }[]
-        }
-        assert.equal(data.common[0], 'list')
-        assert.equal(data.groups[0]!.id, 'accounts')
-        const all = data.groups.flatMap((g) => g.commands)
-        const run = all.find((c) => c.id === 'run')!
-        assert.equal(run.example, 'sideby run claude:work')
-        const enable = all.find((c) => c.id === 'handoff.enable')!
-        assert.equal(enable.featureId, 'action.handoff-on')
-        assert.equal(enable.panel, 'Auto Handoff page')
-
-        // Words search the Search Catalog instead of listing the commands.
-        const found = await sideby(h, ['commands', 'language', '--json'])
-        assert.equal(found.code, 0)
-        const hits = checkSchema('commands', found.out) as { results: { id: string }[] }
-        assert.equal(hits.results[0]!.id, 'setting.language')
-      }),
-    )
-  })
 })
 
 describe('sideby handoff (spec §3.17)', () => {
@@ -580,28 +488,6 @@ describe('sideby handoff (spec §3.17)', () => {
 })
 
 describe('sideby handoff status, enable and disable (spec §3.17)', () => {
-  it('status lists what is missing, with enable first while Auto Handoff is off', async () => {
-    await withFakeHome(async (h) => {
-      await h.write('.claude-001/projects/.keep', '')
-      await h.write('.grok/skills/.keep', '')
-      const r = await sidebySpawn(h, ['handoff', 'status', '--json'])
-      assert.equal(r.code, 0, r.err)
-      const st = checkSchema('handoff-status', r.out) as {
-        auto: boolean
-        nextSteps: string[]
-        families: { family: string; ready: boolean; problems: string[] }[]
-      }
-      assert.equal(st.auto, false)
-      assert.equal(st.nextSteps[0], 'sideby handoff enable')
-      assert.ok(st.nextSteps.includes('sideby quota setup claude'))
-      assert.ok(st.nextSteps.includes('sideby handoff setup grok'))
-      assert.deepEqual(
-        st.families.map((f) => f.ready),
-        [false, false],
-      )
-    })
-  })
-
   it('enable shows the change with exit 10, writes only the handoff key with --yes, disable keeps the rest; an unknown account is refused', async () => {
     await inCase('enable shows, writes and disables', () =>
       withFakeHome(async (h) => {

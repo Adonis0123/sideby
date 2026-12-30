@@ -203,7 +203,7 @@ export const SIDE_TEXT = {
       ],
       'who-changed': [
         'Who answers has changed',
-        'The account or model is another one now, or less of the conversation can be read, so nothing was sent. Look at it below, then ask.',
+        'The account, the model, or what it can read or use is another one now, so nothing was sent. Look at it below, then ask.',
       ],
       'other-company': [
         'Another company would see this',
@@ -258,10 +258,7 @@ export const SIDE_TEXT = {
       ],
       'kept-too-long': ['The conclusion is too long', 'Shorten it to 20,000 characters or less.'],
       'bad-value': ["Model or thinking level won't work", 'Pick a different option for {account}.'],
-      'whole-failed': [
-        'No answer from the whole conversation',
-        '{tool} could not do it this time. sideby kept nothing of it.',
-      ],
+      'whole-failed': ['No answer from the whole conversation', '{tool} could not do it this time.'],
       'no-images': [
         "{tool} can't see pictures",
         'Nothing was sent. Choose another account to answer, or remove the picture.',
@@ -513,7 +510,7 @@ export const SIDE_TEXT = {
       'kept-changed': ['还没有保存', '这里存的结论刚刚变过。你写的文字还在，再点一次「保存」就换成它。'],
       'kept-too-long': ['结论太长了', '请精简到 20,000 字以内再保存。'],
       'bad-value': ['当前模型或思考强度不可用', '请为 {account} 换一个选项。'],
-      'whole-failed': ['没能用整段会话来回答', '{tool} 这次没有做到，sideby 没有保留任何内容。'],
+      'whole-failed': ['没能用整段会话来回答', '{tool} 这次没有做到。'],
       'no-images': ['{tool} 看不了图片', '问题还没有发出。换个账号来回答，或去掉图片。'],
       'file-type': [
         '不能添加这种文件',

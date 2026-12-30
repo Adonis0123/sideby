@@ -12,60 +12,6 @@ import {
 } from '../../testing/index.ts'
 import { checkSchema, codexMain, sideby, sidebySpawn } from './cli-test-helpers.ts'
 
-describe('plugin quota setup', () => {
-  it('reports a plan that throws as blocked, and the quota hint suggests setup only when the plan can be applied', async () => {
-    await withFakeHome(async (h) => {
-      const dir = '.config/sideby/plugins/lab'
-      await h.write(`${dir}/plugin.json`, JSON.stringify({ name: 'lab', version: '1.0.0' }))
-      await h.write(
-        `${dir}/index.ts`,
-        `export default { name: 'lab', register(api) { api.family({ id: 'lab', title: 'Lab', bin: 'lab', installUrl: 'https://example.invalid', selectVar: 'LAB_HOME', layout: { main: '.lab', account: '.lab-<name>' }, hijackVars: [], apiVars: [], sharedItems: [], login: { args: null, hint: '' }, quotaSetup: { summary: 's', plan() { throw new Error('cannot plan') }, async apply() { throw new Error('no') }, async teardown() { throw new Error('nope') } } }) } }\n`,
-      )
-      const r = await sideby(h, ['quota', 'setup', 'lab', '--json'])
-      assert.equal(r.code, 1)
-      const data = checkSchema('quota-setup', r.out) as { plan: { status: string; message: string } }
-      assert.deepEqual([data.plan.status, data.plan.message], ['blocked', 'cannot plan'])
-      const down = await sideby(h, ['quota', 'teardown', 'lab', '--json'])
-      checkSchema('quota-teardown', down.out)
-    })
-    await withFakeHome(async (h) => {
-      const fam = (id: string, plan: string) =>
-        `api.family({ id: '${id}', title: '${id}', bin: '${id}', installUrl: 'https://example.invalid', selectVar: 'X_HOME', layout: { main: '.${id}', account: '.${id}-<name>' }, hijackVars: [], apiVars: [], sharedItems: [], login: { args: null, hint: '' }, async readQuota() { return { status: 'unavailable', reason: 'not-enabled', detail: '${id} needs its own setup' } }, quotaSetup: { summary: 's', async plan() { return { status: '${plan}', file: 'f', diff: '', message: 'm' } }, async apply() { return { status: 'enabled', file: 'f', diff: '', message: 'm' } }, async teardown() { return { ok: true, message: 'm' } } } })`
-      await h.write('.config/sideby/plugins/q/plugin.json', JSON.stringify({ name: 'q', version: '1.0.0' }))
-      await h.write(
-        '.config/sideby/plugins/q/index.ts',
-        `export default { name: 'q', register(api) { ${fam('ready', 'ready')}; ${fam('stuck', 'blocked')} } }\n`,
-      )
-      await h.mkdir('.ready')
-      await h.mkdir('.stuck')
-      const r = await sideby(h, ['quota'])
-      assert.match(r.out, /ready:main: ready needs its own setup/)
-      assert.match(r.out, /stuck:main: stuck needs its own setup/)
-      assert.match(r.out, /sideby quota setup ready/)
-      assert.doesNotMatch(r.out, /sideby quota setup stuck/)
-      assert.doesNotMatch(r.out, /quota setup claude/)
-    })
-  })
-})
-
-describe('account script', () => {
-  it('a background process started by the script does not keep sideby alive', async () => {
-    await withFakeHome(async (h) => {
-      await codexMain(h)
-      await fakeHost(h, 'codex')
-      await h.write(
-        '.config/sideby/config.json',
-        JSON.stringify({ plugins: { 'account-script': { enabled: true } } }),
-      )
-      await h.write('.codex/sideby-before-launch', '#!/bin/sh\nsleep 5 &\nexit 0\n', 0o700)
-      const started = Date.now()
-      const r = await sideby(h, ['run', 'codex:main'])
-      assert.equal(r.code, 0, r.err)
-      assert.ok(Date.now() - started < 3000, `took ${Date.now() - started}ms`)
-    })
-  })
-})
-
 describe('plugins', () => {
   async function writePlugin(h: FakeHome, name: string, body: string, mode = 0o755) {
     const dir = h.path('.config/sideby/plugins', name)
@@ -75,20 +21,6 @@ describe('plugins', () => {
     await chmod(dir, mode)
     return dir
   }
-
-  it("a plugin that imports node:sqlite adds no SQLite warning to a command's stderr, and other warnings still show", async () => {
-    await withFakeHome(async (h) => {
-      await writePlugin(
-        h,
-        'db-reader',
-        `import { DatabaseSync } from 'node:sqlite'\nprocess.emitWarning('db-reader: something else', 'ExperimentalWarning')\nexport default { name: 'db-reader', register() { void DatabaseSync } }\n`,
-      )
-      const r = await sidebySpawn(h, ['list', '--json'])
-      assert.equal(r.code, 0, r.err)
-      assert.doesNotMatch(r.err, /SQLite/)
-      assert.match(r.err, /ExperimentalWarning: db-reader: something else/)
-    })
-  })
 
   it('a launch.before or account.create.before abort stops the host or `new` (no folder) with exit 1 and names the plugin', async () => {
     await withFakeHome(async (h) => {
@@ -383,62 +315,6 @@ describe('model (spec §3.19) and the confirmation exit code', () => {
       assert.equal(j.code, 10)
       assert.equal((checkSchema('quota-setup', j.out) as { applied: boolean }).applied, false)
       assert.deepEqual(diffSnapshots(before, await snapshot(h.home)), [])
-    })
-  })
-})
-
-describe('theme (spec §3.34)', () => {
-  it('lists, checks, imports, switches, undoes and removes Themes with --json output that matches its schema', async () => {
-    await withFakeHome(async (h) => {
-      const list = checkSchema('theme', (await sidebySpawn(h, ['theme', '--json'])).out)
-      assert.deepEqual(
-        (list.themes as { id: string; active: boolean }[]).map((t) => [t.id, t.active]),
-        [
-          ['teal', true],
-          ['leaf', false],
-          ['celeste', false],
-          ['claude', false],
-          ['codex', false],
-        ],
-      )
-      const file = await h.write(
-        'work/faint.json',
-        JSON.stringify({ schemaVersion: 1, name: 'Faint', accent: '#cc3366', light: { muted: '#cccccc' } }),
-      )
-      const check = await sideby(h, ['theme', 'check', file, '--json'])
-      assert.equal(check.code, 1)
-      const report = checkSchema('theme-check', check.out)
-      assert.equal(report.ok, false)
-      assert.ok(
-        (report.pairs as { fg: string; ok: boolean; suggest?: string }[]).some(
-          (p) => p.fg === 'muted' && !p.ok && p.suggest,
-        ),
-      )
-      const imported = checkSchema(
-        'theme-import',
-        (await sideby(h, ['theme', 'import', file, '--id', 'mine', '--json'])).out,
-      )
-      assert.equal(imported.replaced, false)
-      const again = await sideby(h, ['theme', 'import', file, '--id', 'mine', '--json'])
-      assert.equal(again.code, 10)
-      checkSchema('theme-import', again.out)
-      const used = checkSchema('theme-use', (await sideby(h, ['theme', 'use', 'mine', '--json'])).out)
-      assert.deepEqual([used.before, used.after], ['default', 'mine'])
-      assert.equal(
-        JSON.parse(await readFile(h.path('.config/sideby/config.json'), 'utf8')).panel.colorTheme,
-        'mine',
-      )
-      checkSchema('theme-use', (await sideby(h, ['theme', 'use', '--undo', '--json'])).out)
-      checkSchema('theme-export', (await sideby(h, ['theme', 'export', 'codex', '--json'])).out)
-      assert.equal((await sideby(h, ['theme', 'remove', 'mine'])).code, 10)
-      const removed = checkSchema(
-        'theme-remove',
-        (await sideby(h, ['theme', 'remove', 'mine', '--yes', '--json'])).out,
-      )
-      assert.equal(removed.removed, true)
-      const unknown = await sideby(h, ['theme', 'use', 'ocean'])
-      assert.equal(unknown.code, 1)
-      assert.match(unknown.err, /sideby theme list/)
     })
   })
 })

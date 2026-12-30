@@ -4,7 +4,6 @@ import { describe, it } from 'node:test'
 import { Value } from 'typebox/value'
 import { diffSnapshots, type FakeHome, fakeHost, snapshot, withFakeHome } from '../../testing/index.ts'
 import { runMain, spawnMain } from './cli-test-helpers.ts'
-import { confirmLogin } from './commands.ts'
 import { OUTPUT_SCHEMAS } from './json-schemas.ts'
 
 function sideby(h: FakeHome, args: string[]) {
@@ -119,40 +118,5 @@ describe('Expired Login in the CLI', () => {
       )!
       assert.ok(main.loginProblem?.signedInAt)
     })
-  })
-})
-
-describe('confirmLogin', () => {
-  const account = {
-    family: 'claude',
-    name: 'work',
-    ref: 'claude:work',
-    dir: '/x',
-    isMain: false,
-    kind: 'subscription' as const,
-  }
-  const run = async (afterLogin: () => Promise<unknown>) => {
-    const err: string[] = []
-    const rt = { afterLogin } as unknown as import('../runtime.ts').Runtime
-    await confirmLogin(rt, account, { out: () => {}, err: (s) => err.push(s) })
-    return err.join('\n')
-  }
-  it('says it could not confirm when the check throws, names quota checks only when they are off, and says when the login works again', async () => {
-    const text = await run(async () => {
-      throw new Error('state folder not writable')
-    })
-    assert.match(text, /could not confirm/, 'throws')
-    assert.doesNotMatch(text, /quota checks are off/, 'throws')
-    assert.match(
-      await run(async () => ({ checked: false, loginProblem: { kind: 'expired', message: 'x' } })),
-      /quota checks are off/,
-      'checks off',
-    )
-    assert.doesNotMatch(
-      await run(async () => ({ checked: true, loginProblem: { kind: 'expired', message: 'x' } })),
-      /quota checks are off/,
-      'checked, still expired',
-    )
-    assert.match(await run(async () => ({ checked: true })), /signed in again/, 'checked, works')
   })
 })

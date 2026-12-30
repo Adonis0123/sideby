@@ -41,7 +41,7 @@ import {
 import { UserError } from './errors.ts'
 import { writeFileAtomic } from './fs-safe.ts'
 import { resolvePaths, tildify } from './paths.ts'
-import { type SessionHookPart, sessionHookArgs, sidebyHookCommand, withClaudeHooks } from './session-hooks.ts'
+import { type SessionHookPart, sessionHookArgs, sidebyHookCommand } from './session-hooks.ts'
 import { inCi } from './update.ts'
 
 export {
@@ -300,21 +300,6 @@ export async function codexNetworkTrustLine(
   return prefersChinese(env)
     ? `sideby：Codex 要先信任 hook 才会在会话中检查网络：在 ${ref} 里输入 /hooks，信任 \`network-hook\`。之前只在启动前检查。`
     : `sideby: Codex checks the network inside a session only after you trust the hook: in ${ref}, type /hooks and trust \`network-hook\`. Until then it is checked only before starting.`
-}
-
-/**
- * Auto Handoff's Claude hook arguments with Network Guard's hooks added to its `--settings` file, written as a new
- * file next to Network Guard's own (Claude Code takes one `--settings`).
- */
-export async function withClaudeNetworkHooks(
-  hookArgs: readonly string[],
-  stateDir: string,
-): Promise<string[]> {
-  return withClaudeHooks(
-    hookArgs,
-    claudeNetworkHooks(),
-    join(networkDir(stateDir), 'claude-settings-handoff.json'),
-  )
 }
 
 /** `args` without one run of arguments sideby added (Auto Handoff merges its session hooks into its own file). */

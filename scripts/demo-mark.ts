@@ -1,7 +1,7 @@
 // The outro mark of the README demo (docs/assets/demo.html), from src/core/brand-mark.ts (ADR-0064): the painted Sai
 // on the Panel's light logo tile, in one group (.h1) that the scene slides in. The tile keeps the painting's ink
 // outline visible on the dark stage. `node scripts/demo-mark.ts` writes it between the mark:start and mark:end
-// comments; scripts/demo-mark.test.ts fails while demo.html holds another one. Retake the GIF afterwards.
+// comments; `pnpm lint` fails while demo.html holds another one. Retake the GIF afterwards.
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'

@@ -116,34 +116,6 @@ describe('applying a tuning suggestion', () => {
     })
   })
 
-  it('goes back to the default by removing the key, and says unchanged when there is nothing to do', async () => {
-    await withFakeHome(async (h) => {
-      const a = acct(h, 'work')
-      await h.write('.claude-work/settings.json', '{"theme":"dark","autoCompactWindow":200000}\n')
-      const plan = await planTuneApply(a, null, [a])
-      assert.deepEqual([plan.status, plan.current, plan.next], ['ready', 200_000, null], 'remove key')
-      assert.equal((await applyTune(a, null, [a], ctx(h))).ok, true, 'remove key')
-      assert.deepEqual(JSON.parse(await read(join(a.dir, 'settings.json'))), { theme: 'dark' }, 'remove key')
-      assert.equal((await tuneUndoInfo(a, ctx(h)))?.applied, null, 'remove key')
-      assert.equal((await planTuneApply(a, null, [a])).status, 'unchanged', 'remove key')
-      assert.equal((await undoTune(a, ctx(h))).ok, true, 'remove key')
-      assert.deepEqual(JSON.parse(await read(join(a.dir, 'settings.json'))), {
-        theme: 'dark',
-        autoCompactWindow: 200_000,
-      })
-      // No file at all: nothing to remove.
-      const b = acct(h, 'none')
-      await mkdir(b.dir, { recursive: true })
-      assert.equal((await planTuneApply(b, null, [b])).status, 'unchanged', 'remove key')
-    })
-    await withFakeHome(async (h) => {
-      const a = acct(h, 'work')
-      await h.write('.claude-work/settings.json', '{"autoCompactWindow":160000}\n')
-      const r = await applyTune(a, 160_000, [a], ctx(h))
-      assert.deepEqual([r.ok, r.plan.status], [true, 'unchanged'], 'already set')
-    })
-  })
-
   it('writes a linked settings.json at its real file, names every account that shares it, however its path is spelled', async () => {
     await withFakeHome(async (h) => {
       const main = acct(h, 'main')

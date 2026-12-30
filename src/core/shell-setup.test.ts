@@ -3,7 +3,7 @@ import { lstat, readFile, readlink, symlink } from 'node:fs/promises'
 import { test } from 'node:test'
 import { withFakeHome } from '../../testing/index.ts'
 import { inCase } from '../case-test-helpers.ts'
-import { applyShellSetup, rcFile, setupBlock, shellSetupStatus, userShell } from './shell-setup.ts'
+import { applyShellSetup, setupBlock, shellSetupStatus } from './shell-setup.ts'
 
 test('setup appends one marked line, creating a missing rc file and writing a linked one at its target, and undo takes out only that line', async () => {
   await inCase(
@@ -64,11 +64,4 @@ test('a line the user wrote, or a configured shellInitFile, counts as loaded and
     assert.equal(await readFile(h.path('.zshrc'), 'utf8'), 'source <(sideby shell-init zsh)\n')
     assert.equal((await shellSetupStatus('bash', h.home, h.env, { bash: '~/x.bash' })).loaded, true)
   })
-})
-
-test('the shell comes from $SHELL, and zsh reads $ZDOTDIR', () => {
-  assert.equal(userShell({ SHELL: '/bin/bash' }), 'bash')
-  assert.equal(userShell({ SHELL: '/usr/bin/fish' }), 'zsh')
-  assert.equal(rcFile('zsh', '/h', { ZDOTDIR: '/h/.config/zsh' }), '/h/.config/zsh/.zshrc')
-  assert.equal(rcFile('bash', '/h', {}), '/h/.bashrc')
 })

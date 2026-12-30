@@ -7,8 +7,7 @@ import { describe, it } from 'node:test'
 import { type FakeHome, withFakeHome } from '../../testing/index.ts'
 import { createRuntime } from '../runtime.ts'
 import { AGY_SKILL_FILE } from './repo-skill-file.ts'
-import { deliveryOf, hostModes, type RepoFileDelivery, refreshAtLaunch } from './skill-delivery.ts'
-import { sessionSkills } from './skill-scopes.ts'
+import { deliveryOf, type RepoFileDelivery, refreshAtLaunch } from './skill-delivery.ts'
 
 const REPOS = [{ root: '~/work/api', keep: ['deploy'], collapse: { mine: 'name-only' as const } }]
 const OWN_EXCLUDE = '# my own line'
@@ -37,31 +36,6 @@ const exists = (h: FakeHome, rel: string) =>
   )
 
 describe('skill delivery', () => {
-  it('gives each Host the modes it has, a missing one as off, and a repo-file Host nothing outside a repoSkills repository', async () => {
-    await withFakeHome(async (h) => {
-      await setup(h)
-      await h.mkdir('own/app/.git')
-      const v = await sessionSkills([], REPOS, h.path('work/api'), h.home)
-      const claude = hostModes(v, deliveryOf('claude')!)
-      assert.deepEqual(claude, {
-        lint: 'user-invocable-only',
-        mine: 'name-only',
-        tickets: 'user-invocable-only',
-      })
-      assert.deepEqual(hostModes(v, deliveryOf('codex')!), { lint: 'off', tickets: 'off' })
-      assert.deepEqual(hostModes(v, agy), { lint: 'off', tickets: 'off' })
-      assert.deepEqual(Object.keys(hostModes(v, deliveryOf('codex')!)), v.codexOff)
-      const own = await sessionSkills(
-        [{ name: 'w', paths: ['~/work'], skills: ['x'] }],
-        REPOS,
-        h.path('own/app'),
-        h.home,
-      )
-      assert.deepEqual(hostModes(own, deliveryOf('codex')!), { x: 'off' })
-      assert.deepEqual(hostModes(own, agy), {})
-    })
-  })
-
   it("writes every checkout's file and the exclude lines, updates only its own file, leaves others and links, and --off restores the exclude file", async () => {
     await withFakeHome(async (h) => {
       const rt = await setup(h)

@@ -2,7 +2,7 @@ import { MOVE_MS } from './rules.js'
 
 export function createHistory(side) {
   const { el, text: t, whenLabel } = side.host
-  const { subject, answering, chats, ask, calm } = side.state
+  const { subject, answering, asking, chats, ask, calm } = side.state
   const { iconButton } = side.kit
 
   let removing = ''
@@ -52,13 +52,15 @@ export function createHistory(side) {
               el(
                 'span',
                 { class: 'c-item-side' },
-                answering(c.id)
-                  ? t.answering
-                  : c.kept && !c.kept.taken
-                    ? t.giveMark
-                    : isOpen
-                      ? t.openMark
-                      : whenLabel(c.updatedAt),
+                asking(c.id)
+                  ? t.needsYou
+                  : answering(c.id)
+                    ? t.answering
+                    : c.kept && !c.kept.taken
+                      ? t.giveMark
+                      : isOpen
+                        ? t.openMark
+                        : whenLabel(c.updatedAt),
               ),
             ),
             iconButton('trash', `${t.remove}: ${c.title}`, () => askRemove(removing === c.id ? '' : c.id)),
@@ -165,5 +167,5 @@ export function createHistory(side) {
       preventScroll: true,
     })
   }
-  return { openChats }
+  return { openChats, redrawChats }
 }

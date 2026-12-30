@@ -271,6 +271,22 @@
   background: var(--sb-brand-text);
 }
 
+/* ADR-0163: an answer that waits for the user; also the number of a list whose tab has no room. */
+.c-needs {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--sb-warn-dot);
+  box-shadow: 0 0 0 2px var(--sb-warn-bg);
+}
+
+.c-count.needs {
+  background: var(--sb-warn-bg);
+  color: var(--sb-warn);
+}
+
+.c-tab:hover .c-needs,
 .c-tab:hover .c-spin,
 .c-tab:hover .c-fresh {
   visibility: hidden;

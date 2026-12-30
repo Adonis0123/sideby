@@ -301,9 +301,10 @@ Exit: 0 delivered, not confirmed, or kept for pasting; 1 no such running session
 refuses; 2 malformed command line.`,
   sidechat: `sideby sidechat ask <session> "<question>"|- [--account <a>] [--model <m>] [--effort <e>]
                            [--read whole|part] [--quote "<text>"]... [--file <path>]... [--skill <name>]
-                           [--follow] [--session-account <a>] [--json]
+                           [--follow] [--session-account <a>] [--tools] [--json]
        sideby sidechat ask --chat <chat> "<question>"|-
        sideby sidechat list [--session <session>] | show <chat> | stop <chat> [--turn <id>]
+       sideby sidechat reply <chat> [--yes | --no]
        sideby sidechat remove <chat> [--rev <n>] [--yes]
        sideby sidechat keep <chat> [--turn <id>,<id>] ["<text>"|-] [--rev <n>] [--yes]
        sideby sidechat keep <chat> --clear [--rev <n>] [--yes]
@@ -312,9 +313,15 @@ refuses; 2 malformed command line.`,
        sideby sidechat accounts [--family <family>] [--session <session>] [--session-account <a>] | models <account>
 
 Ask about a session while it works, without interrupting it. sideby reads that session's record and one of your own
-accounts answers from it, in its own tool and with its own login; the answer costs that account one model call. The
-session you ask about sees nothing and its record is only read. The answering tool gets no tools: it cannot read
-files, change anything or run commands.
+accounts answers from it, in its own tool and with its own login; the answer costs that account one model call, and
+more when it uses tools. The session you ask about sees nothing and its record is only read.
+Claude Code, when it answers about a session of its own service, can use the tools and skills of that session, in its
+folder and with its permission mode: it can look at files, pages and other sessions, and changes something only when
+you ask for it. In a terminal this is on, and what needs a yes is asked there. Without a terminal, or with --json, it is
+off unless you add --tools; the permission mode is then \`default\` at most, and what needs a yes is refused. Every other
+answer comes without tools: it cannot read files, change anything or run commands.
+reply answers what a side chat waits for, also one of a panel. --yes counts only in a terminal: anything else that runs
+it is shown what is asked (exit 10), for you to answer. --no counts everywhere.
 <session> is a session id or its first 8 characters (\`sideby sessions\`, \`sideby history\`), or an account that runs
 one session now; --session-account says which account's session when two accounts have the same id. "-" reads the
 question from standard input.
@@ -325,10 +332,9 @@ a question; --follow goes back to the session's own. An account of another servi
 can read can be asked about. When another tool answers, its vendor gets the excerpt; things shaped like keys are
 taken out first.
 stop --turn <id> stops only that question.
---read whole answers from the whole conversation, by a copy of the session that can use no tool and leaves no trace in
-it: only for Claude Code, with the session's own account and model, while its prompt cache is fresh. Anything else, and
---read part, answers from the last part of it. The choice is remembered; \`accounts --session <session>\` says what is
-possible now.
+--read whole answers from the whole conversation, by a copy of the session that leaves no trace in it: only for Claude
+Code, with the session's own account and model, while its prompt cache is fresh. Anything else, and --read part, answers
+from the last part of it. The choice is remembered; \`accounts --session <session>\` says what is possible now.
 --quote gives text the question is about, beside it; up to 4, each of at most 1,000 characters.
 --file attaches a picture (PNG, JPEG, GIF, WebP, up to 4 MB) or a text file (up to 200 KB), up to 4; a follow-up still
 sees them. Antigravity CLI takes no pictures. sideby keeps a copy with the side chat and deletes it with it.
@@ -342,7 +348,7 @@ preview gives: when it changed since, nothing is done. sideby sends it nowhere: 
 Without a chat, take finds what was kept from side chats about the session that runs it.
 An API account always uses the model in its own settings, so it takes no --model and --effort.
 With --json, ask prints one JSON object per line: start, delta (\`at\` is where its text begins in the answer; with a
-\`stage\`, waiting or thinking, there is no text yet), end.
+\`stage\`, waiting or thinking, there is no text yet), step, end.
 
 Examples:
   sideby sidechat ask 61230c3d "what is it doing now, in plain words?"
@@ -350,6 +356,7 @@ Examples:
   sideby sidechat ask 61230c3d "is this error from its change?" --file screenshot.png
   sideby sidechat ask 61230c3d "is the plan sound?" --skill review-plan
   sideby sidechat use --session-account claude:work --account claude:work --model haiku
+  sideby sidechat ask 61230c3d "what do the other sessions of this project do?" --tools
   sideby sidechat keep 5ade0c4a00000001 --yes
 Exit: 0 answered or done; 1 no answer (the message says what to do next); 2 malformed command line; 10 shown, waits
 for --yes.`,
@@ -998,7 +1005,7 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
   // ADR-0134: `--lang` here and on `sessions copy` is taken and ignored, so a script that passes it still works.
   send: { flags: ['json'], valued: ['image', 'lang'] },
   sidechat: {
-    flags: ['json', 'yes', 'clear', 'again', 'follow'],
+    flags: ['json', 'yes', 'no', 'clear', 'again', 'follow', 'tools'],
     valued: [
       'chat',
       'account',
@@ -1259,6 +1266,8 @@ export async function main(
   argv: string[],
   lines: { out?: (s: string) => void; err?: (s: string) => void } = {},
 ): Promise<number> {
+  // WHY: ADR-0163: a yes or a no given with the command counts from here, whatever the start of the command takes.
+  const came = Date.now()
   const io = {
     out: lines.out ?? ((s: string) => console.log(s)),
     err: lines.err ?? ((s: string) => console.error(s)),
@@ -1427,7 +1436,7 @@ export async function main(
       notice = noticeRes
       cmds.setJsonNotice(notice)
     }
-    const code = await dispatch(cmd, parsed, io, cmds)
+    const code = await dispatch(cmd, parsed, io, cmds, came)
     if (!offlineDiagnose && !wantsJson && noticeAllowed(cmd, parsed)) await afterCommand(io.err)
     return code
   } catch (err) {
@@ -1465,6 +1474,7 @@ async function dispatch(
   parsed: import('./args.ts').ParsedArgs,
   io: import('./commands.ts').Io,
   cmds: typeof import('./commands.ts'),
+  came: number,
 ): Promise<number> {
   switch (cmd) {
     case 'ask':
@@ -1538,7 +1548,7 @@ async function dispatch(
     case 'messages':
       return await cmds.cmdMessages(parsed, io)
     case 'sidechat':
-      return await (await import('./sidechat.ts')).cmdSidechat(parsed, io)
+      return await (await import('./sidechat.ts')).cmdSidechat(parsed, io, undefined, came)
     case 'edit':
       return await cmds.cmdEdit(parsed, io)
     case 'browser':

@@ -1,4 +1,4 @@
-// WHY: ADR-0165, spec §3.64 item 23. Questions typed and not sent, in `<state>/sidechat/drafts`: rule 8 at the top of
+// WHY: ADR-0165, spec §3.64 item 23. Questions typed and not sent, in `<state>/sidechat/drafts`: rule 9 at the top of
 // `sidechat-store.ts`, which holds the lock for every write and removal here.
 import { readdir, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'

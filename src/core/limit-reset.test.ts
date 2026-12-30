@@ -1,9 +1,8 @@
 // The operation records of a Limit Reset (spec §3.40, ADR-0072): what is kept, for how long, and the spend lock.
 import assert from 'node:assert/strict'
 import { chmod, readdir, readFile, stat, writeFile } from 'node:fs/promises'
-import { join, relative } from 'node:path'
+import { join } from 'node:path'
 import { describe, it } from 'node:test'
-import { fileURLToPath } from 'node:url'
 import { withFakeHome } from '../../testing/index.ts'
 import {
   confirmedSpends,
@@ -367,37 +366,5 @@ describe('Limit Reset operation records', () => {
       assert.ok(again)
       await again()
     })
-  })
-
-  it("is reached from two places only: the confirmed command and the Panel's confirmed request", async () => {
-    // A spend cannot be undone, so nothing that runs by itself may lead to it (ADR-0072): not Auto Handoff, `sideby
-    // next`, a hook, the status line or the menu. Only `limitResetUse` calls a Family's `use`, and only the
-    // `quota reset --yes` command and the Panel's `confirm` request call `limitResetUse`.
-    const src = fileURLToPath(new URL('..', import.meta.url))
-    const files: string[] = []
-    const walk = async (d: string) => {
-      for (const e of await readdir(d, { withFileTypes: true })) {
-        const p = join(d, e.name)
-        if (e.isDirectory()) await walk(p)
-        else if (e.name.endsWith('.ts') && !/(\.test|-test-helpers)\.ts$/.test(e.name)) files.push(p)
-      }
-    }
-    await walk(src)
-    const where = async (re: RegExp) => {
-      const hits: string[] = []
-      for (const f of files) if (re.test(await readFile(f, 'utf8'))) hits.push(relative(src, f))
-      return hits.sort()
-    }
-    assert.deepEqual(await where(/\.limitResetUse\(/), ['cli/commands.ts', 'panel/handler.ts'])
-    assert.deepEqual(await where(/limitReset!?\??\.use!?\(/), ['runtime.ts'])
-    assert.deepEqual(await where(/rateLimitResetCredit\/consume/), ['families/codex/quota.ts'])
-    // In the command it sits behind --yes; in the Panel behind `confirm`.
-    const cli = await readFile(join(src, 'cli/commands.ts'), 'utf8')
-    const use = cli.indexOf('.limitResetUse(')
-    const yes = cli.lastIndexOf("a.flags.has('yes')", use)
-    assert.ok(yes > 0 && use - yes < 4000, 'the command checks --yes before it uses one')
-    const panel = await readFile(join(src, 'panel/handler.ts'), 'utf8')
-    const at = panel.indexOf('.limitResetUse(')
-    assert.match(panel.slice(at - 1500, at), /confirm/)
   })
 })

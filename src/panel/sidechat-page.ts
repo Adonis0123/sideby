@@ -34,9 +34,11 @@ export function sideTabs(
 }
 
 export function sideMark(
-  side: { answering?: number; ended?: readonly { chat: string; turn: string }[] } | undefined,
+  side: { answering?: number; asking?: true; ended?: readonly { chat: string; turn: string }[] } | undefined,
   seen: Readonly<Record<string, string>>,
-): 'busy' | 'new' | '' {
+): 'asking' | 'busy' | 'new' | '' {
+  // ADR-0163: an answer that waits for the user goes on only with them, so it comes before one that is being written.
+  if (side?.asking) return 'asking'
   if (side?.answering) return 'busy'
   return side?.ended?.some((e) => seen[e.chat] !== e.turn) ? 'new' : ''
 }
@@ -101,7 +103,7 @@ export function sideRead(
 
 interface Shown {
   read?: string
-  a: { ref: string }
+  a: { ref: string; tools?: boolean }
   service: string
   source: string
   model: string
@@ -114,7 +116,8 @@ interface Shown {
  */
 export function sideSame(shown: Shown | null, now: Shown): boolean {
   if (!shown) return now.service === now.source
-  const all = (x: Shown) => [x.a.ref, x.service, x.source, x.model, x.effort, x.read].join('\n')
+  const all = (x: Shown) =>
+    [x.a.ref, x.service, x.source, x.model, x.effort, x.read, x.a.tools === true].join('\n')
   return all(shown) === all(now)
 }
 

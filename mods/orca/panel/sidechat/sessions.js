@@ -2,7 +2,7 @@ import { isRowOf, keyOf } from './rules.js'
 
 export function createSessions(side) {
   const { el, text: t, sessions, familyBadge, morph } = side.host
-  const { chats, answering, wait, subject, wide } = side.state
+  const { chats, answering, asking, wait, subject, wide } = side.state
   const rail = el('nav', { class: 'c-rail', 'aria-label': t.chooseSession })
 
   const running = () =>
@@ -12,11 +12,13 @@ export function createSessions(side) {
   const about = (row) =>
     [...chats.values()].flatMap((c) => (isRowOf(row, c.session) || row === c.session ? [c.id] : []))
   const mark = (session, busy) => {
+    if (about(session).some(asking))
+      return el('span', { class: 'c-needs', role: 'img', 'aria-label': t.needsYou, title: t.needsYou })
     if (about(session).some(answering))
       return el('span', { class: 'c-spin', role: 'img', 'aria-label': t.answering })
     return busy && el('span', { class: 'status-dot working', role: 'img', 'aria-label': t.working })
   }
-  const news = (session) => about(session).some((id) => wait.has(id) && !answering(id))
+  const news = (session) => about(session).some((id) => asking(id) || (wait.has(id) && !answering(id)))
   const titleOf = (session, title) =>
     el(
       'span',

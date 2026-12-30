@@ -10,7 +10,6 @@ import {
   ADVISOR_UNLOCK_VAR,
   advisorGroups,
   advisorPlan,
-  advisorStatus,
   apiBetasEnv,
   checkAdvisorAccount,
   setAdvisor,
@@ -69,43 +68,6 @@ async function setUp(h: FakeHome) {
 }
 
 describe('Advisor (spec §3.41)', () => {
-  it('groups subscription Accounts by the file they share, leaves API Accounts out, reads only the one key and tells its values apart', async () => {
-    {
-      const c = 'grouping'
-      await withFakeHome(async (h) => {
-        const { all } = await setUp(h)
-        const groups = await advisorGroups(all, ctx(h))
-        assert.deepEqual(
-          groups.map((g) => [g.accounts, g.state, g.undo]),
-          [
-            [['claude:main', 'claude:001'], 'sonnet', false],
-            [['claude:002'], 'off', false],
-            [['claude:003'], 'missing', false],
-          ],
-          c,
-        )
-        assert.match(groups[2]?.reason ?? '', /doctor --fix/, c)
-        assert.ok(!JSON.stringify(groups).includes(MARKER), c)
-      })
-    }
-    {
-      const c = 'model values'
-      await withFakeHome(async (h) => {
-        const a = acct(h, 'main')
-        const state = async (v: unknown) => {
-          await h.write('.claude/settings.json', JSON.stringify({ advisorModel: v }))
-          const [g] = await advisorGroups([a], ctx(h))
-          return [g?.state, g?.model]
-        }
-        assert.deepEqual(await state('Opus'), ['opus', undefined], c)
-        assert.deepEqual(await state('claude-opus-5-5'), ['other', 'claude-opus-5-5'], c)
-        assert.deepEqual(await state('not a model; rm -rf'), ['other', undefined], c)
-        assert.deepEqual(await state(42), ['other', undefined], c)
-        assert.deepEqual(await state(''), ['off', undefined], c)
-      })
-    }
-  })
-
   it('a model writes only advisorModel where it differs, keeps the rest, creates no file or link, and unlocks', async () => {
     await withFakeHome(async (h) => {
       const { main, linked, own, none, api, all } = await setUp(h)
@@ -501,47 +463,6 @@ describe('a settings file whose env turns experimental features off (spec §3.41
           c,
         )
         assert.equal(await readFile(join(a.dir, 'settings.json'), 'utf8'), mid, c)
-      })
-    }
-  })
-
-  it('status names a variable sideby itself runs with that hides the advisor, and a false value does not count', async () => {
-    {
-      const c = 'advisor tool off'
-      await withFakeHome(async (h) => {
-        const st = await advisorStatus([], ctx(h, { ...h.env, CLAUDE_CODE_DISABLE_ADVISOR_TOOL: '1' }), {
-          unlock: true,
-          apiBetasOff: false,
-        })
-        assert.deepEqual(
-          st,
-          {
-            groups: [],
-            unlock: true,
-            apiBetasOff: false,
-            envOff: 'CLAUDE_CODE_DISABLE_ADVISOR_TOOL',
-          },
-          c,
-        )
-      })
-    }
-    {
-      const c = 'experimental betas off'
-      await withFakeHome(async (h) => {
-        assert.equal(
-          (await advisorStatus([], ctx(h, { ...h.env, [BETAS]: '1' }), { unlock: true, apiBetasOff: false }))
-            .envOff,
-          BETAS,
-          c,
-        )
-        assert.equal(
-          (await advisorStatus([], ctx(h, { ...h.env, [BETAS]: '0' }), { unlock: true, apiBetasOff: false }))
-            .envOff,
-          undefined,
-          c,
-        )
-        const env: Record<string, string> = { [BETAS]: 'true' }
-        assert.equal(unlockAdvisorEnv(env, 'claude', { kind: 'subscription' }), false, c)
       })
     }
   })

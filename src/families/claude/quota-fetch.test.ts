@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
 import { readdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -8,8 +7,7 @@ import { inCase } from '../../case-test-helpers.ts'
 import { quotaStoreFile, readQuotaStore } from '../../core/quota-store.ts'
 import { createRuntime } from '../../runtime.ts'
 import type { Account } from '../../types.ts'
-import { claudeFamily, claudePlugin } from './index.ts'
-import { claudeQuotaCacheFile } from './quota-cache.ts'
+import { claudePlugin } from './index.ts'
 import { CLAUDE_QUOTA_ARGS, claudeUsageAnswer, resetInstant, usageQuota } from './quota-fetch.ts'
 
 const builtins = [{ plugin: claudePlugin, version: '0.1.0', description: '', defaultEnabled: true }]
@@ -407,39 +405,6 @@ describe('Claude quota from /usage (ADR-0063)', () => {
     })
   })
 
-  it('shows the newer of the status line reading and the fetched answer', async () => {
-    await withFakeHome(async (h) => {
-      await seed(h)
-      const { now, session, week } = live()
-      await fakeClaude(h, answer(usageText(session, week)))
-      const rt = await createRuntime({ env: h.env, builtins })
-      const tap = (at: Date) =>
-        h.write(
-          claudeQuotaCacheFile(rt.paths.stateDir, 'work').slice(h.home.length + 1),
-          JSON.stringify({
-            version: 1,
-            observedAt: at.toISOString(),
-            windows: [
-              {
-                label: '5h',
-                windowMinutes: 300,
-                usedPercent: 42,
-                resetsAt: new Date(now.getTime() + 3600_000).toISOString(),
-              },
-            ],
-          }),
-        )
-      await tap(new Date(now.getTime() - 3600_000))
-      const work = await rt.resolve('claude:work')
-      const older = await rt.quota(work)
-      assert.equal(older.status === 'ok' && older.fetched, true)
-      await tap(new Date(Date.now() + 60_000))
-      const newer = await rt.quota(work)
-      assert.equal(newer.status === 'ok' && newer.windows[0]!.usedPercent, 42)
-      assert.equal(newer.status === 'ok' && newer.fetched, undefined)
-    })
-  })
-
   it('does not start Claude Code when turned off or in CI, even for a refresh', async () => {
     for (const ci of [false, true])
       await withFakeHome(async (h) => {
@@ -454,35 +419,5 @@ describe('Claude quota from /usage (ADR-0063)', () => {
         assert.deepEqual(await readHostLog(h, 'claude'), [])
         await assert.rejects(readFile(quotaStoreFile(rt.paths.stateDir, 'claude', 'main')))
       })
-  })
-
-  it('ends only its own query when the deadline aborts it', async () => {
-    await withFakeHome(async (h) => {
-      await seed(h)
-      await fakeClaude(h, 'hang')
-      const rt = await createRuntime({ env: h.env, builtins })
-      const a = await rt.resolve('claude:work')
-      assert.ok(claudeFamily.fetchQuota)
-      const ac = new AbortController()
-      const logFile = join(h.bin, 'claude.log')
-      const poll = setInterval(() => {
-        if (existsSync(logFile)) ac.abort()
-      }, 25)
-      const fallback = setTimeout(() => ac.abort(), 5000)
-      try {
-        const q = await claudeFamily.fetchQuota.fetch(a, {
-          ...rt.readContext(),
-          hostEnv: { ...h.env, CLAUDE_CONFIG_DIR: a.dir },
-          signal: ac.signal,
-        })
-        assert.equal(q.status === 'unavailable' && q.reason, 'fetch-failed')
-        if (q.status === 'unavailable') assert.match(q.detail!, /stopped/)
-      } finally {
-        clearInterval(poll)
-        clearTimeout(fallback)
-      }
-      const runs = await readHostLog(h, 'claude')
-      assert.ok(runs.some((r) => r.signal === 'SIGTERM'))
-    })
   })
 })

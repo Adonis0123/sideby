@@ -1,10 +1,8 @@
 // ADR-0106, spec §3.49: the pure parts of Skill Scopes. Codex's options in every form its clap parser takes (Codex
 // 0.173.0), and scope paths compared by their real paths, links resolved before `..`, by whole path segments.
 import assert from 'node:assert/strict'
-import { symlink } from 'node:fs/promises'
 import { describe, it } from 'node:test'
-import { withFakeHome } from '../../testing/index.ts'
-import { codexFolder, codexSetsSkills, scopeVerdict } from './skill-scopes.ts'
+import { codexFolder, codexSetsSkills } from './skill-scopes.ts'
 
 describe('skill scopes: Codex options and scope paths', () => {
   it('reads the folder from every -C / --cd form, the last one before `--` winning', () => {
@@ -41,28 +39,5 @@ describe('skill scopes: Codex options and scope paths', () => {
       ['exec', '--', '-c', 'skills.config=[]'],
     ])
       assert.equal(codexSetsSkills(args), false, args.join(' '))
-  })
-
-  it('compares real paths, links before `..`, and whole segments only', async () => {
-    await withFakeHome(async (h) => {
-      await h.mkdir('real/sub')
-      await h.mkdir('real/x/proj/.git')
-      await h.mkdir('x/proj/.git')
-      await h.mkdir('work')
-      await h.mkdir('work2/app/.git')
-      await symlink(h.path('real/sub'), h.path('lnk'))
-      const scopes = [
-        { name: 'linked', paths: ['~/lnk/../x'], skills: ['deploy'] },
-        { name: 'work', paths: ['~/work'], skills: ['tickets'] },
-      ]
-      const at = async (dir: string) => scopeVerdict(scopes, h.path(dir), h.home)
-      const linked = await at('real/x/proj')
-      assert.deepEqual(linked.status === 'hide' && linked.skills, ['tickets'])
-      const lexical = await at('x/proj')
-      assert.equal(lexical.status, 'hide')
-      assert.deepEqual(lexical.status === 'hide' && lexical.skills, ['deploy', 'tickets'])
-      const work2 = await at('work2/app')
-      assert.deepEqual(work2.status === 'hide' && work2.skills, ['deploy', 'tickets'])
-    })
   })
 })

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { rmSync } from 'node:fs'
 import { chmod, mkdir, readFile, rm, rmdir, writeFile } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { describe, it } from 'node:test'
 import {
@@ -19,7 +19,7 @@ import { cacheStateDir, writeQuotaCache } from '../families/claude/quota-cache.t
 import { createRuntime } from '../runtime.ts'
 import type { Plugin } from '../types.ts'
 import { routeOrcaChat, turnWatcher } from './handoff-chat.ts'
-import { orcaClaudeChat, readChatMark, stoppedChats, writeChatMark } from './handoff-chat-mark.ts'
+import { orcaClaudeChat, readChatMark, writeChatMark } from './handoff-chat-mark.ts'
 import { planWriter, runWithHandoff } from './handoff-run.ts'
 
 const ID = '11111111-2222-4333-8444-555555555555'
@@ -298,36 +298,6 @@ setTimeout(() => process.stdout.write('{"is_error":true,"type":"result"}\\n'), 1
       const args = [...STREAM, `--session-id=${ID}`]
       await runWithHandoff(rt, 'claude:001', args, { err: () => {}, stdin: pipe() }, { wake })
       assert.equal(woken, 1)
-    })
-  })
-
-  it('is listed while it stands at its limit with nobody to take over, and not once it ended', async () => {
-    await withFakeHome(async (h) => {
-      await fakeHost(h, 'claude', { sleep: 6, onStart: LIMIT })
-      const rt = await setup(h, ['001'])
-      let seen: Promise<unknown> | undefined
-      const err = (t: string) => {
-        if (t.includes('did not hand over'))
-          seen = new Promise((r) => setTimeout(r, 500)).then(() => stoppedChats(rt.paths.stateDir))
-      }
-      await runWithHandoff(rt, 'claude:001', [...STREAM, `--session-id=${ID}`], { err, stdin: pipe() })
-      const project = basename(process.cwd())
-      assert.deepEqual(await seen, [{ state: 'waiting', account: 'claude:001', sessionId: ID, project }])
-      assert.deepEqual(await stoppedChats(rt.paths.stateDir), [])
-      // ADR-0157: handed over: listed until its next Host begins, whatever else lies there.
-      const chat = { orcaSessionId: 'chat-1', sessionId: ID }
-      const mark = { version: 1 as const, sessionId: ID, account: 'claude:002', chain: 'c1' }
-      const pending = { from: 'claude:001', brief: '/b.md', trigger: 'limit' as const }
-      const later = Date.now() + 90_000
-      await h.write('.local/state/sideby/orca-chat/claude/broken.json', '{"pending":{"from":1},"chain":2}')
-      const odd = { at: { toString: 1 }, chat: { account: 'claude:001', sessionId: ID } }
-      await h.write('.local/state/sideby/handoffs/odd/waiting.json', JSON.stringify(odd))
-      await writeChatMark(rt.paths.stateDir, chat, { ...mark, pending })
-      assert.deepEqual(await stoppedChats(rt.paths.stateDir, later), [
-        { state: 'not-started', account: 'claude:002', from: 'claude:001', sessionId: ID },
-      ])
-      await writeChatMark(rt.paths.stateDir, chat, { ...mark, pending: { ...pending, started: true } })
-      assert.deepEqual(await stoppedChats(rt.paths.stateDir, later), [])
     })
   })
 

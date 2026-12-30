@@ -43,6 +43,15 @@ export function createState(side) {
     const chat = chats.get(id)
     return (chat?.stale ? chat.status : (lastTurn(id)?.status ?? chat?.status)) === 'answering'
   }
+  /** ADR-0163: requests that were answered or withdrawn: a read that began before that must not bring one back. */
+  const over = new Set()
+  /** ADR-0163: what the answer of this chat waits for; of a chat that was never opened its events or its line in the list say it. */
+  const asking = (id) => {
+    if (!answering(id)) return null
+    const chat = chats.get(id)
+    const want = (!chat.stale && lastTurn(id)?.ask) || chat.asking
+    return want && !over.has(want.id) ? want : null
+  }
   const seen = (id) => side.now.shown && document.visibilityState !== 'hidden' && subject()?.on === id
   const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches
   const wide = () => side.shell.node.clientWidth >= RAIL_PX
@@ -70,8 +79,10 @@ export function createState(side) {
   const save = (name, value) => keep({ ...kept(), more: { ...kept().more, [name]: value } })
   function tellBadge() {
     const busy = [...chats.keys()].some(answering)
+    const waits = [...chats.keys()].some(asking)
+    const fresh = waits || [...wait].some((id) => chats.has(id) && !answering(id))
     // WHY: while the view is open its own tabs and session names carry the marks.
-    badge(side.now.shown ? {} : { busy, fresh: [...wait].some((id) => chats.has(id) && !answering(id)) })
+    badge(side.now.shown ? {} : { busy, waits, fresh })
     if (side.now.shown) {
       side.tabs.drawBar()
       if (wide()) side.sessions.drawRail()
@@ -94,6 +105,8 @@ export function createState(side) {
     wait,
     chats,
     answering,
+    asking,
+    over,
     slotOf,
     wide,
     current,

@@ -144,15 +144,26 @@ function publish(extra: readonly string[]): number {
   }
 }
 
+/** Publishing by hand skips the checks, the provenance and the tag, so only the release workflow may do it. */
+function mayPublish(): boolean {
+  const { GITHUB_ACTIONS, GITHUB_WORKFLOW_REF = '' } = process.env
+  if (GITHUB_ACTIONS === 'true' && GITHUB_WORKFLOW_REF.includes('/release.yml@refs/tags/v')) return true
+  console.error(
+    'pin-english-npm-readme: sideby is published by .github/workflows/release.yml only. Run `pnpm release <patch|minor>` instead.',
+  )
+  return false
+}
+
 const args = process.argv.slice(2)
 if (args.includes('--restore')) {
   restore()
 } else if (args.includes('--check')) {
   process.exitCode = check()
 } else if (args.includes('--publish')) {
-  process.exitCode = publish(args.filter((arg) => arg !== '--publish'))
+  process.exitCode = mayPublish() ? publish(args.filter((arg) => arg !== '--publish')) : 1
 } else if (args.length === 0) {
-  pin()
+  if (mayPublish()) pin()
+  else process.exitCode = 1
 } else {
   console.error('usage: node scripts/pin-english-npm-readme.ts [--restore | --check | --publish [npm flags]]')
   process.exitCode = 1

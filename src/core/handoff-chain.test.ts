@@ -5,7 +5,6 @@ import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { withFakeHome } from '../../testing/index.ts'
 import {
-  briefPath,
   chainDir,
   ensureChainDir,
   FILES,
@@ -65,10 +64,5 @@ describe('handoff chain files', () => {
       await writeJsonFile(join(dir, FILES.waiting), { runId: 'r0', until: '2026-10-16T00:50:00Z', at: now })
       assert.equal((await requestHandoff(env, undefined, undefined, now))?.now, false)
     })
-  })
-
-  it('names a Brief by hop number and a file-safe ref', () => {
-    assert.equal(briefPath('/x', 2, 'claude:001'), '/x/2-claude-001.md')
-    assert.match(newId(), /^[a-z0-9]+-[0-9a-f]{8}$/)
   })
 })

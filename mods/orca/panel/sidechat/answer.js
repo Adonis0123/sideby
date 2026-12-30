@@ -104,7 +104,7 @@ export function createAnswer(side) {
       draw(v, v.source.slice(0, shown), v.growing || !all, !still)
       if (still) v.length = v.answer.textContent.length
       else fade(v, now)
-      if (side.transcript.thread._of?.stick) side.transcript.toEnd(false)
+      side.transcript.followEnd()
     }
     const behind = v.shown < v.source.length
     if (!behind) side.transcript.drawSoon()

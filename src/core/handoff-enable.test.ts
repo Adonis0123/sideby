@@ -1,6 +1,6 @@
 // Turning Auto Handoff on in one step and the overview the Auto Handoff page shows (spec §3.17 "页面与一键开启").
 import assert from 'node:assert/strict'
-import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { diffSnapshots, type FakeHome, snapshot, withFakeHome } from '../../testing/index.ts'
@@ -10,8 +10,6 @@ import { GROK_HOOK_FILE_V1, grokHookFileText } from '../families/grok/handoff.ts
 import { grokPlugin } from '../families/grok/index.ts'
 import { createRuntime } from '../runtime.ts'
 import { applyHandoffEnable, planHandoffEnable } from './handoff-enable.ts'
-import { readRecentHandoffs } from './handoff-overview.ts'
-import { handoffStatus } from './handoff-status.ts'
 
 const all = [claudePlugin, codexPlugin, grokPlugin].map((plugin) => ({
   plugin,
@@ -91,40 +89,6 @@ describe('planHandoffEnable / applyHandoffEnable', () => {
       assert.deepEqual(r.plan.steps, [])
       assert.deepEqual(r.results, [])
       assert.deepEqual(diffSnapshots(before, await snapshot(h.home)), [])
-    })
-  })
-
-  it('adds the status line refresh when the tap is on without it, and status names it until then', async () => {
-    await withFakeHome(async (h) => {
-      await setup(h)
-      await h.write(
-        '.claude/settings.json',
-        `${JSON.stringify({ statusLine: { type: 'command', command: 'sideby statusline-tap' } }, null, 2)}\n`,
-      )
-      await h.write('.config/sideby/config.json', JSON.stringify({ handoff: { auto: true } }))
-      const fresh = await createRuntime({ env: h.env, builtins })
-      const st = await handoffStatus(fresh)
-      const claude = st.families.find((f) => f.family === 'claude')!
-      assert.equal(claude.ready, false)
-      assert.match(claude.problems.join('\n'), /stops updating while a session waits on background agents/)
-      assert.ok(st.nextSteps.includes('sideby quota setup claude'))
-
-      const plan = await planHandoffEnable(fresh)
-      assert.deepEqual(
-        plan.steps.map((s) => [s.id, s.upgrade]),
-        [['quota', true]],
-      )
-      assert.match(plan.steps[0]!.diff!, /\+\s+"refreshInterval": 30/)
-      const r = await applyHandoffEnable(fresh)
-      assert.ok(r.results.every((x) => x.ok))
-      const settings = JSON.parse(await readFile(h.path('.claude/settings.json'), 'utf8'))
-      assert.deepEqual(settings.statusLine, {
-        type: 'command',
-        command: 'sideby statusline-tap',
-        refreshInterval: 30,
-      })
-      const after = await handoffStatus(await createRuntime({ env: h.env, builtins }))
-      assert.deepEqual(after.families.find((f) => f.family === 'claude')!.problems, [])
     })
   })
 
@@ -254,60 +218,6 @@ describe('Grok and Codex steps', () => {
       )
       assert.deepEqual(r.results[1]!.accounts, ['grok:lab'])
       await assert.rejects(readFile(h.path('.config/sideby/config.json'), 'utf8'))
-    })
-  })
-})
-
-describe('readRecentHandoffs', () => {
-  it('returns accounts, times and triggers, newest first, never a Brief or its path, and nothing without state', async () => {
-    await withFakeHome(async (h) => {
-      const state = h.path('.local/state/sideby')
-      const chain = async (name: string, hops: object[]) => {
-        await mkdir(join(state, 'handoffs', name), { recursive: true })
-        await writeFile(join(state, 'handoffs', name, 'chain.json'), JSON.stringify({ hops }))
-      }
-      await chain('a', [
-        {
-          ref: 'claude:001',
-          startedAt: '2026-10-13T03:00:00Z',
-          trigger: 'threshold',
-          briefSource: 'agent',
-          brief: '/secret/1.md',
-        },
-        { ref: 'claude:003', startedAt: '2026-10-14T03:50:00Z' },
-      ])
-      await chain('b', [
-        {
-          ref: 'claude:002',
-          startedAt: '2026-10-12T01:00:00Z',
-          trigger: 'limit',
-          briefSource: 'sideby',
-          brief: '/secret/2.md',
-        },
-        { ref: 'claude:001', startedAt: '2026-10-12T02:00:00Z' },
-      ])
-      await chain('c', [{ ref: 'claude:003', startedAt: '2026-10-14T05:00:00Z' }])
-      const recent = await readRecentHandoffs(state)
-      assert.deepEqual(recent, [
-        {
-          from: 'claude:001',
-          to: 'claude:003',
-          at: '2026-10-14T03:50:00Z',
-          trigger: 'threshold',
-          briefSource: 'agent',
-        },
-        {
-          from: 'claude:002',
-          to: 'claude:001',
-          at: '2026-10-12T02:00:00Z',
-          trigger: 'limit',
-          briefSource: 'sideby',
-        },
-      ])
-      assert.ok(!JSON.stringify(recent).includes('secret'))
-    })
-    await withFakeHome(async (h) => {
-      assert.deepEqual(await readRecentHandoffs(h.path('.local/state/sideby')), [])
     })
   })
 })

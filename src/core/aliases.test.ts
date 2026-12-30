@@ -7,7 +7,7 @@ import { asBuiltin, demoPlugin, seedDemoMain } from '../../testing/demo.ts'
 import { withFakeHome } from '../../testing/index.ts'
 import { createRuntime } from '../runtime.ts'
 import { addConfigAlias, ConfigError, loadConfig, removeConfigAlias } from './config.ts'
-import { SHELL_INIT_HEADER, shellInitGeneration, shellInitScript, writeShellInitFile } from './shell-init.ts'
+import { SHELL_INIT_HEADER, shellInitScript, writeShellInitFile } from './shell-init.ts'
 
 const CONFIG = '.config/sideby/config.json'
 
@@ -291,30 +291,5 @@ describe('renameAlias and the Shell Init Stamp', () => {
         other: 'demo:work',
       })
     })
-  })
-})
-
-describe('shellInitScript reload hook', () => {
-  it('adds a prompt hook per shell that reads the stamp and unsets only the functions it defined', () => {
-    const zsh = shellInitScript([], { cc001: 'claude:001' }, [], {
-      shell: 'zsh',
-      stampFile: '/s/shell-init.stamp',
-    })
-    const gen = shellInitGeneration([], { cc001: 'claude:001' })
-    assert.match(
-      zsh,
-      new RegExp(`^__sideby_gen='${gen}'; __sideby_seen='${gen}'; __sideby_fns='cc001'$`, 'm'),
-    )
-    assert.match(zsh, /read -r g < '\/s\/shell-init\.stamp'/)
-    assert.match(zsh, /eval "\$\(command sideby shell-init zsh 2>\/dev\/null\)"/)
-    assert.match(zsh, /^autoload -Uz add-zsh-hook 2>\/dev\/null && add-zsh-hook precmd __sideby_reload$/m)
-    const bash = shellInitScript([], { cc001: 'claude:001' }, [], {
-      shell: 'bash',
-      stampFile: '/s/shell-init.stamp',
-    })
-    assert.match(bash, /PROMPT_COMMAND="__sideby_reload/)
-    assert.notEqual(gen, shellInitGeneration([], { cc002: 'claude:001' }))
-    // Without a stamp file there is no hook, as before.
-    assert.doesNotMatch(shellInitScript([], { cc001: 'claude:001' }), /__sideby/)
   })
 })

@@ -26,7 +26,7 @@ function tileRect(size: number) {
 }
 
 /** Where the painting goes on a `size` canvas: inset from the tile's edge as in the Panel header. */
-export function markRect(size: number) {
+function markRect(size: number) {
   const t = tileRect(size)
   const inset = t.w * MARK_INSET
   return { x: t.x + inset, y: t.y + inset, w: t.w - 2 * inset }
@@ -49,7 +49,7 @@ function tileCoverage(size: number): Float32Array {
 }
 
 /** Decodes an 8-bit, non-interlaced RGB or RGBA PNG to straight-alpha RGBA pixels. */
-export function decodePng(png: Buffer): { width: number; height: number; rgba: Uint8Array } {
+function decodePng(png: Buffer): { width: number; height: number; rgba: Uint8Array } {
   if (png.readUInt32BE(0) !== 0x89504e47) throw new Error('icon: not a PNG')
   let off = 8
   let width = 0

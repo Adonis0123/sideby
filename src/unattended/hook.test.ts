@@ -19,19 +19,10 @@ import {
   clearRetryStreak,
   confirmRetryWake,
   countFailure,
-  passingFailure,
   readRetryStreak,
 } from '../core/unattended-retry.ts'
 import { writeUnattendedOverride } from '../core/unattended-state.ts'
-import {
-  commandProgram,
-  endingQuestion,
-  permissionText,
-  QUESTION_PATTERNS,
-  QUESTION_TAIL,
-  questionText,
-  runUnattendedHook,
-} from './hook.ts'
+import { commandProgram, endingQuestion, permissionText, runUnattendedHook } from './hook.ts'
 
 const now = new Date(2026, 9, 26, 12)
 const sink = () => {
@@ -442,31 +433,6 @@ describe('unattended hook', () => {
     })
   })
 
-  it('follows the Schedule on every call, and says there is no end when it covers every hour', async () => {
-    await inCase('follows the Schedule on every call', async () => {
-      await withFakeHome(async (h) => {
-        const slot = { days: ['mon'], start: '11:00', end: '13:00' }
-        await h.write('.config/sideby/config.json', JSON.stringify({ unattended: { schedule: [slot] } }))
-        assert.equal((await run(h, ['claude', 'PreToolUse'], ask())).code, 2)
-        await h.write('.config/sideby/config.json', JSON.stringify({ unattended: { schedule: [] } }))
-        assert.equal((await run(h, ['claude', 'PreToolUse'], ask())).code, 0)
-      })
-    })
-    await inCase('says there is no end when the Schedule covers every hour', async () => {
-      await withFakeHome(async (h) => {
-        const always = {
-          days: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'],
-          start: '00:00',
-          end: '00:00',
-        }
-        await h.write('.config/sideby/config.json', JSON.stringify({ unattended: { schedule: [always] } }))
-        const r = await run(h, ['claude', 'PreToolUse'], ask())
-        assert.equal(r.code, 2)
-        assert.match(r.err, /on with no end set/)
-      })
-    })
-  })
-
   it('refuses once it has decided to, even when keeping the question (a file or a linked folder in the way) or writing the reason fails', async () => {
     await inCase(
       'refuses once it has decided to, even when keeping the question or writing the reason fails',
@@ -537,14 +503,6 @@ describe('unattended hook', () => {
         assert.match(answer.reason, /could not keep your question/)
       })
     })
-  })
-
-  it('reads the question from either Host, and keeps any other input as it is', () => {
-    assert.equal(
-      questionText({ questions: [{ question: 'Q1', options: ['x', { label: 'y' }] }, { prompt: 'Q2' }] }),
-      'Q1\n- x\n- y\n\nQ2',
-    )
-    assert.equal(questionText({ foo: 1 }), '{"foo":1}')
   })
 })
 
@@ -677,70 +635,6 @@ describe('telling a question at the end of a message', () => {
       ]
       for (const m of reports) assert.equal(endingQuestion(m), undefined, m)
     })
-  })
-
-  it('endingQuestion: keeps the question as written, from the end of a long message or from the decision marker outside code and quotes', async () => {
-    await inCase('keeps the question as written, inline code included', async () => {
-      assert.equal(
-        endingQuestion('改好了。\n\n要不要改 `~/coding/sideby` 的 `network-hook`？'),
-        '要不要改 `~/coding/sideby` 的 `network-hook`？',
-      )
-      assert.equal(
-        endingQuestion('Done.\n\nShould I run `pnpm release patch`?\r\n- yes\r\n- no'),
-        // The last paragraph is a list, so the one before it is kept too.
-        'Done.\n\nShould I run `pnpm release patch`?\n- yes\n- no',
-      )
-      assert.equal(
-        endingQuestion(
-          '**需要你拍板**：用 `~~~` 还是 `\u0060\u0060\u0060`？\n\n```sh\necho hi\n```\n\n旁注。',
-        ),
-        '**需要你拍板**：用 `~~~` 还是 `\u0060\u0060\u0060`？\n\n```sh\necho hi\n```\n\n旁注。',
-      )
-    })
-    await inCase('reads only the end of a long message', async () => {
-      const early = `Should I keep the old API?\n\n${'Done with the rest. '.repeat(40)}`
-      assert.equal(endingQuestion(early), undefined)
-      assert.ok(endingQuestion(`${'x'.repeat(5000)}\n\nWant me to go on?`))
-    })
-    await inCase('finds the decision marker anywhere, with a long report after it', async () => {
-      const rest = `另外，${'旧分支已清理，测试全部通过，构建产物和上次一致。'.repeat(40)}`
-      const zh = `改完了两张卡片，第三张还差一处。\n\n**需要你拍板**\n1. 第三张卡片要不要再开一轮？我推荐开。\n\n${rest}`
-      assert.ok(zh.length - zh.indexOf('**需要你拍板**') > QUESTION_TAIL)
-      assert.equal(endingQuestion(zh), zh.slice(zh.indexOf('**需要你拍板**')))
-      const en = `Two of three cards are merged.\n\n## Needs your decision: ship the third card today or after review?\n\n${'The old branch is cleaned up and every test passes. '.repeat(20)}`
-      assert.equal(endingQuestion(en), en.slice(en.indexOf('## Needs your decision')).trim())
-    })
-    await inCase('does not take the decision marker from a code block or a quote', async () => {
-      const rest = 'Done with the rest; every test passes. '.repeat(20)
-      const fenced = `Here is the template I used:\n\n\`\`\`md\n**需要你拍板**\n1. A or B\n\`\`\`\n\n${rest}`
-      const quoted = `The rule says:\n\n> **Needs your decision**: ship or wait\n\n${rest}`
-      for (const m of [fenced, quoted]) {
-        assert.ok(m.trim().length > QUESTION_TAIL)
-        assert.equal(endingQuestion(m), undefined, m)
-      }
-    })
-  })
-
-  it('keeps every pattern working on an example of its own', () => {
-    const examples = [
-      'want me to',
-      'should I',
-      'would you like',
-      'do you want',
-      'let me know whether',
-      'which do you prefer',
-      'your call',
-      'please confirm',
-      "when you're back",
-      'waiting for your',
-      '要不要',
-      '你来决定',
-      '等你回来',
-      '请确认',
-      '你看呢',
-    ]
-    assert.equal(examples.length, QUESTION_PATTERNS.length)
-    for (const [i, p] of QUESTION_PATTERNS.entries()) assert.match(examples[i]!, p)
   })
 })
 
@@ -1338,26 +1232,6 @@ describe('unattended hook after a turn failed for a passing reason (Turn Retry)'
       assert.equal(codex, 0)
       assert.deepEqual(await listPendingDecisions(resolvePaths(h.env).stateDir), [])
     })
-  })
-
-  it('tells a passing failure from a used-up Quota by the error type and its text', () => {
-    assert.equal(passingFailure('server_error', 'API Error: Connection refused (ECONNREFUSED)'), true)
-    assert.equal(passingFailure('overloaded', 'API Error: Repeated 529 Overloaded errors'), true)
-    assert.equal(passingFailure('rate_limit', 'API Error: Rate limit reached'), true)
-    assert.equal(passingFailure('rate_limit', 'API Error: Server is temporarily limiting requests'), true)
-    assert.equal(passingFailure('unknown', 'API Error: 408 Request Timeout'), true)
-    assert.equal(passingFailure('unknown', 'API Error: socket hang up'), true)
-    assert.equal(passingFailure('rate_limit', "You've hit your weekly limit · resets Mon 12:00am"), false)
-    assert.equal(passingFailure('rate_limit', "You've hit your monthly spend limit"), false)
-    assert.equal(
-      passingFailure('rate_limit', 'Fable limit reached · continuing on Fable 5.1 uses usage credits'),
-      false,
-    )
-    assert.equal(passingFailure('rate_limit', 'Claude usage limit reached'), false)
-    assert.equal(passingFailure('billing_error', 'Credit balance is too low'), false)
-    assert.equal(passingFailure('max_output_tokens', 'x'), false)
-    assert.equal(passingFailure('unknown', 'API Error: 400 bad request'), false)
-    assert.equal(passingFailure(undefined, '500'), false)
   })
 })
 

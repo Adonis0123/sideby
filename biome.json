@@ -16,9 +16,6 @@
       "!mods/orca/panel/shared.js",
       "!mods/orca/panel/vendor",
       "!scripts/orca-vendor/orca",
-      "!.agents/skills",
-      "!.claude/skills/npm-publish-guide",
-      "!.claude/skills/npm-version-guide",
       "!.worktrees"
     ]
   },

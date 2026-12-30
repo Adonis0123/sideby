@@ -56,7 +56,7 @@ export function createPlaces(side) {
     }
     return slotOf(id)
   }
-  /** `after`: the failed turn that says who answers where this question comes from: the new tab asks nobody else unseen. */
+  /** WHY: `after`: the failed turn that says who answers where this question comes from: the new tab asks nobody else unseen. */
   function fresh(asks = { question: '' }, now = false, from = null) {
     const sub = subject()
     if (!sub) return

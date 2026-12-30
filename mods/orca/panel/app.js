@@ -1034,6 +1034,21 @@ function svgIcon(name, size = 13) {
       ['path', { d: 'M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z' }],
       ['path', { d: 'M14 3v5h5' }],
     ],
+    pencil: [
+      ['path', { d: 'M4 20l1-4L16.5 4.5a2.1 2.1 0 0 1 3 3L8 19z' }],
+      ['path', { d: 'M14.5 6.5l3 3' }],
+    ],
+    globe: [
+      ['circle', { cx: 12, cy: 12, r: 9 }],
+      ['path', { d: 'M3 12h18M12 3c5 5.4 5 12.6 0 18M12 3c-5 5.4-5 12.6 0 18' }],
+    ],
+    spark: [['path', { d: 'M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2z' }]],
+    helper: [
+      ['circle', { cx: 9, cy: 8, r: 3.5 }],
+      ['path', { d: 'M3 20c0-3.6 2.7-6 6-6s6 2.4 6 6M18 8v6M15 11h6' }],
+    ],
+    plug: [['path', { d: 'M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4' }]],
+    say: [['path', { d: 'M21 14a2 2 0 0 1-2 2H8l-5 4V6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z' }]],
     camera: [
       [
         'path',
@@ -2079,10 +2094,10 @@ function buildShell() {
       then(s)
     },
     whenLabel,
-    badge: ({ busy = false, fresh = false }) => {
+    badge: ({ busy = false, fresh = false, waits = false }) => {
       els.tabSideDot.hidden = !busy && !fresh
       els.tabSideDot.classList.toggle('busy', busy && !fresh)
-      els.tabSideDot.title = fresh ? SIDE.unread : SIDE.answering
+      els.tabSideDot.title = waits ? SIDE.needsYou : fresh ? SIDE.unread : SIDE.answering
     },
   })
   const setup = el('main', { class: 'sb-setup', hidden: true })

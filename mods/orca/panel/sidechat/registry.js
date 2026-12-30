@@ -8,6 +8,7 @@ const PLACES = [
   'strip',
   'menu',
   'attach',
+  'part',
   'row',
   'act',
   'icon',

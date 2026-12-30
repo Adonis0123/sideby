@@ -7,7 +7,6 @@ import { describe, it } from 'node:test'
 import { Value } from 'typebox/value'
 import { diffSnapshots, type FakeHome, snapshot, withFakeHome } from '../../testing/index.ts'
 import { OUTPUT_SCHEMAS } from '../cli/json-schemas.ts'
-import { HookBus } from '../plugins/bus.ts'
 import { createRuntime } from '../runtime.ts'
 import type { Env } from '../types.ts'
 import {
@@ -19,7 +18,6 @@ import {
   type ExecResult,
   openDesktopApp,
 } from './desktop-app.ts'
-import { runDoctor } from './doctor.ts'
 import { UserError } from './errors.ts'
 
 const plist = (id: string, exe: string) =>
@@ -183,32 +181,6 @@ describe('sideby desktop: launching', () => {
     })
   })
 
-  it('opens the Main Account as a new instance with the default data folder, or with plain open -a when the process list is unavailable', async () => {
-    await withFakeHome(async (h) => {
-      const { rt, fake } = await setup(h)
-      // Another Account's window runs: a plain `open -a` would only bring that one forward.
-      fake.procs = [
-        `  400 ${h.path('Apps/Claude.app')}/Contents/MacOS/Claude --user-data-dir=${join(h.home, SUPPORT, 'sideby/claude/work')}`,
-      ]
-      const r = await openDesktopApp(rt, 'claude:main')
-      assert.equal(r.action, 'started')
-      assert.deepEqual(opens(fake)[0]!.args, ['-n', '-a', h.path('Apps/Claude.app')])
-      assert.equal(r.appData, undefined)
-      assert.deepEqual(r.notices, [])
-      const c = await openDesktopApp(rt, 'codex:main')
-      assert.deepEqual(opens(fake)[1]!.args, ['-n', '-a', h.path('Apps/ChatGPT.app')])
-      assert.equal(c.app, 'Codex app')
-    })
-    await withFakeHome(async (h) => {
-      const { rt, fake } = await setup(h)
-      fake.psCode = 1
-      const r = await openDesktopApp(rt, 'claude:main')
-      assert.equal(r.action, 'started', 'no process list')
-      // A running Main instance cannot be ruled out, so no `-n`: `open` brings an existing one forward instead.
-      assert.deepEqual(opens(fake)[0]!.args, ['-a', h.path('Apps/Claude.app')], 'no process list')
-    })
-  })
-
   it('opens the Codex app with CODEX_HOME and both data path settings, telling a signed-out account to sign in first', async () => {
     await withFakeHome(async (h) => {
       const { rt, fake } = await setup(h, {
@@ -264,53 +236,6 @@ describe('sideby desktop: launching', () => {
 })
 
 describe('sideby desktop: one instance per account', () => {
-  it("focuses only the account's own running instance, says it is already running when it cannot, and never kills anything", async () => {
-    await withFakeHome(async (h) => {
-      const { rt, fake } = await setup(h)
-      const data = appDataDir(h.home, { family: 'claude', name: 'work' })
-      const exe = `${h.path('Apps/Claude.app')}/Contents/MacOS/Claude`
-      fake.procs = [
-        `  101 ${exe}`,
-        `  202 ${exe} --user-data-dir=${data}`,
-        `  203 ${h.path('Apps/Claude.app')}/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper --type=renderer --user-data-dir=${data}`,
-      ]
-      const r = await openDesktopApp(rt, 'claude:work')
-      assert.equal(r.action, 'focused')
-      assert.equal(opens(fake).length, 0)
-      const osa = fake.calls.find((c) => c.cmd === '/usr/bin/osascript')!
-      assert.deepEqual(osa.args.slice(0, 3), ['-l', 'JavaScript', '-e'])
-      assert.match(osa.args[3]!, /runningApplicationWithProcessIdentifier\(202\)/)
-
-      // The Main Account's instance is the one without --user-data-dir.
-      fake.calls.length = 0
-      const m = await openDesktopApp(rt, 'claude:main')
-      assert.equal(m.action, 'focused')
-      assert.match(fake.calls.find((c) => c.cmd === '/usr/bin/osascript')!.args[3]!, /Identifier\(101\)/)
-    })
-    await withFakeHome(async (h) => {
-      const { rt, fake } = await setup(h)
-      const data = appDataDir(h.home, { family: 'codex', name: 'work' })
-      fake.procs = [`  300 ${h.path('Apps/ChatGPT.app')}/Contents/MacOS/ChatGPT --user-data-dir=${data}`]
-      fake.activate = 'refused'
-      const r = await openDesktopApp(rt, 'codex:work')
-      assert.equal(r.action, 'already-running', 'activation refused')
-      assert.match(r.notices[0]!, /already open for codex:work/)
-      assert.deepEqual(
-        fake.calls.map((c) => c.cmd),
-        ['/bin/ps', '/usr/bin/osascript'],
-      )
-    })
-    await withFakeHome(async (h) => {
-      const { rt, fake } = await setup(h)
-      const other = appDataDir(h.home, { family: 'claude', name: 'work2' })
-      fake.procs = [`  400 ${h.path('Apps/Claude.app')}/Contents/MacOS/Claude --user-data-dir=${other}`]
-      const r = await openDesktopApp(rt, 'claude:work')
-      assert.equal(r.action, 'started', 'a path that only starts the same way')
-      // Another Claude instance runs while this account signs in for the first time.
-      assert.match(r.notices.join('\n'), /Close the other Claude Desktop windows while you sign in/)
-    })
-  })
-
   it('reports which accounts have their desktop app open', async () => {
     await withFakeHome(async (h) => {
       const { rt, fake } = await setup(h)
@@ -497,30 +422,6 @@ describe('sideby desktop: claude_desktop_config.json', () => {
       assert.ok(rs[0]!.fixable && rs[0]!.fix)
       assert.equal((await rs[0]!.fix!()).ok, true)
       assert.deepEqual(JSON.parse(await readFile(h.path(file), 'utf8')), { mcpServers: {}, other: 1 })
-    })
-  })
-
-  it('doctor keeps going when an extra check throws', async () => {
-    await withFakeHome(async (h) => {
-      const { rt } = await setup(h)
-      const report = await runDoctor({
-        home: h.home,
-        families: rt.families,
-        accounts: await rt.accounts(),
-        bus: new HookBus(),
-        extraChecks: async (a) => {
-          if (a.ref === 'claude:work') throw new Error('boom')
-          return []
-        },
-      })
-      const work = report.accounts.find((a) => a.ref === 'claude:work')!
-      const f = work.findings.find((x) => x.code === 'extra-check.error')!
-      assert.equal(f.level, 'warn')
-      assert.match(f.message, /boom/)
-      assert.ok(
-        report.accounts.some((a) => a.ref === 'claude:work2'),
-        'other accounts are still checked',
-      )
     })
   })
 

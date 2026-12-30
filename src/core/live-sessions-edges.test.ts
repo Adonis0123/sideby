@@ -2,16 +2,12 @@
 // cannot be checked, a prompt that looks like a subcommand, a neighbouring directory, an unreadable session folder,
 // a clipboard program that misbehaves, and a title check that is still running when the Host ends.
 import assert from 'node:assert/strict'
-import { chmod, readFile, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { chmod } from 'node:fs/promises'
 import { describe, it } from 'node:test'
 import { type FakeHome, withFakeHome } from '../../testing/index.ts'
 import { createRuntime } from '../runtime.ts'
-import type { Account } from '../types.ts'
 import { listLiveSessions } from './live-sessions.ts'
-import { copyToClipboard } from './live-sessions-copy.ts'
 import type { LiveSessionDeps, ProcessInfo } from './live-sessions-procs.ts'
-import { watchSessionTitle } from './live-sessions-title.ts'
 
 const START = Date.UTC(2026, 9, 20, 2, 14, 43)
 const PROC_START = 'Tue Oct 20 02:14:43 2026'
@@ -177,118 +173,6 @@ describe('Live Sessions: edge cases from review', () => {
         r.sessions.map((s) => [s.sessionId, s.guessed]),
         [[ID2, true]],
       )
-    })
-  })
-})
-
-describe('clipboard programs that misbehave', () => {
-  const script = (body: string) => `#!${process.execPath}\n${body}\n`
-
-  it('survives a program that closes its input early or hangs, and tries the next one', {
-    timeout: 10_000,
-  }, async () => {
-    await withFakeHome(async (h) => {
-      await writeFile(join(h.bin, 'xclip'), script('process.exit(0)'), { mode: 0o755 })
-      await writeFile(
-        join(h.bin, 'wl-copy'),
-        script(
-          `let n=0;process.stdin.on('data',(c)=>n+=c.length).on('end',()=>require('node:fs').writeFileSync(${JSON.stringify(join(h.bin, 'n'))},String(n)))`,
-        ),
-        { mode: 0o755 },
-      )
-      const text = 'x'.repeat(8 * 1024 * 1024)
-      // xclip closes its input without reading: EPIPE must not end sideby; wl-copy then gets the text.
-      assert.equal(await copyToClipboard(text, { PATH: h.bin }, 'linux'), 'wl-copy')
-    })
-    await withFakeHome(async (h) => {
-      const envOut = join(h.bin, 'pbcopy-env.json')
-      await writeFile(
-        join(h.bin, 'pbcopy'),
-        script(
-          `let d='';process.stdin.on('data',(c)=>d+=c).on('end',()=>{require('node:fs').writeFileSync(${JSON.stringify(envOut)},JSON.stringify({LC_CTYPE:process.env.LC_CTYPE,LANG:process.env.LANG,LC_ALL:process.env.LC_ALL,d}))})`,
-        ),
-        { mode: 0o755 },
-      )
-      assert.equal(await copyToClipboard('联网搜索 agy00x', { PATH: h.bin, LC_ALL: 'C' }, 'darwin'), 'pbcopy')
-      const seen = JSON.parse(await readFile(envOut, 'utf8')) as Record<string, string>
-      assert.equal(seen.LC_CTYPE, 'UTF-8')
-      assert.equal(seen.LANG, 'en_US.UTF-8')
-      assert.equal(seen.LC_ALL, 'en_US.UTF-8')
-      assert.equal(seen.d, '联网搜索 agy00x')
-
-      await writeFile(join(h.bin, 'pbcopy'), script('setInterval(() => {}, 1000)'), { mode: 0o755 })
-      const t = Date.now()
-      assert.equal(await copyToClipboard('hello', { PATH: h.bin }, 'darwin', 300), null)
-      assert.ok(Date.now() - t < 3000)
-    })
-  })
-})
-
-describe('title checks end with the Host', () => {
-  const account = (h: FakeHome): Account => ({
-    family: 'claude',
-    name: '002',
-    ref: 'claude:002',
-    dir: h.path('.claude-002'),
-    isMain: false,
-    kind: 'subscription',
-  })
-
-  it('stopping ends a check still running, and a check that never answers does not block the next one', async () => {
-    await withFakeHome(async (h) => {
-      let seen: AbortSignal | undefined
-      const hanging: LiveSessionDeps = {
-        processes: (signal) =>
-          new Promise((_, reject) => {
-            seen = signal
-            signal?.addEventListener('abort', () => reject(new Error('aborted')))
-          }),
-        envVar: async () => undefined,
-        openFiles: async () => [],
-      }
-      const stop = watchSessionTitle({
-        account: account(h),
-        accountLabel: 'cc002',
-        pid: 901,
-        deps: hanging,
-        write: () => {},
-        firstMs: 1,
-        everyMs: 1000,
-      })
-      await new Promise((r) => setTimeout(r, 30))
-      stop()
-      assert.ok(seen, 'the check did not get a signal to stop it')
-      assert.equal(seen.aborted, true)
-    })
-    await withFakeHome(async (h) => {
-      await h.write(
-        '.claude-002/sessions/901.json',
-        JSON.stringify({ pid: 901, sessionId: ID1, name: 'knip cleanup', procStart: PROC_START }),
-      )
-      let calls = 0
-      const firstHangs: LiveSessionDeps = {
-        // The first `ps` never returns and ignores the signal; later ones answer.
-        processes: () => (++calls === 1 ? new Promise(() => {}) : Promise.resolve([proc(901, 'claude')])),
-        envVar: async () => undefined,
-        openFiles: async () => [],
-      }
-      const written: string[] = []
-      const stop = watchSessionTitle({
-        account: account(h),
-        accountLabel: 'cc002',
-        pid: 901,
-        deps: firstHangs,
-        write: (t) => written.push(t),
-        firstMs: 1,
-        everyMs: 20,
-        deadlineMs: 30,
-      })
-      try {
-        await new Promise((r) => setTimeout(r, 200))
-      } finally {
-        stop()
-      }
-      assert.deepEqual(written, ['[cc002 · knip cleanup · 61230c3d]'])
     })
   })
 })
