@@ -1,11 +1,13 @@
 import { FIX, fill } from '../../rules.js'
 import { skillItem } from './item.js'
-import { fileWord, matchPaths, matchSkills, nameEnd, rankName, tokenAt } from './match.js'
+import { fileWord, matchPaths, matchSkills, rankName, tokenAt, tokenEnd } from './match.js'
 
 const SKILLS_MS = 60_000
 /** WHY: a request per letter is more than anyone reads; the first one, for the bare `@`, goes at once. */
 const TYPING_MS = 120
 const FINAL = ['old', 'no-folder']
+/** ADR-0163: sideby takes no longer one. */
+const MAX_QUERY = 200
 
 export default function complete(side) {
   const { el, text: t, familyName, copyText } = side.host
@@ -17,8 +19,8 @@ export default function complete(side) {
   const listId = `f-complete-${Math.random().toString(36).slice(2, 9)}`
   const list = el('div', { class: 'f-complete-list', id: listId, role: 'listbox' })
   let now = null
-  /** WHY: Escape is for this one word: it stays closed until the word is gone or another one begins. */
-  let hidden = null
+  /** WHY: §3.64: Escape is for one word, by side chat: closed while that word stands, wherever the caret goes meanwhile. */
+  const closedFor = new WeakMap()
   let looked = ''
   let composing = false
   const isOpen = () => Boolean(now) && side.now.open?.kind === 'complete'
@@ -97,6 +99,25 @@ export default function complete(side) {
     made.node.title = x.path
     return made
   }
+  /** WHY: a list opened with the keyboard has the keys until it closes; in the question field Enter would ask. */
+  let listed = null
+  let opening = false
+  const hasKeys = () => opening || Boolean(listed && side.now.open === listed)
+  function toList() {
+    const { pop } = side.menus
+    const row = pop.querySelector('.c-item[aria-current="true"]') ?? pop.querySelector('button')
+    ;(row ?? side.tabs.strip.querySelector('[data-all]'))?.focus({ preventScroll: true })
+  }
+  async function openList(run) {
+    opening = true
+    try {
+      await run()
+    } finally {
+      opening = false
+    }
+    listed = side.now.open
+    if (listed && document.activeElement === input) toList()
+  }
   const act = (name, about, run) =>
     Object.assign(
       row(
@@ -111,8 +132,8 @@ export default function complete(side) {
     )
   const acts = [
     act('new', t.completeNew, () => side.places.fresh()),
-    act('chats', t.completeChats, () => side.menus.togglePop('chats', side.history.openChats)),
-    act('model', t.completeModel, () => void side.who.openWho()),
+    act('chats', t.completeChats, () => void openList(side.history.openChats)),
+    act('model', t.completeModel, () => void openList(side.who.openWho)),
   ]
   const again = () => {
     if (now.sign === '@') askFiles()
@@ -128,42 +149,29 @@ export default function complete(side) {
     update.node.replaceChildren(todo(done ? t.completeCopied : t.copyFailed))
   })
 
-  function takeOut(name, skills) {
+  function takeOut(name) {
     const { s, from, query } = now
-    const to = nameEnd(s.draft, box.caret().to, query, name)
+    const to = tokenEnd(s.draft, box.caret().to, query, name)
     shut()
-    write(s, from, to, '', skills)
-  }
-  /** WHY: Undo brings back what was typed; the skill has to go with it, and to come again with Redo. */
-  let last = null
-  function write(s, from, to, text, skills = s.skills) {
-    const before = { draft: s.draft, skills: s.skills, caret: box.caret().to }
-    s.skills = skills
-    box.replace(from, to, text)
-    last = { s, before, after: { draft: s.draft, skills, caret: box.caret().to } }
-  }
-  function changedBack(ev) {
-    if (!last || last.s !== current() || !ev.inputType?.startsWith('history')) return
-    const at = ev.inputType === 'historyUndo' ? last.before : last.after
-    if (input.value !== at.draft) return
-    last.s.skills = at.skills
-    // WHY: Undo selects what it brought back, and the next letter would take its place.
-    input.setSelectionRange(at.caret, at.caret)
+    box.replace(from, to, '')
   }
   function takeSkill(name) {
-    takeOut(name, [{ name }])
+    // WHY: ADR-0163: Undo is for the words alone; a skill is in sight and has a button that takes it out.
+    now.s.skills = [{ name }]
+    takeOut(name)
     live.textContent = fill(t.completeOn, { name })
   }
   /** WHY: only a path has a `/` in its name; an added `README.md` may be another file than the one of the project. */
   const isThere = (s, path) => s.files.some((x) => x.path === path || (path.includes('/') && x.name === path))
   function takeFile(path) {
-    const { s, key } = now
+    const { s } = now
     const word = fileWord(s.draft, now, box.caret().to, path)
     const there = isThere(s, path)
-    shut()
     // WHY: with no place left the file is not added, so the question must not name it either.
-    if (there || s.files.length < side.get('item', 'files').limit) write(s, word.from, word.to, word.text)
-    else hidden = { s, key }
+    const fits = there || s.files.length < side.get('item', 'files').limit
+    if (!fits) dismiss()
+    shut()
+    if (fits) box.replace(word.from, word.to, word.text)
     void side.files.addPath(s, path)
   }
   function take(x) {
@@ -183,7 +191,10 @@ export default function complete(side) {
       return
     }
     const send = async () => {
-      const got = await ask('files', { ...side.places.aboutOf(mine.s), ...(query ? { q: query } : {}) })
+      const got = await ask('files', {
+        ...side.places.aboutOf(mine.s),
+        ...(query ? { q: query.slice(0, MAX_QUERY) } : {}),
+      })
       const said = { query, ...got, rows: got.files?.map(fileRow) }
       if (got.ok) mine.known.set(query, said)
       if (mine !== now || !isOpen()) return
@@ -337,7 +348,23 @@ export default function complete(side) {
       input.removeAttribute(name)
   }
 
-  function look() {
+  const wordAt = (s, from) => /^\S*/.exec(s.draft.slice(from))[0]
+  function dismiss() {
+    closedFor.set(now.s, { key: now.key, word: wordAt(now.s, now.from) })
+  }
+  /** WHY: `typed`: only a change of the words makes one that was closed another one or gone, never a move of the caret. */
+  function isClosed(s, key, from, typed) {
+    const was = closedFor.get(s)
+    if (!was) return false
+    const word = key && wordAt(s, from)
+    if (key && (was.word === word || (typed && was.key === key))) {
+      closedFor.set(s, { key, word })
+      return true
+    }
+    if (typed && !s.draft.includes(was.word)) closedFor.delete(s)
+    return false
+  }
+  function look(typed = false) {
     const s = current()
     const { from, to } = box.caret()
     // WHY: letters an input method has not given yet are no name; the end of them looks again.
@@ -345,11 +372,12 @@ export default function complete(side) {
     looked = `${s.uid} ${from} ${to} ${s.draft}`
     const token = from === to ? tokenAt(s.draft, to, side.state.subject().session.family === 'codex') : null
     const key = token && `${token.sign}${token.from}`
-    if (hidden && (hidden.s !== s || hidden.key !== key)) hidden = null
+    const going = isOpen() && now.s === s && now.key === key
+    const closed = !going && isClosed(s, key, token?.from, typed)
     // WHY: a whole path that is there as a file is done; a caret that comes by asks for nothing.
     const done = token?.sign === '@' && isThere(s, token.query)
-    if (!token || hidden || done) return void shut()
-    if (isOpen() && now.s === s && now.key === key) {
+    if (!token || closed || done || isShellWord(token)) return void shut()
+    if (going) {
       if (now.query === token.query) return
       Object.assign(now, token, { moved: false })
       if (token.sign === '@') askFiles()
@@ -362,6 +390,11 @@ export default function complete(side) {
     else readSkills(true, /^skill-/.test(s.error?.code ?? ''))
     update.node.replaceChildren(todo(fill(t.completeCopy, { command: FIX.old })))
     open()
+  }
+  /** WHY: `$JAVA_HOME` and the like are words for a shell; a name that no skill has opens nothing. */
+  const isShellWord = ({ sign, query }) => {
+    const { got, rows } = skillsOf.get(hereKey()) ?? {}
+    return sign === '$' && Boolean(query && got?.ok && got.known) && !matchSkills(rows, sign, query).length
   }
   const caretMoved = () => {
     const s = current()
@@ -378,12 +411,17 @@ export default function complete(side) {
     id: 'complete',
     order: 10,
     take(ev) {
+      if (hasKeys() && (ev.key === 'Enter' || ev.key === 'Tab')) {
+        ev.preventDefault()
+        if (!opening) toList()
+        return true
+      }
       if (!isOpen()) return false
       const { rows, at, waits } = now
       const by = { ArrowDown: 1, ArrowUp: -1 }[ev.key]
       const picks = (ev.key === 'Enter' || ev.key === 'Tab') && !ev.shiftKey
       if (ev.key === 'Escape') {
-        hidden = { s: now.s, key: now.key }
+        dismiss()
         shut()
       } else if (by && rows.length) {
         now.moved = true
@@ -396,14 +434,16 @@ export default function complete(side) {
       return true
     },
   })
-  input.addEventListener('input', changedBack, true)
-  side.on('typed', look)
+  side.on('typed', () => {
+    if (hasKeys() && !opening) side.menus.closePop()
+    look(true)
+  })
   side.on('tab', shut)
-  side.on('hidden', () => (hidden = null))
+  side.on('boxed', (s) => !s.draft && closedFor.delete(s))
   input.addEventListener('compositionstart', () => (composing = true))
   input.addEventListener('compositionend', () => {
     composing = false
-    look()
+    look(true)
   })
   // WHY: §3.64: read before anyone types a `/`, so the menu opens whole.
   input.addEventListener('focus', () => subject() && readSkills(false))

@@ -4,9 +4,9 @@ import {
   fileWord,
   matchPaths,
   matchSkills,
-  nameEnd,
   rankName,
   tokenAt,
+  tokenEnd,
 } from '../panel/sidechat/features/complete/match.js'
 
 const at = (text, dollar) => {
@@ -33,6 +33,15 @@ test('a menu opens at a word that begins with its sign, never inside a path, an 
     ['me@example.com|', null],
     ['@"my file.md" |', null],
     ['$re|', null],
+    ['(@ca|', '@ ca 1'],
+    ['read(@ca|', '@ ca 5'],
+    ['see ["@ca|', '@ ca 6'],
+    ['"/sh|', '/ sh 1'],
+    ['({/sh|', '/ sh 2'],
+    ['"john"@ca|', null],
+    ['(me@ca|', null],
+    ['(/usr/|', null],
+    ['f(/sh|', null],
   ])
     assert.equal(at(text), found, text)
   for (const [text, found] of [
@@ -43,23 +52,27 @@ test('a menu opens at a word that begins with its sign, never inside a path, an 
     ['$HOME/x|', null],
     ['$5|', null],
     ['$(pwd|', null],
+    ['($re|', '$ re 1'],
+    ['"$HOME"|', null],
     ['a$b|', null],
   ])
     assert.equal(at(text, true), found, text)
 })
 
-test('a pick takes out what was typed of the name and keeps every other word', () => {
+test('a pick takes the place of the whole word and keeps every other one', () => {
   const cut = (text, name) => {
     const caret = text.indexOf('|')
     const whole = text.replace('|', '')
     const { from, query } = tokenAt(whole, caret, true)
-    return whole.slice(0, from) + whole.slice(nameEnd(whole, caret, query, name))
+    return whole.slice(0, from) + whole.slice(tokenEnd(whole, caret, query, name))
   }
   assert.equal(cut('/sh|', 'shop-cart'), '')
   assert.equal(cut('please /sh| now', 'shop-cart'), 'please now')
   assert.equal(cut('/sh|op-cart the total', 'shop-cart'), 'the total')
   assert.equal(cut('/sh|总价对吗', 'shop-cart'), '总价对吗')
-  assert.equal(cut('$sh|ell', 'shop-cart'), 'ell')
+  assert.equal(cut('$sh|ell now', 'shop-cart'), 'now')
+  assert.equal(cut('/sh|x, then', 'shop-cart'), ', then')
+  assert.equal(cut('please /|fix it', 'shop-cart'), 'please fix it')
   const put = (text, path) => {
     const caret = text.indexOf('|')
     const whole = text.replace('|', '')
@@ -69,6 +82,10 @@ test('a pick takes out what was typed of the name and keeps every other word', (
   assert.equal(put('@ca| is it right?', 'src/cart.ts'), '@src/cart.ts is it right?')
   assert.equal(put('看看@ca|', 'src/cart.ts'), '看看 @src/cart.ts ')
   assert.equal(put('@my|', 'docs/my file.md'), '@"docs/my file.md" ')
+  assert.equal(put('read @ca|rt.ts now', 'src/cart.ts'), 'read @src/cart.ts now')
+  assert.equal(put('read @ca|st.ts now', 'src/cart.ts'), 'read @src/cart.ts now')
+  assert.equal(put('看看@图|标.png对吗', 'docs/图标.png'), '看看 @docs/图标.png 对吗')
+  assert.equal(put('read (@ca|) now', 'src/cart.ts'), 'read (@src/cart.ts ) now')
 })
 
 test('the lists are searched by name first, and `$` never by what a skill is about', () => {

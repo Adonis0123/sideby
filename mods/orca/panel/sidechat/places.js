@@ -39,10 +39,11 @@ export function createPlaces(side) {
     return sub && { session: sub.session.sessionId, sessionAccount: sub.session.account }
   }
   /** WHY: a side chat not asked yet and with nothing in it, a new tab when none is free; it is not brought to the front. */
-  function freeTab(sub) {
+  function freeTab(sub, but = []) {
     let id = sub.tabs.find(
       (x) =>
         isDraft(x) &&
+        !but.includes(slotOf(x)) &&
         !slotOf(x).sending &&
         side.draft.untouched(slotOf(x)) &&
         !slotOf(x).after &&
@@ -84,7 +85,8 @@ export function createPlaces(side) {
       side.tabs.drawStrip()
     }
   }
-  function gone(id) {
+  /** ADR-0163: `here`: the user removed it in this panel, so its words, still in sight, are not kept anew until they change. */
+  function gone(id, here = false) {
     const was = slots.get(id)
     const { draft = '', sending } = was ?? {}
     // WHY: what was typed for the removed chat is still the user's, quotes alone too, and belongs in no other chat's box.
@@ -106,6 +108,7 @@ export function createPlaces(side) {
       if (left) {
         const to = slotOf(sub.tabs.at(-1))
         Object.assign(to, left, { shooting: was?.shooting })
+        if (here) side.draft.known(to)
         if (was) {
           was.movedTo = to
           side.answerer.heir(was, to, after)

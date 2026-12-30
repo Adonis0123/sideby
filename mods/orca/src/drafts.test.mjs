@@ -1,6 +1,6 @@
 // ADR-0163: when a side chat's box is kept, and when what was kept goes (`orca plugin test mods/orca`).
 import { assert, test } from 'orca/testing'
-import { dueIn, nextStep } from '../panel/sidechat/features/drafts/when.js'
+import { ASKED, dueIn, LOST, tooLong, wantOf } from '../panel/sidechat/features/drafts/when.js'
 
 test('a box is kept half a second after the last change, and at the latest two seconds after the first', () => {
   const first = 10_000
@@ -10,20 +10,20 @@ test('a box is kept half a second after the last change, and at the latest two s
   assert.equal(dueIn(first + 5_000, first), 0)
 })
 
-test('only a box that is not as sideby has it is sent, and a draft goes only when the box is empty', () => {
+test('what a box holds is its body, nothing, or why an empty one keeps its draft', () => {
   const box = (question, more) => ({ question, ...more })
-  const step = (body, stored = '', sending = false) => nextStep({ body, stored, sending })
   const same = box('why?', { quotes: ['a line'] })
-  assert.equal(step(same), 'save')
-  assert.equal(step(same, JSON.stringify(same)), 'none')
-  assert.equal(step(box('why?'), JSON.stringify(same)), 'save')
-  assert.equal(step(same, null), 'save', 'after a save that failed nobody knows what is kept')
-  assert.equal(step(box('', { files: [{ id: 'f', name: 'a.md' }] })), 'save', 'a file alone is a draft')
-  assert.equal(step(box(' \n')), 'none')
-  assert.equal(step(box(' \n'), JSON.stringify(same)), 'clear')
-  assert.equal(step(box(''), null), 'clear')
-  assert.equal(step(box(''), JSON.stringify(same), true), 'none', 'its question is on the way')
-  assert.equal(step(box('and?'), '', true), 'wait')
-  assert.equal(step(box('x'.repeat(12_000))), 'save')
-  assert.equal(step(box('x'.repeat(12_001))), 'long')
+  assert.equal(wantOf(same), wantOf({ ...same }))
+  assert.notEqual(wantOf(same), wantOf(box('why?')))
+  assert.equal(wantOf(box(' \n')), '')
+  assert.notEqual(wantOf(box('', { files: [{ id: 'f', name: 'a.md' }] })), '', 'a file alone is a draft')
+  assert.equal(wantOf(box(''), { asked: true }), ASKED, 'its question is on the way')
+  assert.equal(
+    wantOf(box('and?'), { asked: true }),
+    wantOf(box('and?')),
+    'what is typed meanwhile is the box',
+  )
+  assert.equal(wantOf(box(''), { lost: ['report.md'] }), LOST)
+  assert.equal(tooLong(box('x'.repeat(12_000))), false)
+  assert.equal(tooLong(box('x'.repeat(12_001))), true)
 })

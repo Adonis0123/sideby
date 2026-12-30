@@ -1,14 +1,18 @@
 import { findSkills } from '../../../shared.js'
 
 /** WHY: what opens a menu, and where, is what opens one in Orca Chat (Orca 1.4.323), but a path at the start is no `/`. */
-const SLASH = /(?:^|\s)\/(skill:\S*|[^\s/]*)$/
-const DOLLAR = /(?:^|\s)\$(\S*)$/
+const SLASH = /(?:^|\s)["'([{]*\/(skill:\S*|[^\s/]*)$/
+const DOLLAR = /(?:^|\s)["'([{]*\$(\S*)$/
 const NAME = /^[\p{L}\p{M}\p{N}_:-]*/u
 const ASCII_NAME = /^[\w:-]*/
 const SHELL = new Set('PATH HOME USER SHELL PWD TMPDIR TEMP TMP LANG TERM XDG_CONFIG_HOME'.split(' '))
-/** WHY: Chinese or Japanese is written without spaces, so an `@` counts after such a sign too; one inside a word is an address. */
-const AT =
-  /(?<![^\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}ー，。！？、：；（）【】《》「」『』“”‘’…—])@/u
+/** WHY: Chinese or Japanese is written without spaces, so a word can begin after such a sign too, and end before one. */
+const WIDE =
+  '\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}ー，。！？、：；（）【】《》「」『』“”‘’…—'
+/** WHY: one inside a word is an address, also behind a quote that ends a name; no address has a bracket there. */
+const AT = new RegExp(`(?<=^|[${WIDE}([{]|(?:^|[${WIDE}([{])["']+)@`, 'u')
+const REST = new RegExp(`^[^\\s${WIDE}]*`, 'u')
+const CLOSERS = /[)\]}>"'.,:;!?]+$/
 
 function dollarQuery(before) {
   const query = DOLLAR.exec(before)?.[1]
@@ -34,18 +38,25 @@ const plain = (text) => text.normalize('NFC').toLowerCase()
 /** WHY: one space goes along, or two would be left where the word stood. */
 const spaceAt = (text, at) => at + (text[at] === ' ' ? 1 : 0)
 
-/** WHY: with the caret inside a name a pick takes the rest of that name too, or it would stay behind as a word. */
-export function nameEnd(text, caret, query, name) {
-  const rest = [NAME, ASCII_NAME].map((x) => x.exec(text.slice(caret))[0])
-  const own = query && rest.find((x) => plain(name).includes(plain(query + x)))
-  return spaceAt(text, caret + (own || '').length)
+/**
+ * WHY: a pick takes the place of the whole word the caret is in, or its end would stay behind as a word. Chinese prose
+ * that follows without a space is no part of it, nor is a bracket that closes; and behind a sign just typed stands a
+ * word the user wrote before, unless `name` has it.
+ */
+export function tokenEnd(text, caret, query, name) {
+  const run = /^\S*/.exec(text.slice(caret))[0]
+  const has = (n) => plain(name).includes(plain(query + run.slice(0, n)))
+  const word = REST.exec(run)[0].replace(CLOSERS, '').length
+  let own = query || has(word) ? Math.min(run.length, Math.max(word, name.length)) : 0
+  while (own > word && !has(own)) own--
+  return spaceAt(text, caret + own)
 }
 
 /** ADR-0163: what stands in the question for a file. Orca Chat puts a path with a space or an `@` in quotes too. */
-export function fileWord(text, { from }, caret, path) {
-  const lead = from > 0 && !/\s/.test(text[from - 1]) ? ' ' : ''
+export function fileWord(text, { from, query }, caret, path) {
+  const lead = from > 0 && !/[\s([{"'（【《「『“‘]/.test(text[from - 1]) ? ' ' : ''
   const word = /[\s@]|^'/.test(path) ? `@"${path}"` : `@${path}`
-  return { from, to: spaceAt(text, caret), text: `${lead}${word} ` }
+  return { from, to: tokenEnd(text, caret, query, path), text: `${lead}${word} ` }
 }
 
 /** WHY: `$` looks at names alone, as in Orca Chat, so a word for the shell finds no skill by what it is about. */

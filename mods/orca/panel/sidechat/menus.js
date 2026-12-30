@@ -1,6 +1,7 @@
 import { MOVE_MS } from './rules.js'
 
 const POP_PX = 416
+const ACTS = ['Enter', 'Tab', 'Escape']
 
 export function createMenus(side) {
   const { el, morph } = side.host
@@ -59,7 +60,30 @@ export function createMenus(side) {
     next.append(...body)
     morph(pop, next)
   }
+  /** WHY: a key that is held acts only where it was pressed, never in what a menu it opened or closed left in front. */
+  const pressed = new Map()
+  function stays(ev) {
+    if (!ACTS.includes(ev.key)) return
+    if (!ev.repeat) return void pressed.set(ev.key, side.now.open)
+    if (!pressed.has(ev.key) || pressed.get(ev.key) === side.now.open) return
+    ev.preventDefault()
+    ev.stopImmediatePropagation()
+  }
+  function step(ev) {
+    const by = { ArrowDown: 1, ArrowUp: -1 }[ev.key]
+    if (!by || side.now.open?.kind !== 'chats') return
+    const row = ev.target.closest('.c-kept')
+    const rows = [...pop.querySelectorAll('.c-kept')].filter((x) => !x.inert)
+    if (!row || !rows.length) return
+    ev.preventDefault()
+    rows
+      .at((rows.indexOf(row) + by) % rows.length)
+      .querySelector('.c-item')
+      .focus()
+  }
   function wire() {
+    side.shell.node.addEventListener('keydown', stays, true)
+    pop.addEventListener('keydown', step)
     document.addEventListener('pointerdown', (ev) => {
       if (side.now.open && !pop.contains(ev.target) && !ev.target.closest?.('[aria-haspopup="dialog"]'))
         closePop()

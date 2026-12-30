@@ -140,7 +140,7 @@ export function createHistory(side) {
     // WHY: the answer may come late: a focus the user has moved to another row since stays where it is.
     const held =
       listed && [...side.menus.pop.children].find((x) => x._key === id)?.contains(document.activeElement)
-    side.places.gone(id)
+    side.places.gone(id, true)
     if (listed) {
       leaving = trip
       setTimeout(

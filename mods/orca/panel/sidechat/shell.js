@@ -32,6 +32,8 @@ export function createShell(side) {
     node.style.setProperty('--c-font', !font || /^["']?Geist\b/.test(font) ? '' : font)
   }
   function draw() {
+    // WHY: a question can come back while another tab of the panel is in front, and its box is then drawn by nobody.
+    side.draft.tellBoxed()
     if (!side.now.shown) return
     takeFont()
     const sub = subject()

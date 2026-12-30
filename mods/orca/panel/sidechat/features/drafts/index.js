@@ -1,13 +1,17 @@
 import { fill, isDraft } from '../../rules.js'
-import { dueIn, EMPTY, nextStep } from './when.js'
+import { ASKED, dueIn, EMPTY, LOST, tooLong, wantOf } from './when.js'
 
 /** ADR-0163: what is typed and not sent is kept by sideby in its state folder, and nowhere else: never with Orca's settings. */
 export default function drafts(side) {
   const { el, text: t } = side.host
-  const { ask, chats, current } = side.state
-  /** ADR-0163: by side chat: `id` its draft, `stored` as `nextStep` takes it, `first` the time of the first change not saved. */
-  const records = new WeakMap()
-  const due = new Map() // records with a change that sideby has not got yet, each with its side chat
+  const { ask, chats, current, removed, slots } = side.state
+  /**
+   * ADR-0163: by draft id, which for a side chat that was asked is its own. `sent`: the `wantOf` sideby was last asked to
+   * keep, null when nobody knows what it has; `first`: the time of the first change after that; `s`: whose box it is
+   * while its side chat was not asked yet.
+   */
+  const records = new Map()
+  const ids = new WeakMap()
   /** WHY: a chat is read again and again; only the first read may fill the box, or words the user took out come back. */
   const read = new WeakSet()
   // ADR-0163: a sideby from before drafts says so in its first list; nothing is then asked of it, and nothing said.
@@ -15,12 +19,19 @@ export default function drafts(side) {
 
   const newId = () =>
     [...crypto.getRandomValues(new Uint8Array(8))].map((x) => x.toString(16).padStart(2, '0')).join('')
-  function recordOf(s, more) {
-    if (more || !records.has(s)) {
-      const chat = !isDraft(s.id)
-      records.set(s, { id: chat ? s.id : newId(), chat, stored: '', first: 0, timer: null, ...more })
-    }
-    return records.get(s)
+  const idOf = (s) => (isDraft(s.id) ? ids.get(s) : s.id)
+  function recordOf(s) {
+    const own = isDraft(s.id)
+    if (own && !ids.has(s)) ids.set(s, newId())
+    const id = idOf(s)
+    if (!records.has(id))
+      records.set(id, { id, s: own ? s : null, sent: '', first: 0, timer: null, lost: null, long: false })
+    return records.get(id)
+  }
+  /** WHY: a draft is nobody's once its side chat was closed or, asked now, has a draft under its own id: its box is empty. */
+  function holderOf(d) {
+    const s = d.s ?? slots.get(d.id)
+    return s && slots.get(s.id) === s && idOf(s) === d.id ? s : null
   }
   function bodyOf(s) {
     const asks = side.draft.inBox(s)
@@ -30,145 +41,130 @@ export default function drafts(side) {
       ...side.draft.wireOf({ ...asks, files: asks.files.filter((x) => x.id) }),
     }
   }
-  const hasSome = (d) => Boolean(d.busy) || d.stored !== ''
-
-  function settle(d) {
-    clearTimeout(d.timer)
-    d.timer = null
-    d.first = 0
-    due.delete(d)
+  function holds(d) {
+    const s = holderOf(d)
+    if (!s) return { s, body: EMPTY, want: '' }
+    const body = bodyOf(s)
+    return { s, body, want: wantOf(body, { asked: s.sending?.typed && d.sent !== '', lost: d.lost }) }
   }
-  function later(s, d) {
-    due.set(d, s)
+
+  function later(d) {
     d.first ||= Date.now()
     clearTimeout(d.timer)
-    d.timer = setTimeout(() => void put(s, d), dueIn(Date.now(), d.first))
+    d.timer = setTimeout(() => void put(d), dueIn(Date.now(), d.first))
   }
-  /** WHY: `last`: the page goes away, so nothing can be waited for. */
-  async function put(s, d, last = false) {
-    settle(d)
-    if (off || (!d.gone && side.draft.homeOf(s) !== s)) return
-    if (d.busy && !last) {
-      d.again = true
-      due.set(d, s)
-      return
-    }
-    const body = d.gone ? EMPTY : bodyOf(s)
-    const step = nextStep({ body, stored: d.stored, sending: !d.gone && Boolean(s.sending) && d.typed })
-    d.long = step === 'long'
-    if (current() === s) draw(s)
-    if (step === 'none' || step === 'long') return
-    // WHY: until the question is taken its draft must stay as it is; what is typed meanwhile gets one of its own at the end.
-    if (step === 'wait' && !last) return later(s, d)
-    const id = step === 'wait' ? newId() : d.id
-    const { session, sessionAccount } = aboutOf(s)
-    if (step !== 'clear' && !session) return
-    d.busy = (d.busy ?? 0) + 1
+  /** WHY: `now`: the user leaves, so what is in the box is kept whatever is still on its way. */
+  async function put(d, now = false) {
+    clearTimeout(d.timer)
+    d.first = 0
+    // WHY: a removed side chat took its draft along.
+    if (off || removed.has(d.id)) return
+    const { s, body, want } = holds(d)
+    d.long = tooLong(body)
+    if (s && s === current()) draw(s)
+    if (want === d.sent || d.long) return
+    // WHY: until it is taken, a question can come back, and its draft is the only copy that outlives the panel.
+    if (s?.sending?.typed && !now) return later(d)
+    const some = ![ASKED, LOST, ''].includes(want)
+    const about = some && aboutOf(s)
+    if (some && !about) return
+    d.sent = want
     const got = await ask('draft', {
-      ...(d.chat && step !== 'wait' ? { chat: id } : { id }),
-      ...(step === 'clear' ? {} : { session, sessionAccount }),
-      ...body,
+      ...(d.s ? { id: d.id } : { chat: d.id }),
+      ...about,
+      ...(some ? body : EMPTY),
     })
-    d.busy--
-    if (got.ok) d.stored = step === 'clear' ? '' : JSON.stringify(body)
-    else {
-      d.stored = null
-      if (got.code === 'old') off = true
-      else if (got.code === 'draft-too-long') d.long = true
-      // WHY: nobody asked for a save, so a failed one is not told; the next change, tab or leaving tries again.
-      else if (['lost', 'unreadable'].includes(got.code) && records.get(s) === d) due.set(d, s)
-      if (current() === s) draw(s)
-    }
-    if (!d.again) return
-    d.again = false
-    if (d.gone || records.get(s) === d) void put(s, d)
+    if (got.ok) return
+    if (got.code === 'old') off = true
+    // WHY: nobody asked for a save, so a failed one is not told; the next change, tab or leaving tries again.
+    if (d.sent === want) d.sent = null
+    d.long = got.code === 'draft-too-long'
+    if (s && s === current()) draw(s)
   }
   function aboutOf(s) {
-    const about = side.places.aboutOf(s)
     const kept = chats.get(s.id)?.session
-    return about ?? (kept ? { session: kept.sessionId, sessionAccount: kept.account } : {})
+    return side.places.aboutOf(s) ?? (kept && { session: kept.sessionId, sessionAccount: kept.account })
   }
-  const flush = (last) => {
-    for (const [d, s] of [...due]) void put(s, d, last)
-  }
-  function clear(s, d) {
-    settle(d)
-    if (!hasSome(d)) return
-    d.gone = true
-    void put(s, d)
+  const flush = () => {
+    for (const d of records.values()) void put(d, true)
   }
 
-  /** WHY: a draft can have held only files that are gone; then there is nothing to come back with. */
   function restore(draft, slot) {
     const box = side.draft.draftOf(draft)
-    if (!box.draft && !side.draft.hasItems(box)) return null
+    // WHY: with nothing left but files that are gone the user is still told which, until they close or use that box.
+    if (!box.draft && !side.draft.hasItems(box) && !draft.lost?.length) return null
     const s = slot()
     Object.assign(s, box)
-    recordOf(s, { id: draft.id, stored: JSON.stringify(bodyOf(s)), lost: draft.lost })
+    if (isDraft(s.id)) ids.set(s, draft.id)
+    const d = recordOf(s)
+    d.lost = draft.lost?.length ? draft.lost : null
+    d.sent = holds(d).want
     side.files.loadThumbs(s)
     return s
   }
   side.on('opened', (sub, got, was) => {
     off = !Array.isArray(got.drafts)
-    let last = null
+    const back = []
     // WHY: the list has the last changed first; its tab goes to the end, where the user made it.
-    for (const draft of (got.drafts ?? []).toReversed())
-      last = restore(draft, () => side.places.freeTab(sub)) ?? last
-    if (last && (was?.on === '' || isDraft(sub.on))) sub.on = last.id
+    for (const draft of (got.drafts ?? []).toReversed()) {
+      const s = restore(draft, () => side.places.freeTab(sub, back))
+      if (s) back.push(s)
+    }
+    if (back.length && (was?.on === '' || isDraft(sub.on))) sub.on = back.at(-1).id
   })
   side.on('loaded', (s, got) => {
     if (read.has(s)) return
     read.add(s)
-    if (!got.draft || s.sending) return
+    if (!got.draft) return
+    if (side.draft.untouched(s) && !s.sending && restore(got.draft, () => s)) return
     // WHY: what the user is typing wins; what sideby has is then replaced by it, or goes when they empty the box.
-    if (!side.draft.untouched(s) || !restore(got.draft, () => s)) recordOf(s).stored = null
+    const d = recordOf(s)
+    if (d.sent === '') d.sent = null
   })
 
   side.on('boxed', (s) => {
     if (off) return
     const d = recordOf(s)
     if (side.draft.boxEmpty(s)) Object.assign(d, { lost: null, long: false })
-    later(s, d)
+    later(d)
   })
   side.on('closed', (s) => {
-    if (records.has(s)) clear(s, records.get(s))
+    const d = records.get(ids.get(s))
+    if (d) void put(d)
   })
   side.add('ask', {
     id: 'draft',
     of(s, typed) {
-      if (off) return undefined
+      if (off || !typed) return undefined
       const d = recordOf(s)
-      d.typed = typed
-      if (!typed) return undefined
-      settle(d)
-      if (!hasSome(d)) return undefined
+      if (d.sent === '') return undefined
       // WHY: a question that comes back may find its draft gone, with a chat removed meanwhile; it is then saved anew.
-      d.stored = null
+      d.sent = ASKED
       return d.id
     },
   })
   side.on('sent', (s) => {
     read.add(s)
-    const d = records.get(s)
-    if (!d || (d.chat && !d.typed)) return
-    // WHY: an example or an older question was asked: the words beside it belong to the chat now, no more to a new one.
-    if (!d.typed) clear(s, d)
-    settle(d)
-    records.delete(s)
-    if (!side.draft.boxEmpty(s)) later(s, recordOf(s, { stored: null }))
+    if (off) return
+    // WHY: the question took the draft it named along; any other, and what was typed since, goes by the boxes as they are.
+    for (const d of [records.get(ids.get(s)), recordOf(s)]) {
+      if (!d) continue
+      if (d.sent === ASKED) d.sent = ''
+      void put(d)
+    }
   })
-  side.on('tab', () => flush())
-  side.on('hidden', () => flush())
+  side.on('tab', flush)
+  side.on('hidden', flush)
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') flush()
   })
-  window.addEventListener('pagehide', () => flush(true))
+  window.addEventListener('pagehide', flush)
   // WHY: a panel closed from Orca's side goes without `pagehide` (Orca 1.4.323); the click that closes it takes the focus first.
-  window.addEventListener('blur', () => flush())
+  window.addEventListener('blur', flush)
 
   const node = el('div', { class: 'f-drafts-says' })
   function draw(s) {
-    const d = records.get(s)
+    const d = records.get(idOf(s))
     const [title, line] = t.errors['draft-too-long']
     side.kit.fillBox(node, s, [Boolean(d?.long), d?.lost ?? []], () => [
       d?.long && el('p', { class: 'c-note warn', role: 'status' }, `${title}${t.fullStop}${line}`),
