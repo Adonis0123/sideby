@@ -1,6 +1,6 @@
 {
   "comments": {
-    "total": 707,
+    "total": 705,
     "files": {
       "mods/orca/panel/app.js": 1,
       "mods/orca/panel/skills.js": 3,
@@ -31,8 +31,6 @@
       "src/core/terminal.test.ts": 1,
       "src/desktop/icon.ts": 2,
       "src/families/grok/index.test.ts": 1,
-      "src/network/page.ts": 1,
-      "src/network/panel.ts": 1,
       "src/panel/handler.ts": 17,
       "src/panel/page-logic.test.ts": 2,
       "src/panel/page-styles.ts": 79,

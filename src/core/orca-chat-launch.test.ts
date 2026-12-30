@@ -406,10 +406,15 @@ describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
         aiTask: true,
         now,
       })
-      await chmod(dirname(stuck.path), 0o500)
-      const blocked = await start('chat-stuck', 'stuck')
+      const frozen = claimOrcaChatIntent(stateDir, 'stuck', {
+        now,
+        keep: async () => {
+          await chmod(dirname(stuck.path), 0o500)
+          return true
+        },
+      })
+      await assert.rejects(frozen, /cannot take the launch intent/)
       await chmod(dirname(stuck.path), 0o700)
-      assert.deepEqual([blocked.code, await readOrcaChatBinding(stateDir, 'chat-stuck', 'agy')], [1, null])
       assert.deepEqual((await start('chat-stuck', 'stuck')).last, task)
 
       // WHY: the launcher's answer can come after the first start failed and the user picked the same Account again.

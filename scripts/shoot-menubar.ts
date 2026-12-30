@@ -66,6 +66,7 @@ function harness(lang: string, dark: boolean): string {
 }
 
 const FIND_MENU = `ObjC.import('CoreGraphics');
+ObjC.import('Cocoa');
 function run(argv) {
   var list = ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, 0));
   for (var i = 0; i < list.count; i++) {
@@ -74,7 +75,11 @@ function run(argv) {
     if (ObjC.unwrap(w.objectForKey('kCGWindowBounds').objectForKey('Height')) < 200) continue;
     if (ObjC.unwrap(w.objectForKey('kCGWindowLayer')) < 100) continue;
     var b = w.objectForKey('kCGWindowBounds');
-    return ['X', 'Y', 'Width', 'Height'].map(function (k) { return Math.round(ObjC.unwrap(b.objectForKey(k))); }).join(',');
+    var r = ['X', 'Y', 'Width', 'Height'].map(function (k) { return Math.round(ObjC.unwrap(b.objectForKey(k))); });
+    // WHY: since macOS 27 a menu's window includes 75 pt of shadow, which shows the desktop and the menu bar around it.
+    var s = $.NSScreen.screens.firstObject, bar = Math.round(s.frame.size.height - s.visibleFrame.size.height - s.visibleFrame.origin.y);
+    if (r[1] < bar) r = [r[0] + 75, bar + 1, r[2] - 150, r[3] - 75 - (bar + 1 - r[1])];
+    return r.join(',');
   }
   return '';
 }`
