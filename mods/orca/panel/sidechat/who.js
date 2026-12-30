@@ -80,7 +80,7 @@ export function createWho(side) {
           role: 'radio',
           'aria-checked': String(isOn(a)),
           disabled: !a.canAnswer,
-          // WHY: ADR-0161: chosen already, its model stays.
+          // WHY: ADR-0161: an account alone goes on with the session's model; chosen already, its model stays.
           onclick: () => (isOn(a) ? side.answerer.stay() : side.answerer.chooseAccount(a)),
         },
         familyBadge(a.family, a.ref),
@@ -447,5 +447,5 @@ export function createWho(side) {
         ),
     )
   }
-  return { openWho, drawWho, nameAgain, nameOf, nameBy, sayEffort, shortEffort, effortsOf }
+  return { openWho, drawWho, nameOf, nameBy, sayEffort, shortEffort }
 }

@@ -21,10 +21,17 @@ export function createSay(side) {
     const cannot = blind(s, a) ? fill(t.blindText, { tool: familyName(a.family) }) : ''
     const before = !cannot && blindBefore(s, a) ? fill(t.blindBefore, { tool: familyName(a.family) }) : ''
     s.early = Boolean(s.early && s.draft.trim() && side.asking.busyHere())
+    const { pickSaid: x } = s
+    // WHY: it is about one answerer; with another one on screen by now it would say what is not so.
+    const holds = x && a && a.ref === x.now.ref && a.model === x.now.model && a.effort === x.now.effort
+    const said = holds
+      ? side.problems.sayChanges(x.from, x.now, x.other).map((y) => `${y}${t.fullStop.trim()}`)
+      : []
+    const switched = said.join(t.fullStop.slice(1))
     const line = (text) => text && el('p', { class: 'c-note', role: 'status' }, text)
-    fillBox(sayBox, s, [s.pickError?.text, s.pickSaid, cannot, before, s.early], () => [
+    fillBox(sayBox, s, [s.pickError?.text, switched, cannot, before, s.early], () => [
       s.pickError && el('p', { class: 'c-note warn', role: 'alert' }, s.pickError.text),
-      line(!s.pickError && s.pickSaid),
+      line(!s.pickError && switched),
       cannot &&
         el(
           'div',

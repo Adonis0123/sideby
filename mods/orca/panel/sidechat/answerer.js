@@ -56,15 +56,18 @@ export function createAnswerer(side) {
       ...(got.whole ? { read } : {}),
     }
   }
+  /** By service: who and what was on screen before another account was chosen, until sideby has said what holds. */
+  const switched = new Map()
   /**
    * ADR-0161: a choice is sent to sideby when it is made, one after the other; `next` is `{ account, model?, effort? }`,
    * `{ follow: true }` or `{ read }`. When the last one is through, what sideby says counts again.
    */
   function choose(next) {
     const s = current()
-    s.pickSaid = ''
+    s.pickSaid = null
     const { session } = subject()
     const service = sourceOf(session)
+    if (!next.read) switched.delete(service)
     const pick = picks.get(service) ?? { want: {}, left: 0, done: Promise.resolve() }
     picks.set(service, pick)
     Object.assign(pick.want, next.read ? { read: next.read } : { pin: next.follow ? null : next })
@@ -75,46 +78,33 @@ export function createAnswerer(side) {
     pick.done = pick.done.then(() => keepPick(s, by, session, service, next, last))
     side.now.listing = false
     const a = answerer(s)
-    const read = a && readModels(a)
+    if (a) void readModels(a)
     side.who.drawWho()
     side.composer.drawComposer()
     side.transcript.drawThread()
-    return read
   }
-  /** ADR-0161: another account goes on with the model and effort the user chose, as far as it is known to have them. */
-  async function chooseAccount(a) {
+  /** WHY: another account can bring another model or thinking level with it, which nothing but the button would say. */
+  function chooseAccount(a) {
     const { session } = subject()
+    const service = sourceOf(session)
     const s = current()
-    const before = wanted(session)
-    const mine = picks.get(sourceOf(session))?.want.pin
-    const pin = (before?.pinned && (mine ?? answerers.get(whosKey(session))?.pin)) || {}
-    const take = (part) => {
-      const read = choose({ account: a.ref, ...part })
-      // WHY: what the user never chose is the session's or the account's own, and the button says it.
-      const lost = ['model', 'effort'].filter((k) => pin[k])
-      const said = side.problems.sayChanges(before, wanted(session), lost)
-      s.pickSaid = said.map((x) => `${x}${t.fullStop.trim()}`).join(t.fullStop.slice(1))
-      side.composer.drawComposer()
-      return read
-    }
-    const part = carried(pin, before, a)
-    await take(part)
-    // WHY: the list of the new account came after the choice; a model it does not have would fail the next question.
-    const fits = carried(pin, before, a)
-    const now = current() === s && subject()?.session === session && wanted(session)
-    const stands = now?.pinned && now.ref === a.ref && Object.keys(part).every((k) => now[k] === part[k])
-    if (stands && JSON.stringify(fits) !== JSON.stringify(part)) await take(fits)
+    const from = switched.get(service)?.from ?? answerer(s)
+    choose({ account: a.ref })
+    switched.set(service, { from, s, session })
   }
-  function carried({ model, effort }, from, to) {
-    if (!from || to.api || from.api || to.family !== from.family) return {}
-    const [old, got] = [from, to].map((x) => models.get(modelsKey(x)))
-    const known = got?.ok && got.models?.length > 0
-    const lists = (x) => x?.ok && x.models?.some((m) => m.id === model)
-    // WHY: a name the user typed is in no list; only one the old account lists and this one does not is known to be missing.
-    const keeps = model && (!known || lists(got) || !lists(old))
-    const efforts = known ? side.who.effortsOf(got, keeps ? model : to.model) : null
-    const fits = effort !== undefined && (!effort || !efforts || efforts.includes(effort))
-    return { ...(keeps ? { model } : {}), ...(fits ? { effort } : {}) }
+  /** WHY: only what sideby says after the choice was kept is what will answer; until then nothing is said to have changed. */
+  function saySwitch(service) {
+    const { from, s, session } = switched.get(service) ?? {}
+    const got = from && answerers.get(whosKey(session))
+    if (!got || got.failed || picks.has(service)) return
+    switched.delete(service)
+    const now = answerer(s, session)
+    const word = {
+      model: (x) => side.who.nameBy(x.ref, x.model),
+      effort: (x) => side.who.sayEffort(x.effort),
+    }
+    const other = now && Object.keys(word).filter((k) => word[k](from) !== word[k](now))
+    if (other?.length) s.pickSaid = { from, now, other }
   }
   /** WHY: ADR-0156: a click on what holds already is the look a question waited for after a whole answer failed. */
   function stay() {
@@ -151,6 +141,7 @@ export function createAnswerer(side) {
     if (pick.left === 1) await readAnswerers(session)
     if (!--pick.left) picks.delete(service)
     for (const x of by) x.choosing.delete(by)
+    saySwitch(service)
     if (!side.now.shown) return
     side.composer.drawComposer()
     side.transcript.drawThread()
@@ -175,10 +166,10 @@ export function createAnswerer(side) {
           const held = answerers.get(key)
           if (got.ok) answerers.set(key, { source: { ref: account, family, known: false }, ...followed(got) })
           else if (held) answerers.set(key, { ...held, failed: true })
+          for (const service of switched.keys()) saySwitch(service)
           if (side.now.shown) {
             side.composer.drawComposer()
             if (side.now.open?.kind === 'who') side.who.drawWho()
-            void readAhead()
           }
           return got.ok ? answerers.get(key) : got
         }),
@@ -188,38 +179,18 @@ export function createAnswerer(side) {
   }
   async function readModels(a) {
     const key = modelsKey(a)
-    if (ahead.has(key)) return ahead.get(key)
     const held = models.get(key)
     if (held?.ok && !held.problem && Date.now() - held.at < MODELS_MS) return
-    asked.add(key)
     const got = await ask('models', { account: a.ref })
-    asked.delete(key)
     if (got.ok || !held?.ok) models.set(key, { ...got, at: Date.now() })
     if (side.now.open?.kind === 'who') side.who.drawWho()
   }
-  const ahead = new Map()
-  const asked = new Set()
-  /**
-   * ADR-0165: the names of the models, for the button, before anyone opens the list. Nothing waits for it, and it is the
-   * one request the list would send.
-   */
-  async function readAhead() {
-    const session = side.now.shown && subject()?.session
-    const a = session && answerer(current(), session)
-    const key = a && modelsKey(a)
-    if (!a || models.has(key) || asked.has(key)) return
-    const read = readModels(a).finally(() => ahead.delete(key))
-    ahead.set(key, read)
-    await read
-    side.who.nameAgain()
-  }
   side.on('typed', (s) => {
     if (!s.pickSaid) return
-    s.pickSaid = ''
+    s.pickSaid = null
     side.composer.drawComposer()
   })
   return {
-    readAhead,
     chooseAccount,
     accountOf,
     failedIn,

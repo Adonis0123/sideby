@@ -61,7 +61,7 @@ export function createAsking(side) {
     s.sending = mine
     s.error = null
     s.pickError = null
-    s.pickSaid = ''
+    s.pickSaid = null
     s.gap = false
     s.stopFailed = ''
     s.stick = true
