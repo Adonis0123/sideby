@@ -45,6 +45,7 @@ const WRITERS = new Set<string>([
   'core/messages.ts',
   'core/network.ts',
   'core/orca-chat-bindings.ts',
+  'core/orca-chat-choice.ts',
   'core/orca-chat-launch.ts',
   'core/orca-launch-link.ts',
   'core/orca-open.ts',

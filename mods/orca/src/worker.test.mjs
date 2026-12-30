@@ -481,6 +481,7 @@ test('does not guess current Chat when a workspace has both an active and an idl
   let taggedTitle = 'Sleep chat'
   let agyAccountCount = 2
   let stuck = ''
+  let mainOut = false
   const rebinds = []
   main.setWorkerDepsForTest({
     readSessions: async () => ({ sessions: SAMPLE_RAW, error: null }),
@@ -531,15 +532,23 @@ test('does not guess current Chat when a workspace has both an active and an idl
           id === 'orca-chat-1'
             ? { found: true, state: 'bound', account: 'agy:main', accountLabel: 'agy:main', canTag: true }
             : id === 'stuck-agy-4444'
-              ? stuck === 'fixed'
-                ? { found: true, state: 'bound', account: 'agy:002', accountLabel: 'agy002', canTag: false }
-                : {
+              ? stuck === 'main'
+                ? {
                     found: true,
-                    state: 'bound-missing',
-                    account: 'agy:003',
-                    missingReason: 'removed',
+                    state: 'bound',
+                    account: 'agy:main',
+                    accountLabel: 'agy:main',
                     canTag: false,
                   }
+                : stuck === 'fixed'
+                  ? { found: true, state: 'bound', account: 'agy:002', accountLabel: 'agy002', canTag: false }
+                  : {
+                      found: true,
+                      state: 'bound-missing',
+                      account: 'agy:003',
+                      missingReason: 'removed',
+                      canTag: false,
+                    }
               : id === 'sleep-agy-2222'
                 ? {
                     found: true,
@@ -586,7 +595,7 @@ test('does not guess current Chat when a workspace has both an active and an idl
         autoTag,
         shimActive: true,
         orcaManagedConflict: false,
-        chatAgySignedOut: false,
+        chatAgySignedOut: mainOut,
         agyAccountCount,
         quotaUpdatedAt: '2026-12-21T11:50:00.000Z',
       }
@@ -682,6 +691,22 @@ test('does not guess current Chat when a workspace has both an active and an idl
   assert.deepEqual(rebinds, ['stuck-agy-4444'])
   assert.equal((await row()).canRebind, undefined)
   assert.equal((await activeWorker.request('orca.rebindChat', { sessionId: 'other' })).ok, false)
+
+  // ADR-0166: Orca saw agy:main signed out, so its Chats offer another Account, but only where there is one.
+  stuck = 'main'
+  const offers = []
+  for (const [out, count] of [
+    [false, 2],
+    [true, 2],
+    [true, 1],
+  ]) {
+    mainOut = out
+    agyAccountCount = count
+    await activeWorker.request('sessions.refresh')
+    offers.push((await row()).canRebind)
+  }
+  assert.deepEqual(offers, [undefined, true, undefined])
+  mainOut = false
 
   agyAccountCount = 1
   await activeWorker.request('sessions.refresh')

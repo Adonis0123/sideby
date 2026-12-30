@@ -101,13 +101,14 @@ export interface InstallMethod {
 }
 
 /**
- * Whether `sideby autostart --refresh --json` rewrote the login item: it exits 0 also when nothing changed or the
- * rewrite was refused, so only its `changed: true` counts.
+ * Whether the login item starts the new version after `sideby autostart --refresh --json`: it was rewritten, or it
+ * already named this sideby (an npm update keeps the path). It exits 0 also when the rewrite was refused.
  */
 export function autostartRefreshed(code: number | null, stdout: string): boolean {
   if (code !== 0) return false
   try {
-    return (JSON.parse(stdout) as { changed?: unknown } | null)?.changed === true
+    const r = JSON.parse(stdout) as { changed?: unknown; state?: unknown; current?: unknown } | null
+    return r?.changed === true || (r?.state === 'on' && r.current === true)
   } catch {
     return false
   }

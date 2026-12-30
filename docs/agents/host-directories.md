@@ -133,6 +133,7 @@ These continue the **Invariants** in `AGENTS.md`, and only hold what no check ca
 - Only sideby's own state may refuse a Chat: an unreadable binding, or an Account that is off, gone or signed out (ADR-0166).
 - The relay reads a request's method, id, `sessionId` and `cwd` until the session is accepted, keeps only the handshake lines, and logs none of it.
 - Find the Account of a conversation by file name only. Never open Orca's database or a conversation file.
+- Never guess between two launches that fit a Chat equally well: take neither, and start without the user's dangerous flags if one is an AI Task.
 - Write a binding only after Antigravity accepted the session. Only `sideby orca rebind` replaces one.
 
 ## Messages (`sideby send`)

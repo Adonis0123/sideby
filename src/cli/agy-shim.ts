@@ -26,6 +26,12 @@ import {
 } from '../core/orca-chat.ts'
 import { bindOrcaChatIfAbsent, lookupOrcaChatBinding } from '../core/orca-chat-bindings.ts'
 import {
+  dropOrcaChatChoice,
+  type OrcaChatChoice,
+  readOrcaChatChoice,
+  writeOrcaChatChoice,
+} from '../core/orca-chat-choice.ts'
+import {
   aiTaskIntentWaits,
   claimOrcaBlankLaunchIntent,
   claimOrcaChatIntent,
@@ -69,6 +75,7 @@ export interface AgyShimDeps {
   spawnHost?: AgyShimSpawner
   inspectOrca?: { findBin?: (env: Env) => Promise<string | null>; run?: OrcaCommandRunner }
   liveSessions?: () => Promise<ReadonlyMap<string, number>>
+  choicePollMs?: number
   prepareLaunch?: (
     account: Account,
     rawArgs: readonly string[],
@@ -177,6 +184,8 @@ function resolveShimAccountLabel(account: Account, allAccounts: readonly Account
   return plain[0] ?? names[0] ?? account.ref
 }
 
+const CHOICE_POLLS = 10
+const CHOICE_POLL_MS = 200
 const CONTEXT_CLEARED_TEXT = 'Context cleared'
 
 function isContextClearedEntry(entry: { kind?: string; role?: string; text?: string }): boolean {
@@ -287,6 +296,8 @@ async function pickAgyAccountForChat(opts: {
   liveSessions?: () => Promise<ReadonlyMap<string, number>>
   extraLive?: ReadonlyMap<string, number>
   record?: boolean
+  /** ADR-0166: Orca found `agy:main` signed out. */
+  mainSignedOut?: boolean
 }): Promise<{ ok: true; account: Account } | { ok: false; error: string; noRoom?: true }> {
   const { target, fromIntent, allAccounts, config, stateDir, now } = opts
   if (target !== 'auto') {
@@ -321,9 +332,11 @@ async function pickAgyAccountForChat(opts: {
   const states = await Promise.all(
     allAccounts.map(async (acc) => ({ acc, st: await cachedAgyState(stateDir, acc) })),
   )
-  const eligible = states.filter(
+  const ready = states.filter(
     ({ acc, st }) => !isAccountDisabled(acc, config.disabled) && st.login !== 'logged-out' && !st.expired,
   )
+  const others = opts.mainSignedOut ? ready.filter(({ acc }) => !acc.isMain) : []
+  const eligible = others.length ? others : ready
   if (eligible.length === 0) {
     return {
       ok: false,
@@ -501,7 +514,9 @@ export async function runAgyShim(
           ...(cwd ? { cwd } : {}),
           now: now(),
         })
+        const orca = await inspectOrcaAntigravity(env, deps.inspectOrca).catch(() => null)
         return pickAgyAccountForChat({
+          mainSignedOut: orca?.chatAgySignedOut === true,
           target: blank ? blank.account : (cfg.orca?.target ?? 'auto'),
           fromIntent: Boolean(blank),
           allAccounts: accs,
@@ -574,7 +589,9 @@ export async function runAgyShim(
       )
       return 1
     }
-    const launch = await resolveLaunch(acc, config)
+    // WHY: a choice is still kept only for a Chat that was given another Account before its first start went through.
+    const kept = await readOrcaChatChoice(paths.stateDir, sessionId)
+    const launch = await resolveLaunch(acc, config, kept?.aiTask)
     if (!launch.ok) {
       io.err(launch.error)
       return 1
@@ -594,6 +611,7 @@ export async function runAgyShim(
     config,
     allAccounts,
     isolatedSlot,
+    mainSignedOut: orcaState.chatAgySignedOut === true,
     resolveLaunch,
   })
 }
@@ -619,6 +637,7 @@ async function runUnboundChat(o: {
   config: Config
   allAccounts: readonly Account[]
   isolatedSlot: OrcaIsolatedSlotArgs | null
+  mainSignedOut: boolean
   resolveLaunch: (
     account: Account,
     cfg: Config,
@@ -647,6 +666,7 @@ async function runUnboundChat(o: {
       now,
       liveSessions: deps.liveSessions,
       record,
+      mainSignedOut: o.mainSignedOut,
     })
   const ownerOf = async (id: string | undefined): Promise<Account | undefined> => {
     if (!id) return undefined
@@ -657,7 +677,10 @@ async function runUnboundChat(o: {
     return findAgyConversationOwner(allAccounts, id)
   }
 
-  const likely = await pick(config.orca?.target ?? 'auto', false, false)
+  let kept = await readOrcaChatChoice(stateDir, sessionId)
+  // WHY: once a Chat may be an AI Task, no later start of it gets the user's dangerous flags back.
+  let task = Boolean(kept?.aiTask)
+  const likely = await pick(kept?.account ?? config.orca?.target ?? 'auto', false, false)
   // WHY: the first process only answers the handshake: a Chat that goes back to a conversation needs no room for a new one.
   let stand = likely.ok ? likely.account : undefined
   for (const a of stand ? [] : allAccounts) {
@@ -668,18 +691,13 @@ async function runUnboundChat(o: {
     io.err(likely.ok ? 'sideby: no agy account is available.' : likely.error)
     return 1
   }
-  const first = await launchOf(stand)
+  const first = await launchOf(stand, task)
   if (!first.ok) {
     io.err(first.error)
     return 1
   }
 
-  // WHY: once a Chat may be an AI Task, no later start of it gets the user's dangerous flags back.
-  let task = false
-  const chooseNew = async (
-    cwd: string | undefined,
-    current: ChatLaunch,
-  ): Promise<RelayAnswer<{ launch: ChatLaunch }>> => {
+  const choiceFromIntents = async (cwd: string | undefined): Promise<OrcaChatChoice | null> => {
     let hint = await hinted
     if (hint === 'unknown') hint = await readChatHint(sessionId, env, deps.inspectOrca)
     const read = hint === 'unknown' ? null : hint
@@ -689,18 +707,45 @@ async function runUnboundChat(o: {
           now: now(),
         })
       : null
+    if (intent) return intent
     // WHY: an AI Task runs without the user's own dangerous flags, so a Chat that may be one does too.
     const unsure = hint === 'unknown' || (read !== null && (!read.prompt || Boolean(read.shortened)))
     const maybeTask = unsure && (await aiTaskIntentWaits(stateDir, now()))
-    task = Boolean(intent?.aiTask) || maybeTask
+    if (hint === null) return null
+    if (maybeTask && (!read || read.prompt)) return { aiTask: true }
     const folder = cwd ?? env.PWD
-    const blank =
-      intent || hint === null || (maybeTask && (!read || Boolean(read.prompt)))
-        ? null
-        : await claimOrcaBlankLaunchIntent(stateDir, { ...(folder ? { cwd: folder } : {}), now: now() })
-    const asked = intent?.account ?? blank?.account
+    const blank = await claimOrcaBlankLaunchIntent(stateDir, {
+      ...(folder ? { cwd: folder } : {}),
+      now: now(),
+    })
+    return blank || maybeTask ? { ...(blank ? { account: blank.account } : {}), aiTask: maybeTask } : null
+  }
+  const chooseNew = async (
+    cwd: string | undefined,
+    current: ChatLaunch,
+  ): Promise<RelayAnswer<{ launch: ChatLaunch }>> => {
+    kept ??= await readOrcaChatChoice(stateDir, sessionId)
+    if (!kept) {
+      const found = await choiceFromIntents(cwd)
+      // WHY: `sideby ask` writes the choice under the Chat's id as soon as Orca names it, and then takes its intent away.
+      kept = await readOrcaChatChoice(stateDir, sessionId)
+      for (let i = 0; !kept && found && !found.account && i < CHOICE_POLLS; i++) {
+        await new Promise((r) => setTimeout(r, deps.choicePollMs ?? CHOICE_POLL_MS))
+        kept = await readOrcaChatChoice(stateDir, sessionId)
+      }
+      kept ??= found
+      if (kept && (kept.account || kept.aiTask))
+        await writeOrcaChatChoice(stateDir, sessionId, kept).catch(() => {})
+    }
+    task = Boolean(kept?.aiTask)
+    const asked = kept?.account
     const picked = await pick(asked ?? config.orca?.target ?? 'auto', asked !== undefined, true)
     if (picked.ok) return launchOf(picked.account, task)
+    if (asked && !picked.noRoom)
+      return {
+        ok: false,
+        error: `${picked.error} To use another account instead: \`sideby orca rebind ${sessionId} auto --yes\`.`,
+      }
     // ADR-0166: no room by cached Quota is Antigravity's to say, not a reason to refuse the Chat.
     return picked.noRoom ? launchOf(current.account, task) : picked
   }
@@ -751,6 +796,7 @@ async function runUnboundChat(o: {
           ok: false,
           error: `sideby: another start of this Chat chose ${saved.binding.account}; send your message again.`,
         }
+      await dropOrcaChatChoice(stateDir, sessionId)
       const hint =
         request.kind === 'new' && !wentBack && saved.created && config.orca?.autoTag ? await hinted : null
       if (hint && hint !== 'unknown') void tagNewChat(launch.account, hint)

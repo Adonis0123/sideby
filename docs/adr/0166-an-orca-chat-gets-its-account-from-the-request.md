@@ -17,6 +17,9 @@ Orca says what it wants one step later, over ACP. Tried with Orca 1.4.327 and An
 5. A Chat whose conversation Antigravity will not open keeps that conversation's Account for the new one Orca then asks for. A full Quota by sideby's cached reading does not refuse a new Chat either: Antigravity says so itself.
 6. A conversation no Account holds is passed on: Antigravity refuses it, and Orca then asks for a new one.
 7. `sideby orca rebind <chat> <auto|account>` and **Use another account** in the Orca sidebar are the way out where point 1 refuses. The new Account starts a fresh conversation.
+8. **What a launch asked for lives until a session is accepted.** Its Account and the AI Task mark are kept under a hash of the Chat's id (`<state>/orca-chat/choices/`, `core/orca-chat-choice.ts`), written by the launcher as soon as Orca names the Chat, or by the shim when it takes a launch intent. A first start that failed is tried again as it was asked, however much later; the file goes when the binding is written.
+9. **Two launches are never mixed up.** An intent holds hashes of its prompt's first 120, 240, 480… characters, and the longest beginning that fits decides, because Orca shortens a long prompt in its middle. Where launches that ask for different things still fit equally well, the shim waits up to 2 s for the launcher's file, and then takes none: the Chat starts under the New Chat default, without the user's dangerous flags if one of them is an AI Task.
+10. **`agy:main` counts as signed out when Orca says so** (`chatAgySignedOut`): new Chats and `rebind auto` pass over it while another Account can start, and its Chats offer **Use another account**. Not tried with a real signed-out `agy:main`: Orca may refuse a Chat before it starts `agy` at all, and then only signing in helps.
 
 ## Consequences
 

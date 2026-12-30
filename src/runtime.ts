@@ -5027,8 +5027,15 @@ export async function createRuntime(
       })
       const view = await orcaTargetView()
       // ADR-0166: with no room anywhere by cached Quota, the first Account that can start still opens the Chat.
-      const usable = view.options.find((o) => o.ref && o.state !== 'disabled' && o.state !== 'signed-out')
-      const wanted = target === 'auto' ? (view.options.find((o) => o.autoPicked) ?? usable)?.value : target
+      const usable = view.options.filter((o) => o.ref && o.state !== 'disabled' && o.state !== 'signed-out')
+      const main = chat.agyAll.find((a) => a.isMain)?.ref
+      const orca = target === 'auto' ? (await rt.orcaStatus()).orca : undefined
+      // WHY: sideby cannot always tell that `agy:main` is signed out; Orca asks Antigravity itself.
+      const open = orca?.chatAgySignedOut ? usable.filter((o) => o.ref !== main) : usable
+      const picks = (open.length ? open : usable).sort(
+        (a, b) => (b.remainingPercent ?? -1) - (a.remainingPercent ?? -1),
+      )
+      const wanted = target === 'auto' ? (picks.find((o) => o.autoPicked) ?? picks[0])?.value : target
       const ref = wanted && (aliasRefs(config.aliases)[wanted] ?? wanted)
       const account = chat.agyAll.find((a) => a.ref === ref || a.name === ref)
       if (!account)

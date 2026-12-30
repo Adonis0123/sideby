@@ -35,6 +35,7 @@ import {
   applyOrcaPluginOnly,
   applyUpdate,
   autoPending,
+  autostartRefreshed,
   autoUpdateBlocker,
   autoUpdateLine,
   backgroundCheck,
@@ -408,6 +409,17 @@ describe('Update and Auto Update', () => {
       )
       const r = await applyUpdate(resolvePaths(h.env), plan, h.env)
       assert.deepEqual([r.refreshedAutostart, m.autostartRefreshes], [true, 1])
+      // WHY: an npm update keeps the path, so the login item needs no rewrite and is not a failure.
+      const verdicts = [
+        { changed: true, state: 'on' },
+        { changed: false, state: 'on', current: true },
+        { changed: false, state: 'on', current: false },
+        { changed: false, state: 'foreign' },
+      ].map((s) => autostartRefreshed(0, JSON.stringify(s)))
+      assert.deepEqual(
+        [...verdicts, autostartRefreshed(1, '{"changed":true}')],
+        [true, true, false, false, false],
+      )
       // The menu bar item's login item (spec §3.31) is refreshed too, only where it exists, and not reported.
       await h.write(
         'Library/LaunchAgents/dev.sideby.menubar.plist',

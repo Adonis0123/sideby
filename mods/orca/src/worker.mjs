@@ -3252,6 +3252,7 @@ export default function activate(orca) {
         .filter((o) => o?.state === 'signed-out' && o.ref)
         .map((o) => o.ref),
     )
+    if (chatsInfo?.chatAgySignedOut === true && chatsInfo.agyAccountCount > 1) signedOut.add('agy:main')
 
     const agentByChat = new Map()
     for (const a of Array.isArray(cliAgents) ? cliAgents : [])

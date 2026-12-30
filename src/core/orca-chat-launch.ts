@@ -10,6 +10,7 @@ import { depsFor } from './desktop-app.ts'
 import { ownedFolder, readRegularFile, sha256, writeFileAtomic } from './fs-safe.ts'
 import { findOrcaBin, normalizeOrcaSessionId } from './orca-chat.ts'
 import { bindOrcaChatIfAbsent, readOrcaChatBinding } from './orca-chat-bindings.ts'
+import { dropOrcaChatChoice, type OrcaChatChoice, writeOrcaChatChoice } from './orca-chat-choice.ts'
 import {
   type InstalledTerminal,
   installedTerminals,
@@ -24,6 +25,8 @@ const ORCA_CHAT_DIR = 'orca-chat'
 const INTENTS_DIR = 'intents'
 export const ORCA_INTENT_TTL_MS = 60_000
 const INTENT_PREFIX_LEN = 120
+const INTENT_PREFIXES = 12
+const INTENT_FILE = /^[a-f0-9]{64}(-[a-f0-9]{8})?\.json$/
 const MAX_INTENT_BYTES = 4 * 1024
 const ACCOUNT_REF = /^agy:[a-z0-9][a-z0-9-]*$/
 
@@ -32,8 +35,8 @@ export interface OrcaChatIntent {
   account: string
   family: 'agy'
   promptHash: string
-  prefixHash?: string
-  prefixLen?: number
+  /** ADR-0166: hashes of the prompt's first 120, 240, 480… characters, for a prompt Orca gives back shortened. */
+  prefixes: string[]
   aiTask: boolean
   createdAt: string
   expiresAt: string
@@ -189,6 +192,13 @@ export function normalizeIntentPrompt(prompt: string): string {
   return prompt.replace(/\r\n/g, '\n').trim()
 }
 
+function prefixHashes(normalized: string): string[] {
+  const out: string[] = []
+  for (let len = INTENT_PREFIX_LEN; len <= normalized.length && out.length < INTENT_PREFIXES; len *= 2)
+    out.push(sha256(normalized.slice(0, len)))
+  return out
+}
+
 async function pruneExpiredIntents(dir: string, nowMs: number): Promise<void> {
   const names = await readdir(dir).catch(() => [] as string[])
   const uid = process.getuid?.()
@@ -218,20 +228,18 @@ export async function writeOrcaChatIntent(
   const now = opts.now ?? new Date()
   await pruneExpiredIntents(dir, now.getTime())
   const promptHash = sha256(normalized)
-  const prefixLen = Math.min(INTENT_PREFIX_LEN, normalized.length)
   const intent: OrcaChatIntent = {
     version: 1,
     account: opts.account,
     family: 'agy',
     promptHash,
-    ...(prefixLen >= INTENT_PREFIX_LEN
-      ? { prefixHash: sha256(normalized.slice(0, INTENT_PREFIX_LEN)), prefixLen }
-      : {}),
+    prefixes: prefixHashes(normalized),
     aiTask: Boolean(opts.aiTask),
     createdAt: now.toISOString(),
     expiresAt: new Date(now.getTime() + ORCA_INTENT_TTL_MS).toISOString(),
   }
-  const path = join(dir, `${promptHash}.json`)
+  // WHY: two tasks may have the same words, and each keeps its own Account.
+  const path = join(dir, `${promptHash}-${randomBytes(4).toString('hex')}.json`)
   await writeFileAtomic(path, `${JSON.stringify(intent)}\n`, 0o600)
   return { path, hash: promptHash }
 }
@@ -255,18 +263,12 @@ function parseIntent(raw: string): OrcaChatIntent | null {
   if (typeof o.promptHash !== 'string' || !/^[a-f0-9]{64}$/.test(o.promptHash)) return null
   if (typeof o.createdAt !== 'string' || Number.isNaN(Date.parse(o.createdAt))) return null
   if (typeof o.expiresAt !== 'string' || Number.isNaN(Date.parse(o.expiresAt))) return null
-  const prefixHash =
-    typeof o.prefixHash === 'string' && /^[a-f0-9]{64}$/.test(o.prefixHash) ? o.prefixHash : undefined
-  const prefixLen =
-    typeof o.prefixLen === 'number' && Number.isInteger(o.prefixLen) && o.prefixLen > 0
-      ? o.prefixLen
-      : undefined
   return {
     version: 1,
     account: o.account,
     family: 'agy',
     promptHash: o.promptHash,
-    ...(prefixHash && prefixLen ? { prefixHash, prefixLen } : {}),
+    prefixes: Array.isArray(o.prefixes) ? o.prefixes.filter((p) => typeof p === 'string') : [],
     aiTask: o.aiTask === true,
     createdAt: o.createdAt,
     expiresAt: o.expiresAt,
@@ -291,7 +293,7 @@ export async function aiTaskIntentWaits(stateDir: string, now: Date): Promise<bo
   }).catch(() => null)
   const names = dir ? await readdir(dir).catch(() => [] as string[]) : []
   for (const name of names) {
-    if (!/^[a-f0-9]{64}\.json$/.test(name)) continue
+    if (!INTENT_FILE.test(name)) continue
     const intent = await readPrivateIntent(join(dir!, name))
     if (intent?.aiTask && now.getTime() <= Date.parse(intent.expiresAt)) return true
   }
@@ -320,13 +322,14 @@ async function tryClaimIntentFile(file: string, nowMs: number): Promise<OrcaChat
 
 /**
  * WHY: atomically claims a one-shot prompt-hash launch intent in `agy-shim` so concurrent manual `+ New Chat`
- * clicks cannot steal the account selected by `sideby ask` or `sideby history open` (ADR-0098).
+ * clicks cannot steal the account selected by `sideby ask` or `sideby history open` (ADR-0098). Where waiting launches
+ * with different answers fit the prompt equally well, none is taken: the answer then names no Account (ADR-0166).
  */
 export async function claimOrcaChatIntent(
   stateDir: string,
   promptText: string,
   opts: { shortened?: boolean; now?: Date } = {},
-): Promise<OrcaChatIntent | null> {
+): Promise<OrcaChatChoice | null> {
   const normalized = normalizeIntentPrompt(promptText)
   if (!normalized) return null
   const dir = await ownedFolder(stateDir, [ORCA_CHAT_DIR, INTENTS_DIR], {
@@ -335,21 +338,26 @@ export async function claimOrcaChatIntent(
   }).catch(() => null)
   if (!dir) return null
   const nowMs = (opts.now ?? new Date()).getTime()
-  const exactHash = sha256(normalized)
-  const exact = await tryClaimIntentFile(join(dir, `${exactHash}.json`), nowMs)
-  if (exact) return exact
-  if (!opts.shortened || normalized.length < INTENT_PREFIX_LEN) return null
-  const wantedPrefix = sha256(normalized.slice(0, INTENT_PREFIX_LEN))
-  const names = await readdir(dir).catch(() => [] as string[])
-  for (const name of names) {
-    if (!/^[a-f0-9]{64}\.json$/.test(name)) continue
+  const waiting: { file: string; intent: OrcaChatIntent }[] = []
+  for (const name of await readdir(dir).catch(() => [] as string[])) {
+    if (!INTENT_FILE.test(name)) continue
     const file = join(dir, name)
-    const peek = await readPrivateIntent(file)
-    if (!peek || nowMs > Date.parse(peek.expiresAt)) continue
-    if (peek.prefixHash === wantedPrefix && peek.prefixLen === INTENT_PREFIX_LEN) {
-      const claimed = await tryClaimIntentFile(file, nowMs)
-      if (claimed) return claimed
-    }
+    const intent = await readPrivateIntent(file)
+    if (intent && nowMs <= Date.parse(intent.expiresAt)) waiting.push({ file, intent })
+  }
+  const exactHash = sha256(normalized)
+  let fits = waiting.filter((w) => w.intent.promptHash === exactHash)
+  // WHY: Orca shortens a long prompt in its middle, so the longest beginning that still fits tells the tasks apart.
+  const seen = opts.shortened ? prefixHashes(normalized) : []
+  for (let i = seen.length - 1; i >= 0 && !fits.length; i--)
+    fits = waiting.filter((w) => w.intent.prefixes[i] === seen[i])
+  fits.sort((x, y) => x.intent.createdAt.localeCompare(y.intent.createdAt))
+  const first = fits[0]?.intent
+  if (fits.some((w) => w.intent.account !== first?.account || w.intent.aiTask !== first?.aiTask))
+    return { aiTask: fits.some((w) => w.intent.aiTask) }
+  for (const { file } of fits) {
+    const claimed = await tryClaimIntentFile(file, nowMs)
+    if (claimed) return { account: claimed.account, aiTask: claimed.aiTask }
   }
   return null
 }
@@ -450,6 +458,24 @@ function parseLaunchOutcome(
   } catch {
     return { ok: false }
   }
+}
+
+/** WHY: once Orca names the Chat, its id says which launch it is for certain; the prompt's hash is only needed before. */
+async function keepChoiceForChat(
+  stateDir: string,
+  orcaSessionId: string,
+  intentPath: string,
+  choice: OrcaChatChoice,
+): Promise<void> {
+  try {
+    await writeOrcaChatChoice(stateDir, orcaSessionId, choice)
+  } catch {
+    return
+  }
+  await removeOrcaChatIntent(intentPath)
+  // WHY: a Chat that started meanwhile has its Account, and nothing is left to try again.
+  if (await readOrcaChatBinding(stateDir, orcaSessionId, 'agy').catch(() => null))
+    await dropOrcaChatChoice(stateDir, orcaSessionId)
 }
 
 export async function launchAgyInOrcaChat(
@@ -563,6 +589,11 @@ export async function launchAgyInOrcaChat(
           'Orca could not open Antigravity in Chat mode here and fell back to a terminal; check Orca Chat settings or use Terminal mode.',
       }
     }
+    if (intentPath && parsed.orcaSessionId)
+      await keepChoiceForChat(rt.paths.stateDir, parsed.orcaSessionId, intentPath, {
+        account: opts.account.ref,
+        aiTask: Boolean(opts.aiTask),
+      })
     const bundleId = TERMINALS.find((t) => t.id === 'orca')?.bundleId
     if (platform === 'darwin' && bundleId) {
       await deps.exec('/usr/bin/open', ['-b', bundleId]).catch(() => undefined)
