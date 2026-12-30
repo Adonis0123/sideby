@@ -73,4 +73,4 @@ Claude Code gets a documented switch that refuses all tools and keeps them decla
 
 ## Amended 2026-12-30
 
-- A question may carry the text of a skill the user chose (ADR-0163). It stands in the last message only; the arguments, the declared tools and the start of the request stay as they are, so decisions 3 and 4 hold unchanged. In decision 2, a fork that did not answer while it carried a skill does not count as the last answer of a fork; one that sideby ended under decision 4 always counts.
+- A question may carry the text of a skill the user chose (ADR-0165). It stands in the last message only; the arguments, the declared tools and the start of the request stay as they are, so decisions 3 and 4 hold unchanged. In decision 2, a fork that did not answer while it carried a skill does not count as the last answer of a fork; one that sideby ended under decision 4 always counts.

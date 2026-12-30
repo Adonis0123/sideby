@@ -1,12 +1,12 @@
 import { fill, isDraft } from '../../rules.js'
 import { ASKED, dueIn, EMPTY, LOST, tooLong, wantOf } from './when.js'
 
-/** ADR-0163: what is typed and not sent is kept by sideby in its state folder, and nowhere else: never with Orca's settings. */
+/** ADR-0165: what is typed and not sent is kept by sideby in its state folder, and nowhere else: never with Orca's settings. */
 export default function drafts(side) {
   const { el, text: t } = side.host
   const { ask, chats, current, removed, slots } = side.state
   /**
-   * ADR-0163: by draft id, which for a side chat that was asked is its own. `sent`: the `wantOf` sideby was last asked to
+   * ADR-0165: by draft id, which for a side chat that was asked is its own. `sent`: the `wantOf` sideby was last asked to
    * keep, null when nobody knows what it has; `first`: the time of the first change after that; `s`: whose box it is
    * while its side chat was not asked yet.
    */
@@ -14,7 +14,7 @@ export default function drafts(side) {
   const ids = new WeakMap()
   /** WHY: a chat is read again and again; only the first read may fill the box, or words the user took out come back. */
   const read = new WeakSet()
-  // ADR-0163: a sideby from before drafts says so in its first list; nothing is then asked of it, and nothing said.
+  // ADR-0165: a sideby from before drafts says so in its first list; nothing is then asked of it, and nothing said.
   let off = true
 
   const newId = () =>

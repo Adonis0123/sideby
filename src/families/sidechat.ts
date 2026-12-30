@@ -170,7 +170,7 @@ export async function recordsNamed(
 }
 
 /**
- * ADR-0163: the folder a session began in, where Session History finds it too, from the first part of its record alone.
+ * ADR-0165: the folder a session began in, where Session History finds it too, from the first part of its record alone.
  * Undefined when that does not say; nothing is guessed.
  */
 export async function recordFolder(
@@ -320,7 +320,7 @@ export interface AnswerPart {
   stage?: SideStage
 }
 
-/** ADR-0163: what sideby has seen of a run that wrote no text yet. */
+/** ADR-0165: what sideby has seen of a run that wrote no text yet. */
 export type SideStage = 'starting' | 'waiting' | 'thinking'
 
 /** ADR-0161: a picture of a question: where it is, and its bytes. */
@@ -346,7 +346,7 @@ export interface Answerer {
   models: readonly string[]
   /** WHY: ADR-0150: its model names already say the effort (`…-low`), so with a model no effort is passed, shown or kept. */
   effortInModel?: true
-  /** ADR-0163: with `input` on stdin; a Host that has `models` falls back to them when it lists nothing usable. */
+  /** ADR-0165: with `input` on stdin; a Host that has `models` falls back to them when it lists nothing usable. */
   listModels?: {
     args: string[]
     input?: string
@@ -506,7 +506,7 @@ const claudeWhole: Answerer['whole'] = {
 
 const THINKING = new Set(['thinking', 'redacted_thinking'])
 
-/** ADR-0163: `Opus` is described as `Opus 5.6 · For …`; its version stands nowhere else that is meant to be shown. */
+/** ADR-0165: `Opus` is described as `Opus 5.6 · For …`; its version stands nowhere else that is meant to be shown. */
 function claudeModels(out: string): SideModel[] {
   for (const line of out.split('\n')) {
     const said = obj(parseRecord(line))
@@ -585,7 +585,7 @@ const claudeAnswerer: Answerer = {
       'dontAsk',
     ],
     input: `${JSON.stringify({ type: 'control_request', request_id: '1', request: { subtype: 'list_models' } })}\n`,
-    // WHY: ADR-0163: without it Claude Code 2.1.358 connects to its service for this (2026-12-30).
+    // WHY: ADR-0165: without it Claude Code 2.1.358 connects to its service for this (2026-12-30).
     env: { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' },
     timeoutMs: 5_000,
     parse: claudeModels,

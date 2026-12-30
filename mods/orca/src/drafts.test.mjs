@@ -1,4 +1,4 @@
-// ADR-0163: when a side chat's box is kept, and when what was kept goes (`orca plugin test mods/orca`).
+// ADR-0165: when a side chat's box is kept, and when what was kept goes (`orca plugin test mods/orca`).
 import { assert, test } from 'orca/testing'
 import { ASKED, dueIn, LOST, tooLong, wantOf } from '../panel/sidechat/features/drafts/when.js'
 

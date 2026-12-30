@@ -4425,7 +4425,7 @@ export default function activate(orca) {
   })
   orca.panels.handle('sidechat.attach', async (input) => {
     const { id, at, data, name, last, drop, path, session, sessionAccount } = input ?? {}
-    // ADR-0163: a file of the project by its path; an older sideby answers `old` to the list, so none gets here then.
+    // ADR-0165: a file of the project by its path; an older sideby answers `old` to the list, so none gets here then.
     const given = path === undefined ? { id, at, data, name, last, drop } : { path, session, sessionAccount }
     return side('attach', given)
   })

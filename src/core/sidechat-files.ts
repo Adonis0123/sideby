@@ -71,7 +71,7 @@ const plainName = (given: string): string =>
 export const fileName = (given: string): string => [...plainName(given)].slice(0, MAX_NAME).join('') || 'file'
 
 /**
- * ADR-0163: whether `given` is a path inside a folder with nothing in it that `fileName` takes out. It ends up in the
+ * ADR-0165: whether `given` is a path inside a folder with nothing in it that `fileName` takes out. It ends up in the
  * prompt and may come from a cloned repository.
  */
 export const isPlainPath = (given: string): boolean =>
@@ -83,12 +83,12 @@ export const pathFits = (given: string): boolean =>
 
 const idFrom = (salt: string, path: string) => `${salt}${sha256(`${salt}\0${path}`).slice(0, 8)}`
 /**
- * WHY: ADR-0163: only a file taken by its path keeps a path as its name. Half of its id is made from that path, so it is
+ * WHY: ADR-0165: only a file taken by its path keeps a path as its name. Half of its id is made from that path, so it is
  * known as one in a draft, in a later question and in another process, with nothing more to store.
  */
 export const pathId = (path: string): string => idFrom(randomBytes(4).toString('hex'), path)
 
-/** ADR-0163: the name a file goes by, whatever the caller says it is. */
+/** ADR-0165: the name a file goes by, whatever the caller says it is. */
 export const attachedName = ({ id, name }: { id: string; name: string }): string =>
   isPlainPath(name) && pathFits(name) && idFrom(id.slice(0, 8), name) === id ? name : fileName(name)
 
@@ -179,7 +179,7 @@ export class SideFiles {
     }
   }
 
-  /** ADR-0161: a file the user named, as the command line gives it; ADR-0163: with `under`, one inside that folder, known as `name`. */
+  /** ADR-0161: a file the user named, as the command line gives it; ADR-0165: with `under`, one inside that folder, known as `name`. */
   async take(
     id: string,
     source: string,
@@ -300,7 +300,7 @@ export class SideFiles {
       const [, chat, id] = OWN.exec(n) ?? []
       const at = chat && (await stat(join(dir, n)).catch(() => undefined))
       if (!chat || !at || Date.now() - at.ctimeMs < STAGED_MS) continue
-      // WHY: ADR-0163: a file in a draft waits as long as the draft; when drafts cannot be read, nobody knows which those are.
+      // WHY: ADR-0165: a file in a draft waits as long as the draft; when drafts cannot be read, nobody knows which those are.
       waits ??= new SideDrafts(this.stateDir).files().catch(() => undefined)
       const drafted = chat === 'new' ? await waits : undefined
       const used = chat === 'new' ? !drafted || drafted.has(id!) : await there(chat)

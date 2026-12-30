@@ -230,14 +230,14 @@ function fileLines({ texts, pictures, unseen = [] }: PromptFiles): string[] {
   return out.length ? [...out, ''] : []
 }
 
-/** ADR-0163: the skill the user chose for this question; `text` as `fitMethod` gives it. */
+/** ADR-0165: the skill the user chose for this question; `text` as `fitMethod` gives it. */
 export interface PromptMethod {
   name: string
   text: string
 }
 
 export const METHOD_CHARS = 40_000
-/** ADR-0163: a skill's text as it goes in, and whether only its beginning fit. */
+/** ADR-0165: a skill's text as it goes in, and whether only its beginning fit. */
 export const fitMethod = (raw: string): { text: string; cut: boolean } => fit(raw, METHOD_CHARS)
 
 const methodLines = (m: PromptMethod | undefined): string[] =>

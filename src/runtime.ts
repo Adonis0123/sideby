@@ -918,7 +918,7 @@ export interface Runtime {
     family?: string
     account?: string
     all?: boolean
-    /** ADR-0163: nothing is read through a SKILL.md that is a link. */
+    /** ADR-0165: nothing is read through a SKILL.md that is a link. */
     noLinks?: boolean
   }): Promise<SkillList>
   /** The workflows usable in `dir`; with `id` (or `auto`) what choosing it changes, and with `apply` config `skillWorkflow` (ADR-0141). */

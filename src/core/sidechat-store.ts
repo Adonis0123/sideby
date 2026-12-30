@@ -18,7 +18,7 @@
 //    `remove` those nobody answers from any more, and `sweep` what a crash left. A prompt is
 //    `prompts/<id>.<turn>.<pid>.txt` (`.json` with pictures); while that process runs, or cannot be looked at, it is still needed.
 // 7. Only names sideby writes itself (`ownFile`) are ever deleted; anything else in these folders is somebody else's.
-// 8. `drafts/<id>.json` (ADR-0163, `sidechat-drafts.ts`) is a question typed and not sent. Its id is its chat's, or its
+// 8. `drafts/<id>.json` (ADR-0165, `sidechat-drafts.ts`) is a question typed and not sent. Its id is its chat's, or its
 //    own for a side chat not asked yet; nothing of it is in a chat's file. It is written and removed only under
 //    `drafts/<id>.lock`, and a chat's only while that chat is there, looked at in the same hold; `remove` takes it once
 //    the chat's file is gone, so none is left behind. That lock may be taken inside a chat's, never the other way round.
@@ -58,7 +58,7 @@ export interface SideTurn {
   unseen?: string[]
   /** ADR-0161: names of text files of which only the beginning fit. */
   cut?: string[]
-  /** ADR-0163: the skill the user chose for this question; `cut` when only its beginning went in. Never its text. */
+  /** ADR-0165: the skill the user chose for this question; `cut` when only its beginning went in. Never its text. */
   skills?: { name: string; cut?: true }[]
   askedAt: string
   account: string
@@ -82,7 +82,7 @@ export interface SideTurn {
     url?: string
     /** WHY: ADR-0150: with `cannot-answer`: what would answer now, when that is no longer what the user saw. */
     choice?: SideChoice
-    /** ADR-0163: with `whole-failed`: a tool was not refused or the hooks did not report, whatever was asked. */
+    /** ADR-0165: with `whole-failed`: a tool was not refused or the hooks did not report, whatever was asked. */
     broke?: true
   }
 }
@@ -665,7 +665,7 @@ export class SidechatStore {
     })
   }
 
-  /** ADR-0163: false when its chat is gone, and then nothing is written. */
+  /** ADR-0165: false when its chat is gone, and then nothing is written. */
   async saveDraft(draft: StoredDraft): Promise<boolean> {
     const saved = await this.draftLocked(draft.id, async (drafts) => {
       if (draft.chat && !(await this.chatThere(draft.id))) return undefined
@@ -685,7 +685,7 @@ export class SidechatStore {
   }
 
   /**
-   * ADR-0163: a question that was taken is no draft any more. `sent` says of a draft whether it is that question, asked
+   * ADR-0165: a question that was taken is no draft any more. `sent` says of a draft whether it is that question, asked
    * in the lock, so what was typed since stays. Looked at are only `named`, else the one of `chat`, else the unsent ones.
    */
   async takeDraft(
@@ -703,7 +703,7 @@ export class SidechatStore {
       })
   }
 
-  /** ADR-0163: judged first and looked at again in the lock, so one that was changed meanwhile stays. */
+  /** ADR-0165: judged first and looked at again in the lock, so one that was changed meanwhile stays. */
   private async sweepDrafts(session?: StoredDraft['session']): Promise<void> {
     const drafts = new SideDrafts(this.stateDir)
     await drafts.dropLeft()

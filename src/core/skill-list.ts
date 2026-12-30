@@ -313,7 +313,7 @@ interface Found extends SkillFront {
   path: string
   real: string
   installedAt?: string
-  /** ADR-0163: with `noLinks`: its SKILL.md is a link, so nothing of it was read. */
+  /** ADR-0165: with `noLinks`: its SKILL.md is a link, so nothing of it was read. */
   linked?: true
 }
 
@@ -469,7 +469,7 @@ export async function skillFoldersNamed(
 
 export interface SkillInHost {
   state: SkillState
-  /** ADR-0163: `link` only with `noLinks`: its SKILL.md is a link, so whether the Host loads it was not looked up. */
+  /** ADR-0165: `link` only with `noLinks`: its SKILL.md is a link, so whether the Host loads it was not looked up. */
   why?: SkillWhy | 'link'
   /** ADR-0135: what the user types there; absent when typing it would do nothing. */
   invocation?: string
@@ -498,7 +498,7 @@ export interface ListedSkill {
   manualBy?: 'own' | 'user'
   aiOnly: boolean
   inProject: boolean
-  /** ADR-0163: every copy found, first the one that describes the row: with a Host asked about, one it loads. */
+  /** ADR-0165: every copy found, first the one that describes the row: with a Host asked about, one it loads. */
   origins: string[]
   families: Record<string, SkillInHost>
 }
@@ -533,7 +533,7 @@ export interface SkillListInput {
   /** The one Host asked about: its copy describes a row, and without `all` only what it loads is listed. */
   only?: string
   all?: boolean
-  /** ADR-0163: a SKILL.md that is a link is not opened, and no Host has that copy (`missing`, `link`). */
+  /** ADR-0165: a SKILL.md that is a link is not opened, and no Host has that copy (`missing`, `link`). */
   noLinks?: boolean
   /** ADR-0141: config `skillWorkflow`. */
   workflow?: string
@@ -641,7 +641,7 @@ export async function listSkills(o: SkillListInput): Promise<SkillList> {
       // WHY: a Host that loads two copies of one name still has it when either copy works.
       if (!had || (had.state === 'missing' && state.state !== 'missing')) {
         r.in.set(h.id, state)
-        // WHY: ADR-0163: a copy the asked Host does not load must not describe, or stand for, the one it does.
+        // WHY: ADR-0165: a copy the asked Host does not load must not describe, or stand for, the one it does.
         if (had && h.id === o.only) {
           r.first = f
           r.all = [f, ...r.all.filter((x) => x.path !== f.path)]

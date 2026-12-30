@@ -13,7 +13,7 @@ function labelOf(name) {
   return cut > 0 ? `${words(own.slice(cut + 1))} (${words(own.slice(0, cut))})` : words(own) || name
 }
 
-/** ADR-0163: the one skill a question carries, in the box, in the request and beside a question that was sent. */
+/** ADR-0165: the one skill a question carries, in the box, in the request and beside a question that was sent. */
 export function skillItem(side, known) {
   const { el, text: t } = side.host
   const { icon, fillBox } = side.kit

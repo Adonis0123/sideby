@@ -33,7 +33,7 @@ export function createPlaces(side) {
     const chat = isDraft(id) ? null : chats.get(id)
     if (chat && (!chat.turns || chat.stale)) void side.sync.load(id)
   }
-  /** ADR-0163: how a request names the session a side chat is about; nothing while that session is not open here. */
+  /** ADR-0165: how a request names the session a side chat is about; nothing while that session is not open here. */
   function aboutOf(s) {
     const sub = [...subjects.values()].find((x) => x.tabs.includes(s.id))
     return sub && { session: sub.session.sessionId, sessionAccount: sub.session.account }
@@ -85,7 +85,7 @@ export function createPlaces(side) {
       side.tabs.drawStrip()
     }
   }
-  /** ADR-0163: `here`: the user removed it in this panel, so its words, still in sight, are not kept anew until they change. */
+  /** ADR-0165: `here`: the user removed it in this panel, so its words, still in sight, are not kept anew until they change. */
   function gone(id, here = false) {
     const was = slots.get(id)
     const { draft = '', sending } = was ?? {}

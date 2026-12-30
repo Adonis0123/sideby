@@ -87,5 +87,5 @@ Grok Build or Antigravity CLI can start one run without the user's hooks, a Host
 - Version 1 sends nothing from a side chat to a session; bringing an answer back is left for a later decision of its own (ADR-0155: the session takes it).
 - **A bound is on the bytes read, and a cut is never whole.** A record is read in its last 8 MB and first 2 MB; one only a plugin can read is refused over 8 MB. An answer over 200,000 characters keeps its beginning and ends as failed (`answer-cut`).
 - **Decision 3 has one exception** (ADR-0156): a fork of a Claude Code session keeps its tools declared, and every call is refused.
-- **Skills stay switched off, and one can still be chosen** (ADR-0163, 2026-12-30): the user may name a skill for one question, and sideby puts the text of its `SKILL.md` into that question. The Host loads none.
-- **Decision 9 now holds for Claude Code too** (ADR-0163): it lists its models when asked over stdin; the aliases are what is left when it does not answer.
+- **Skills stay switched off, and one can still be chosen** (ADR-0165, 2026-12-30): the user may name a skill for one question, and sideby puts the text of its `SKILL.md` into that question. The Host loads none.
+- **Decision 9 now holds for Claude Code too** (ADR-0165): it lists its models when asked over stdin; the aliases are what is left when it does not answer.

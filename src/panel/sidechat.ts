@@ -57,7 +57,7 @@ export class SideFeed {
       this.moved(ev.chat.id)
       this.begin(ev.chat, true)
     } else {
-      // WHY: ADR-0163: a stage changes nothing of the text, and this page does not show it yet.
+      // WHY: ADR-0165: a stage changes nothing of the text, and this page does not show it yet.
       if (ev.type === 'delta' && ev.stage) return
       const k = this.known.get(ev.chat)
       if (!k || k.turn !== (ev.type === 'delta' ? ev.turn : ev.turn.id)) return

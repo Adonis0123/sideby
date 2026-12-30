@@ -6,7 +6,7 @@ const SKILLS_MS = 60_000
 /** WHY: a request per letter is more than anyone reads; the first one, for the bare `@`, goes at once. */
 const TYPING_MS = 120
 const FINAL = ['old', 'no-folder']
-/** ADR-0163: sideby takes no longer one. */
+/** ADR-0165: sideby takes no longer one. */
 const MAX_QUERY = 200
 
 export default function complete(side) {
@@ -156,7 +156,7 @@ export default function complete(side) {
     box.replace(from, to, '')
   }
   function takeSkill(name) {
-    // WHY: ADR-0163: Undo is for the words alone; a skill is in sight and has a button that takes it out.
+    // WHY: ADR-0165: Undo is for the words alone; a skill is in sight and has a button that takes it out.
     now.s.skills = [{ name }]
     takeOut(name)
     live.textContent = fill(t.completeOn, { name })
@@ -178,7 +178,7 @@ export default function complete(side) {
     if (x && isOpen() && !composing) x.run()
   }
 
-  // ADR-0163: sideby walks the project once and keeps that for a while; what is asked here is only which files fit.
+  // ADR-0165: sideby walks the project once and keeps that for a while; what is asked here is only which files fit.
   function askFiles() {
     const mine = now
     const { query } = mine

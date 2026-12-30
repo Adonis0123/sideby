@@ -52,7 +52,7 @@ export function tokenEnd(text, caret, query, name) {
   return spaceAt(text, caret + own)
 }
 
-/** ADR-0163: what stands in the question for a file. Orca Chat puts a path with a space or an `@` in quotes too. */
+/** ADR-0165: what stands in the question for a file. Orca Chat puts a path with a space or an `@` in quotes too. */
 export function fileWord(text, { from, query }, caret, path) {
   const lead = from > 0 && !/[\s([{"'（【《「『“‘]/.test(text[from - 1]) ? ' ' : ''
   const word = /[\s@]|^'/.test(path) ? `@"${path}"` : `@${path}`

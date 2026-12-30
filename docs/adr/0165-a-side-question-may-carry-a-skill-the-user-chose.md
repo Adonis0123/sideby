@@ -1,4 +1,4 @@
-# ADR-0163: A side question may carry a skill the user chose, a file of the project, and is kept while it is typed
+# ADR-0165: A side question may carry a skill the user chose, a file of the project, and is kept while it is typed
 
 Date: 2026-12-30. Status: accepted. Amends ADR-0150 (what is switched off, decision 9), ADR-0156 (what a fork is asked) and ADR-0161 (decisions 5 and 6). The answerer still has no tools.
 

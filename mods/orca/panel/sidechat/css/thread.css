@@ -132,7 +132,7 @@
   display: inline-block;
 }
 
-/* ADR-0163: the line has the room of the longest word that can stand in it, so it keeps its height from stage to stage. */
+/* ADR-0165: the line has the room of the longest word that can stand in it, so it keeps its height from stage to stage. */
 .c-line > span > span {
   grid-area: 1 / 1;
   min-width: 0;

@@ -9,7 +9,7 @@ const SLOW_TOOLS = ['grok', 'agy']
 const NEAR_PX = 4
 const FAR_PX = 48
 const MINUTE = 60
-/** ADR-0163: what is said while no text has come, in the order it can come in. */
+/** ADR-0165: what is said while no text has come, in the order it can come in. */
 const STAGES = ['sending', 'starting', 'waiting', 'thinking']
 const STAGE_MS = 400
 const toGo = (x) => x.scrollHeight - x.clientHeight - x.scrollTop
@@ -106,7 +106,7 @@ export function createTranscript(side) {
 
   const familyOf = (turn) => side.answerer.accountOf(turn.account)?.family ?? turn.account?.split(':')[0]
   /**
-   * ADR-0163: only what the panel was told: sideby has the question or not yet, and how far the tool is where sideby says
+   * ADR-0165: only what the panel was told: sideby has the question or not yet, and how far the tool is where sideby says
    * so. One that says nothing is waited for.
    */
   const stageOf = (turn) => (turn.sending ? 'sending' : STAGES.includes(turn.stage) ? turn.stage : 'waiting')

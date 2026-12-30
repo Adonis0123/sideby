@@ -123,9 +123,9 @@ export interface SideInput {
   follow?: boolean
   /** ADR-0161: attached files, by the id `attachSide` gave; the name is what the user sees. */
   files?: readonly { id: string; name: string }[]
-  /** ADR-0163: the skill the user chose for this question, by the name `sideSessionSkills` gives; never a path or a text. */
+  /** ADR-0165: the skill the user chose for this question, by the name `sideSessionSkills` gives; never a path or a text. */
   skills?: readonly { name: string }[]
-  /** ADR-0163: the draft this question was sent from (`saveSideDraft`); it goes once the question is taken. */
+  /** ADR-0165: the draft this question was sent from (`saveSideDraft`); it goes once the question is taken. */
   draft?: string
   /** WHY: ADR-0150: false when the user did not choose these but was only shown them; nothing is then remembered. */
   remember?: boolean
@@ -164,7 +164,7 @@ export type SideEvent =
   | { type: 'start'; chat: SideChat; turn: SideTurn; receiver?: SideReceiver }
   /**
    * WHY: The answer is what it was up to `at`, then `text`: an `at` below the end takes back what was written after it.
-   * ADR-0163: with a `stage` nothing of it changed, `text` is '' and no text came yet.
+   * ADR-0165: with a `stage` nothing of it changed, `text` is '' and no text came yet.
    */
   | { type: 'delta'; chat: string; turn: string; at: number; text: string; stage?: SideStage }
   | { type: 'end'; chat: string; turn: SideTurn }
@@ -305,7 +305,7 @@ export const sideTarget = async (
 
 type FoundSide = { target: SideTarget; cwd?: string }
 
-/** ADR-0163: a session that ended may be known by its record alone, which then says where it worked. */
+/** ADR-0165: a session that ended may be known by its record alone, which then says where it worked. */
 async function placeOf(rt: Runtime, { target, cwd }: FoundSide): Promise<SidePlace> {
   const { account, family, sessionId, transcript } = target
   const a = cwd ? undefined : (await rt.accounts()).find((x) => x.ref === account)
@@ -411,11 +411,11 @@ export interface SideAbout {
 }
 type SeenLive = Pick<SideDeps, 'live' | 'procs'>
 
-/** ADR-0163: the session asked about, by its id and Account as sideby gave them. */
+/** ADR-0165: the session asked about, by its id and Account as sideby gave them. */
 const placeAt = async (rt: Runtime, about: SideAbout, deps: SeenLive) =>
   placeOf(rt, await findSide(rt, about.session, about.sessionAccount, deps))
 
-/** ADR-0163: the skills the user can choose from for a question about this session. */
+/** ADR-0165: the skills the user can choose from for a question about this session. */
 export async function sideSessionSkills(
   rt: Runtime,
   about: SideAbout,
@@ -427,14 +427,14 @@ export async function sideSessionSkills(
   return sideSkills(rt, await placeAt(rt, about, deps))
 }
 
-/** ADR-0163: at most 20 files of the session's project that fit `q`. */
+/** ADR-0165: at most 20 files of the session's project that fit `q`. */
 export const sideSessionFiles = async (
   rt: Runtime,
   about: SideAbout & { q?: string },
   deps: SeenLive = {},
 ): Promise<SideProjectFiles> => sideFiles(rt, await placeAt(rt, about, deps), about.q)
 
-/** ADR-0163: one of them as an attached file, known by its path inside the project. */
+/** ADR-0165: one of them as an attached file, known by its path inside the project. */
 export async function attachSidePath(
   rt: Runtime,
   about: SideAbout & { path: string },
@@ -756,7 +756,7 @@ async function wholeState(
   const last = (await store(rt).list({ account: t.account, sessionId: t.sessionId }))
     .flatMap((c) => c.turns.filter((x) => x.read === 'whole'))
     // WHY: one that was stopped, or refused before it started, shows neither that forks work here nor that they do not.
-    // WHY: ADR-0163: a skill makes a model try tools until its turns are used up, which says nothing about forks either.
+    // WHY: ADR-0165: a skill makes a model try tools until its turns are used up, which says nothing about forks either.
     .filter((x) => x.status === 'done' || (x.error?.code === WHOLE_FAILED && (!x.skills || x.error.broke)))
     .sort((x, y) => x.askedAt.localeCompare(y.askedAt))
     .at(-1)
@@ -990,7 +990,7 @@ async function beginSide(
     }))!
   if (!before) void st.prune(session).catch(() => {})
   answering.set(chatId, ctrl)
-  // WHY: ADR-0163: a partial text saved while the user typed goes too, but not one that is about something newer.
+  // WHY: ADR-0165: a partial text saved while the user typed goes too, but not one that is about something newer.
   const inBox = [question, quotes, attached.map((f) => f.id), input.skills?.map((s) => s.name) ?? []]
   const undrafted = st
     .takeDraft(
@@ -1038,7 +1038,7 @@ async function beginSide(
   ).finally(() => {
     if (answering.get(chatId) === ctrl) answering.delete(chatId)
   })
-  // WHY: ADR-0163: a list read right after this must not show the draft; the Host need not wait for that.
+  // WHY: ADR-0165: a list read right after this must not show the draft; the Host need not wait for that.
   done.catch(() => {})
   await undrafted
   return { chat, turn, done }
@@ -1082,7 +1082,7 @@ async function answer(
     stage = next
     on({ type: 'delta', chat: chatId, turn: turn.id, at: 0, text: '', stage })
   }
-  /** ADR-0163: only forward, and nothing once there is text. */
+  /** ADR-0165: only forward, and nothing once there is text. */
   const reach = (next: SideStage | undefined) => {
     if (next && firstTextMs === undefined && STAGES.indexOf(next) > STAGES.indexOf(stage)) say(next)
   }
@@ -1175,7 +1175,7 @@ async function answer(
               return
             }
             const part = read(j as Record<string, unknown>)
-            // WHY: ADR-0163: a fork says by itself when its hooks reported; before that nothing of it is told.
+            // WHY: ADR-0165: a fork says by itself when its hooks reported; before that nothing of it is told.
             if (!whole && !part?.text && !part?.done && !part?.error) reach('waiting')
             reach(part?.stage)
             if (part) add(part)
@@ -1433,15 +1433,15 @@ export const detachSide = (rt: Runtime, id: string): Promise<void> =>
 
 export const MAX_DRAFT = 12_000
 
-/** ADR-0163: a question typed and not sent, as the user finds it again. */
+/** ADR-0165: a question typed and not sent, as the user finds it again. */
 export interface SideDraft {
   id: string
-  /** ADR-0163: absent for a side chat not asked yet. */
+  /** ADR-0165: absent for a side chat not asked yet. */
   chat?: string
   question: string
   quotes?: string[]
   files?: SideFile[]
-  /** ADR-0163: the names of attached files that are not there any more. */
+  /** ADR-0165: the names of attached files that are not there any more. */
   lost?: string[]
   skills?: { name: string }[]
   savedAt: string
@@ -1458,7 +1458,7 @@ export interface SideDraftInput {
   skills?: readonly { name: string }[]
 }
 
-/** ADR-0163: all of what is in the box, as it stands; with nothing in it the draft goes. */
+/** ADR-0165: all of what is in the box, as it stands; with nothing in it the draft goes. */
 export async function saveSideDraft(
   rt: Runtime,
   input: SideDraftInput,
@@ -1516,7 +1516,7 @@ async function shownDraft(rt: Runtime, { session: _s, files, ...draft }: StoredD
   return { ...draft, ...(there.length ? { files: there } : {}), ...(lost.length ? { lost } : {}) }
 }
 
-/** ADR-0163: those of side chats about this session that were not asked yet. */
+/** ADR-0165: those of side chats about this session that were not asked yet. */
 export async function listSideDrafts(
   rt: Runtime,
   session: { account: string; sessionId: string },
@@ -1525,7 +1525,7 @@ export async function listSideDrafts(
   return Promise.all(all.slice(0, MAX_DRAFTS_PER_SESSION).map((d) => shownDraft(rt, d)))
 }
 
-/** ADR-0163: what waits in the box of this side chat; one that cannot be read must not hide the chat. */
+/** ADR-0165: what waits in the box of this side chat; one that cannot be read must not hide the chat. */
 export async function sideDraftOf(rt: Runtime, chat: string): Promise<SideDraft | undefined> {
   const draft = await new SideDrafts(rt.paths.stateDir).shown(chat).catch(() => undefined)
   return draft && shownDraft(rt, draft)

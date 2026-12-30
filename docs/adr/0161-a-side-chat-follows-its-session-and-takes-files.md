@@ -56,5 +56,5 @@ Antigravity CLI takes pictures in `stream-json`, or `agy acp` was tried with eve
 
 ## Amended 2026-12-30
 
-- **Decision 5**: a file can also be taken by its path inside the project, with `@` (ADR-0163). It is then known by that path.
-- **Decision 6**: a file never sent goes after a day unless a draft that is kept still names it (ADR-0163).
+- **Decision 5**: a file can also be taken by its path inside the project, with `@` (ADR-0165). It is then known by that path.
+- **Decision 6**: a file never sent goes after a day unless a draft that is kept still names it (ADR-0165).

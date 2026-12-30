@@ -1,4 +1,4 @@
-// ADR-0163, spec §3.64: where a `/`, `$` or `@` opens a menu, and what a pick writes (`orca plugin test mods/orca`).
+// ADR-0165, spec §3.64: where a `/`, `$` or `@` opens a menu, and what a pick writes (`orca plugin test mods/orca`).
 import { assert, test } from 'orca/testing'
 import {
   fileWord,

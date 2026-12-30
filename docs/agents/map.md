@@ -55,7 +55,7 @@ src/
 │                   orca-type.ts (what typing into a session's own Orca terminal needs: owner, lock, screen, send; ADR-0112, ADR-0136), session-restart.ts (`sessions restart`, ADR-0112), run-link.ts (orchestrator Run Board link, ADR-0041),
 │                   live-sessions-procs.ts, live-sessions-format.ts, live-sessions-title.ts, live-sessions-copy.ts (Live Sessions helpers, §3.32),
 │                   messages.ts (cross-session Messages, §3.32, ADR-0040), prompt-origin.ts (human vs injected prompt detection),
-│                   caller-session.ts (the session a command was started from, ADR-0126), sidechat.ts, sidechat-excerpt.ts, sidechat-store.ts, sidechat-files.ts, sidechat-sources.ts, sidechat-drafts.ts (Side Chats, §3.64, ADR-0150; attached files, ADR-0161; a chosen skill, a project's files and questions not sent yet, ADR-0163; conclusions a session takes, ADR-0155; per-Host record entries and
+│                   caller-session.ts (the session a command was started from, ADR-0126), sidechat.ts, sidechat-excerpt.ts, sidechat-store.ts, sidechat-files.ts, sidechat-sources.ts, sidechat-drafts.ts (Side Chats, §3.64, ADR-0150; attached files, ADR-0161; a chosen skill, a project's files and questions not sent yet, ADR-0165; conclusions a session takes, ADR-0155; per-Host record entries and
 │                   answer arguments in families/sidechat.ts, side runs recognised by families/side-run.ts),
 │                   history.ts, history-index.ts (SQLite index, ADR-0042), history-group.ts, history-project.ts (which Project a folder is, for every list, ADR-0154),
 │                   history-open.ts (`history open`, ADR-0098), project-categories.ts (plugin categories, ADR-0044),

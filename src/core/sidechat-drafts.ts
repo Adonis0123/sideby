@@ -1,4 +1,4 @@
-// WHY: ADR-0163, spec §3.64 item 23. Questions typed and not sent, in `<state>/sidechat/drafts`: rule 8 at the top of
+// WHY: ADR-0165, spec §3.64 item 23. Questions typed and not sent, in `<state>/sidechat/drafts`: rule 8 at the top of
 // `sidechat-store.ts`, which holds the lock for every write and removal here.
 import { readdir, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -94,13 +94,13 @@ export class SideDrafts {
     if (dir) await rm(join(dir, `${id}.json`), { force: true })
   }
 
-  /** ADR-0163: as `get`, for who shows it: one over its age is not shown, whether or not a sweep came by. */
+  /** ADR-0165: as `get`, for who shows it: one over its age is not shown, whether or not a sweep came by. */
   async shown(id: string): Promise<StoredDraft | undefined> {
     const at = await this.changed(id)
     return at === undefined || tooOld(at) ? undefined : this.get(id)
   }
 
-  /** ADR-0163: those of side chats not asked yet, the last changed first; one that cannot be read hides no other. */
+  /** ADR-0165: those of side chats not asked yet, the last changed first; one that cannot be read hides no other. */
   async unsent(session: StoredDraft['session']): Promise<StoredDraft[]> {
     const all = await Promise.all((await this.ids()).map((id) => this.shown(id).catch(() => undefined)))
     return all
@@ -118,7 +118,7 @@ export class SideDrafts {
   }
 
   /**
-   * ADR-0163: what goes by age and by count, by the time its file had when that was judged. The age is the file's own,
+   * ADR-0165: what goes by age and by count, by the time its file had when that was judged. The age is the file's own,
    * so one that cannot be read goes too in the end.
    */
   async over(session?: StoredDraft['session']): Promise<{ id: string; at: number }[]> {
@@ -149,7 +149,7 @@ export class SideDrafts {
     }
   }
 
-  /** ADR-0163: the ids of drafts that belong to a side chat. */
+  /** ADR-0165: the ids of drafts that belong to a side chat. */
   async ofChats(): Promise<string[]> {
     const all = await Promise.all((await this.ids()).map((id) => this.get(id).catch(() => undefined)))
     return all.flatMap((d) => (d?.chat ? [d.id] : []))

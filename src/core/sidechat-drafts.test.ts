@@ -19,7 +19,7 @@ const about = { session: 's1', sessionAccount: 'claude:main' }
 const session = { account: 'claude:main', sessionId: 's1' }
 const DAY = 24 * 60 * 60_000
 
-it('a draft is kept as it stands, replaced, dropped when nothing is in it, and goes with its chat, which gets none once it is gone (ADR-0163)', async () => {
+it('a draft is kept as it stands, replaced, dropped when nothing is in it, and goes with its chat, which gets none once it is gone (ADR-0165)', async () => {
   await withFakeHome(async (h) => {
     const rt = await createRuntime({ env: h.env })
     const dir = join(rt.paths.stateDir, 'sidechat/drafts')
@@ -72,7 +72,7 @@ it('a draft is kept as it stands, replaced, dropped when nothing is in it, and g
   })
 })
 
-it('a file waits as long as a draft names it, a day without one, and stays while drafts cannot be read (ADR-0163)', async () => {
+it('a file waits as long as a draft names it, a day without one, and stays while drafts cannot be read (ADR-0165)', async () => {
   await withFakeHome(async (h) => {
     const rt = await createRuntime({ env: h.env })
     const dir = join(rt.paths.stateDir, 'sidechat/files')

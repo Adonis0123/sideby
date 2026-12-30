@@ -111,7 +111,7 @@ export function createFiles(side) {
     s.fileError = { ...got, name: shortName(x) }
     side.composer.drawComposer()
   }
-  /** ADR-0163: a file of the session's project by its path, as sideby lists it; false when it cannot be added. */
+  /** ADR-0165: a file of the session's project by its path, as sideby lists it; false when it cannot be added. */
   async function addPath(s, path) {
     // WHY: only a path has a `/` in its name; one kept with a draft is known by that.
     if (s.files.some((x) => x.path === path || (path.includes('/') && x.name === path))) return true
@@ -214,7 +214,7 @@ export function createFiles(side) {
           }
         })
       : null
-  /** ADR-0163: a file of the project is named by its path; there is room for its last part, and the tip says it whole. */
+  /** ADR-0165: a file of the project is named by its path; there is room for its last part, and the tip says it whole. */
   const shortName = (x) => x.name.split('/').at(-1)
   const thumbOf = (x) => x.thumb || thumbs.get(x.id)
   function face(x) {

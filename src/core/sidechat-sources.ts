@@ -1,4 +1,4 @@
-// WHY: ADR-0163, spec §3.64 item 23. What a side question can take beside the record, by the session it is about: the text of
+// WHY: ADR-0165, spec §3.64 item 23. What a side question can take beside the record, by the session it is about: the text of
 // a skill its Host offers there, and the files of its checkout. Only reads; no `git`, no link followed, and nothing of an
 // Account's folder or sideby's own.
 import { lstat, opendir, realpath } from 'node:fs/promises'
@@ -25,7 +25,7 @@ import {
 import type { ListedSkill } from './skill-list.ts'
 import { checkoutOf } from './skill-scopes.ts'
 
-/** ADR-0163: the session asked about: its Account, and the folder it works in where sideby knows it. */
+/** ADR-0165: the session asked about: its Account, and the folder it works in where sideby knows it. */
 export interface SidePlace {
   account: string
   family: string
@@ -42,7 +42,7 @@ const fail = (code: string, message: string, command?: string): UserError =>
 
 export interface SideSkill {
   name: string
-  /** ADR-0163: what the user types for it in that Host, as the menu shows it. */
+  /** ADR-0165: what the user types for it in that Host, as the menu shows it. */
   call: string
   hint?: string
   hintFrom?: 'file' | 'description'
@@ -56,13 +56,13 @@ export interface SideSkills {
 
 interface Offered {
   known: boolean
-  /** ADR-0163: `folder` is the copy that describes the skill, the only one whose text may be taken. */
+  /** ADR-0165: `folder` is the copy that describes the skill, the only one whose text may be taken. */
   rows: { skill: ListedSkill; call: string; folder: string; project: boolean }[]
-  /** ADR-0163: skills whose SKILL.md is a link: not read, so not offered. */
+  /** ADR-0165: skills whose SKILL.md is a link: not read, so not offered. */
   linked: string[]
 }
 
-/** ADR-0163: only what that Host offers its user there: not what is turned off, and not what only its AI can use. */
+/** ADR-0165: only what that Host offers its user there: not what is turned off, and not what only its AI can use. */
 async function offered(rt: Runtime, at: SidePlace): Promise<Offered> {
   const account = (await rt.accounts()).find((a) => a.ref === at.account)
   if (!account) return { known: false, rows: [], linked: [] }
@@ -93,7 +93,7 @@ async function scores(rt: Runtime, names: readonly string[]): Promise<Record<str
   return counted?.calls ?? {}
 }
 
-/** ADR-0163: the skills to choose from for a question about this session, the ones it calls most first. */
+/** ADR-0165: the skills to choose from for a question about this session, the ones it calls most first. */
 export async function sideSkills(rt: Runtime, at: SidePlace): Promise<SideSkills> {
   const { known, rows } = await offered(rt, at)
   const used = rows.length
@@ -120,7 +120,7 @@ export async function sideSkills(rt: Runtime, at: SidePlace): Promise<SideSkills
   }
 }
 
-/** ADR-0163: what stands after the header; its settings are for a Host that runs the skill. */
+/** ADR-0165: what stands after the header; its settings are for a Host that runs the skill. */
 function bodyOf(text: string): string {
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/)
   const end =
@@ -128,7 +128,7 @@ function bodyOf(text: string): string {
   return end < 0 ? text : lines.slice(end + 1).join('\n')
 }
 
-/** ADR-0163: the skill of that name as it goes into the prompt, and whether only its beginning fit. */
+/** ADR-0165: the skill of that name as it goes into the prompt, and whether only its beginning fit. */
 export async function skillMethod(
   rt: Runtime,
   at: SidePlace,
@@ -151,7 +151,7 @@ export async function skillMethod(
       command,
     )
   }
-  // WHY: ADR-0163: a skill's folder is often a link the user made; its SKILL.md in place of a link could name a login.
+  // WHY: ADR-0165: a skill's folder is often a link the user made; its SKILL.md in place of a link could name a login.
   const real = await realpath(row.folder).catch(() => undefined)
   const r = real
     ? await readRegularFile(join(real, 'SKILL.md'), { maxBytes: SKILL_BYTES, encoding: 'utf8' })
@@ -184,7 +184,7 @@ const skipped = (folder: string) => folder.startsWith('.') || SKIPPED.has(folder
 
 interface FileRoot {
   root: string
-  /** ADR-0163: real paths nobody is given a file from. */
+  /** ADR-0165: real paths nobody is given a file from. */
   closed: string[]
 }
 
@@ -211,7 +211,7 @@ interface Walked {
   more: boolean
 }
 
-/** ADR-0163: `found` fills up as it goes, so what is there when the time is over is the answer. */
+/** ADR-0165: `found` fills up as it goes, so what is there when the time is over is the answer. */
 async function search({ root, closed }: FileRoot, found: Walked, over: () => boolean): Promise<void> {
   let left = MAX_WALKED
   const dirs = ['']
@@ -266,7 +266,7 @@ async function walk(r: FileRoot): Promise<Walked> {
 
 const walks = new Map<string, { at: number; got: Promise<Walked> }>()
 
-/** ADR-0163: the user types letter by letter, so one walk answers for a while. */
+/** ADR-0165: the user types letter by letter, so one walk answers for a while. */
 function walked(r: FileRoot): Promise<Walked> {
   const key = [r.root, ...r.closed].join('\0')
   const hit = walks.get(key)
@@ -278,7 +278,7 @@ function walked(r: FileRoot): Promise<Walked> {
   return got
 }
 
-/** ADR-0163: by the file's name, then by its path; of equals the one changed last first. */
+/** ADR-0165: by the file's name, then by its path; of equals the one changed last first. */
 export function matchFiles(files: Walked['files'], q: string): Walked['files'] {
   // WHY: macOS can give a name in decomposed letters, which no keyboard types.
   const plain = (s: string) => s.normalize('NFC').toLowerCase()
@@ -310,7 +310,7 @@ export async function sideFiles(rt: Runtime, at: SidePlace, q = ''): Promise<Sid
   }
 }
 
-/** ADR-0163: a file as `sideFiles` names it, looked at again by the same rules and copied for a question. */
+/** ADR-0165: a file as `sideFiles` names it, looked at again by the same rules and copied for a question. */
 export async function takeProjectFile(rt: Runtime, at: SidePlace, name: string): Promise<SideFile> {
   const { root, closed } = await fileRoot(rt, at)
   const gone = () =>

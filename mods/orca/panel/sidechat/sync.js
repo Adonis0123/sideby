@@ -45,7 +45,7 @@ export function createSync(side) {
     return held?.turn === turn ? held : { turn, n: 0, whole: true }
   }
 
-  /** ADR-0163: how far the tool is, only as sideby said it, and nothing once there is text. `newer`: later than what is held. */
+  /** ADR-0165: how far the tool is, only as sideby said it, and nothing once there is text. `newer`: later than what is held. */
   function putStage(turn, stage, newer = false) {
     if (turn.answer) turn.stage = undefined
     else if (stage && (newer || !turn.stage)) turn.stage = stage

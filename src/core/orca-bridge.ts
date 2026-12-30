@@ -1183,7 +1183,7 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
           side.on,
           { ...(known ? { live: known } : {}), ...(signal ? { signal } : {}) },
         )
-        // ADR-0163: what comes after this is a `stage` of `sidechat.progress`, once the Host shows it.
+        // ADR-0165: what comes after this is a `stage` of `sidechat.progress`, once the Host shows it.
         const stage: SideStage = 'starting'
         return { chat: { ...chat, turns: undefined, questions: chat.turns.length }, turn, stage }
       }
@@ -1218,7 +1218,7 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
         })
       }
 
-      // ADR-0163: what can be chosen for a question about this session; both only read.
+      // ADR-0165: what can be chosen for a question about this session; both only read.
       case 'sidechat.skills':
         return sideSessionSkills(rt, sideAbout(params), sideLive())
 
@@ -1227,7 +1227,7 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
         return sideSessionFiles(rt, { ...sideAbout(params), ...(q ? { q } : {}) }, sideLive())
       }
 
-      // ADR-0163: a question typed and not sent; with nothing in it what was kept goes.
+      // ADR-0165: a question typed and not sent; with nothing in it what was kept goes.
       case 'sidechat.draft': {
         const { id, chat, session, sessionAccount, question, quotes, files, skills } = params
         const given = { id, chat, session, sessionAccount, question: question ?? '', quotes, files, skills }
