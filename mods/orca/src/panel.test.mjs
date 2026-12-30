@@ -8,6 +8,7 @@ afterEach(() => {
     activeCleanup()
     activeCleanup = null
   }
+  assert.deepEqual(refused.splice(0), [], 'values Orca refuses, and the request with them')
 })
 
 function deferred() {
@@ -355,6 +356,13 @@ class FakeElement extends FakeNode {
   }
 }
 
+const refused = []
+const notJson = (x, at = '') =>
+  x && typeof x === 'object'
+    ? Object.entries(x).flatMap(([k, v]) => notJson(v, `${at}.${k}`))
+    : x === null || ['string', 'boolean'].includes(typeof x) || Number.isFinite(x)
+      ? []
+      : [at]
 async function mountPanel(requestHandler, itsStorage, slowMs = 0, itsOrca) {
   const clock = makeFakeClock()
   const intervals = []
@@ -451,7 +459,11 @@ async function mountPanel(requestHandler, itsStorage, slowMs = 0, itsOrca) {
       on(name, fn) {
         heard.set(name, fn)
       },
-      request: requestHandler,
+      // WHY: Orca takes only JSON (`z.json()`), and refuses the whole request for one value that is `undefined`.
+      request(name, input, ...more) {
+        if (input !== undefined) refused.push(...notJson(input).map((at) => `${name}${at}`))
+        return requestHandler(name, input, ...more)
+      },
     },
   }
   // WHY: a spread would read `locale` once; it has to change while the panel runs.
@@ -1479,7 +1491,10 @@ test('after a whole answer that failed, asking from the last part stays with the
   side.answers.choose = undefined
   await pickGrok()
   assert.match(side.root.querySelector('.c-who').textContent, /grok:main/)
-  assert.equal(side.root.querySelector('.c-say').textContent, '')
+  // WHY: what was on screen is who failed, not what the session goes on with.
+  const lost =
+    "It now uses the account's own default model, it was opus-x. Thinking is now Default, it was High."
+  assert.equal(side.root.querySelector('.c-say').textContent, lost)
   side.answers.ask = (chat) => ({ ok: true, chat, turn: { ...failed, id: 't2' } })
   button(/last part/).click()
   await side.tick()
@@ -1525,6 +1540,10 @@ test('after a whole answer that failed, asking from the last part stays with the
   }
 })
 
+const key = (side, name) => {
+  const ev = { key: name, target: side.input, preventDefault() {}, stopPropagation() {} }
+  for (const fn of side.input.listeners.get('keydown')) fn(ev)
+}
 test('a choice is kept when it is made and holds in every tab; one that was not kept goes back and sends nothing (ADR-0161)', async () => {
   const follow = { account: 'claude:main', model: 'opus-x', effort: 'high' }
   let late = null
@@ -1570,49 +1589,67 @@ test('a choice is kept when it is made and holds in every tab; one that was not 
   assert.match(who(), /claude:main/)
   assert.match(side.root.querySelector('.c-say').textContent, /was not saved.*option for grok:main/)
 
+  // WHY: another account is chosen alone, as its list of models is not known; what sideby then says to have changed is told.
   const two = { ...SIDE_ACCOUNTS.accounts[0], ref: 'claude:two', label: 'claude:two' }
   const pin = { account: 'claude:main', model: 'm1', effort: 'high' }
-  const efforts = ['low', 'high']
-  const list = (id) => ({ ok: true, efforts, models: [{ id, title: `The ${id}` }] })
-  const kept = { account: 'claude:two', model: 'm1', effort: 'high' }
-  const ownModel = "It now uses the account's own default model, it was The m1."
-  for (const [has, sent, said, grok] of [
-    ['m1', [kept], '', `${ownModel} Thinking is now Default, it was High.`],
-    [
-      'm2',
-      [kept, { account: 'claude:two', effort: 'high' }],
-      ownModel,
-      'Thinking is now Default, it was High.',
-    ],
+  const own = (model, effort) => ({ ...two, model, effort })
+  for (const [there, after, said] of [
+    [two, own('m2', 'low'), 'The model is now m2, it was m1. Thinking is now Low, it was High.'],
+    [own('m1', 'high'), own('m1', 'medium'), 'Thinking is now Medium, it was High.'],
+    [own('m2', 'low'), own('m1', 'high'), ''],
   ]) {
-    let read = 0
+    let kept = false
     const next = await mountSide({
-      accounts: () => ({ ...SIDE_ACCOUNTS, follow, pin, accounts: [...SIDE_ACCOUNTS.accounts, two] }),
-      models: () => list(read++ ? has : 'm1'),
+      accounts: () => ({
+        ...SIDE_ACCOUNTS,
+        follow,
+        pin,
+        accounts: [SIDE_ACCOUNTS.accounts[0], kept ? after : there],
+      }),
+      models: () => ({ ok: true, efforts: ['low', 'high'], models: [{ id: 'm1' }] }),
     })
-    const go = async (word) => {
-      const from = next.of('choose').length
-      next.root.querySelector('.c-who').click()
-      await next.wait(300)
-      const rows = next.root.querySelectorAll('.c-pick')
-      rows.find((x) => x.textContent.includes(word)).click()
-      await next.wait(100)
-      next.root.querySelector('.c-who').click()
-      await next.wait(300)
-      const chosen = next.of('choose').map(({ for: _, ...x }) => x)
-      return [chosen.slice(from), next.root.querySelector('.c-say').textContent]
-    }
-    // WHY: the names are read as the Side chat opens, by the one request the list would send, and never twice.
+    const say = () => next.root.querySelector('.c-say').textContent
     await next.tick()
-    assert.deepEqual(next.of('models'), [{ account: 'claude:main' }])
-    assert.match(next.root.querySelector('.c-who').textContent, /The m1/)
+    assert.deepEqual(next.of('models'), [], 'no list is read before it is asked for')
     next.root.querySelector('.c-who').click()
     await next.wait(300)
-    assert.equal(next.of('models').length, 1)
-    next.root.querySelector('.c-who').click()
-    await next.wait(300)
-    assert.deepEqual(await go('claude:two'), [sent, said])
-    assert.deepEqual(await go('grok:main'), [[{ account: 'grok:main' }], grok])
+    const refresh = deferred()
+    next.answers.accounts = () => refresh.promise
+    const rows = next.root.querySelectorAll('.c-pick')
+    rows.find((x) => x.textContent.includes('claude:two')).click()
+    await next.tick()
+    assert.equal(say(), '', 'nothing is said before sideby has')
+    kept = true
+    refresh.resolve({ ...SIDE_ACCOUNTS, follow, accounts: [SIDE_ACCOUNTS.accounts[0], after] })
+    await next.wait(100)
+    assert.deepEqual(next.of('choose'), [{ for: 'claude:main', account: 'claude:two' }])
+    assert.equal(say(), said)
+    next.input.value = 'x'
+    for (const fn of next.input.listeners.get('input')) fn({ target: next.input })
+    assert.equal(say(), '')
+  }
+
+  // WHY: the list of `/model` waits a moment for its names; it must not come up over what the user went on to.
+  for (const [then, shown] of [
+    [() => {}, true],
+    [(next) => key(next, 'Escape'), false],
+    [(next) => next.root.querySelector('.c-strip .ic-btn').click(), false],
+  ]) {
+    const next = await mountSide({ models: () => deferred().promise })
+    Object.assign(next.input, { selectionStart: 6, selectionEnd: 6, setSelectionRange() {} })
+    const type = (value) => {
+      next.input.value = value
+      for (const fn of next.input.listeners.get('input')) fn({ target: next.input })
+      return true
+    }
+    document.execCommand = () => type('')
+    type('/model')
+    await next.tick()
+    key(next, 'Enter')
+    await next.tick()
+    then(next)
+    await next.wait(500)
+    assert.equal(Boolean(next.root.querySelector('.c-pop-who')), shown, String(then))
   }
 })
 
@@ -1806,6 +1843,16 @@ test('added files go with their question, come back when it was not sent, and a 
   for (const fn of side.input.listeners.get('input')) fn({ target: side.input })
   assert.doesNotMatch(side.root.querySelector('.c-files').textContent, /up to 4 files/)
 
+  while (chips()) side.root.querySelector('.c-file-x').click()
+  const refuse = async () => {
+    const files = [Object.assign(new Blob([new Uint8Array(4_200_000)]), { name: 'big.log' })]
+    const ev = { target: document.body, clipboardData: { files, getData: () => '' }, preventDefault() {} }
+    for (const fn of side.docListeners.get('paste')) fn(ev)
+    await side.wait(100)
+    return side.root.querySelector('.c-files').textContent
+  }
+  assert.match(await refuse(), /shorter part of it, or a screenshot\./)
+  await add('p.png')
   side.root.querySelector('.c-who').click()
   await side.wait(300)
   side.root
@@ -1813,6 +1860,7 @@ test('added files go with their question, come back when it was not sent, and a 
     .find((x) => x.textContent.includes('grok:main'))
     .click()
   await side.tick()
+  assert.match(await refuse(), /Add a shorter part of it\.$/, 'no screenshot where no picture can be seen')
   assert.match(side.root.querySelector('.c-say').textContent, /can't see pictures/)
   assert.equal(side.root.querySelector('.c-go').disabled, true)
   type('')
@@ -2440,6 +2488,44 @@ test('a yes goes once to the request on screen, which no late read brings back, 
   side.root.querySelector('.c-steps-head').click()
   assert.match(side.root.querySelector('.c-steps').textContent, /Took 2 steps.*rm notes\.txt.*Stopped/)
   assert.match(side.root.querySelector('.c-tail').textContent, /already done stays done/)
+
+  // WHY: opened anew 35 s in, with a request that came 5 s in; the clock of the computer is set forward meanwhile.
+  const date = Date.now
+  let later = 0
+  Date.now = () => date() + later * 1000 + (later > 5 ? 3_600_000 : 0)
+  performance.now = () => now.call(performance) + later * 1000
+  try {
+    const askedAt = new Date(date() - 35_000).toISOString()
+    const turn = sideTurn({ askedAt, ask: want, waitedMs: 30_000 })
+    const again = await mountSide({
+      show: () => ({ ...read, chat: { ...chat, turns: [turn] } }),
+      list: () => ({
+        ok: true,
+        chats: [{ ...chat, status: 'answering', questions: 1, turn: 't1', asking: true }],
+      }),
+    })
+    const says = () => again.root.querySelector('.c-by-time').textContent
+    const on = (ev) => again.heard.get('sidechat.progress')({ chat: 'c1', turn: 't1', ...ev })
+    again.root.querySelector('[data-all]').click()
+    await again.tick()
+    again.root.querySelector('.c-kept .c-item').click()
+    await again.wait(300)
+    assert.match(says(), /Working for 5s/)
+    later = 10
+    await again.wait(1100)
+    assert.match(says(), /Working for 5s/)
+    on({ n: 1, type: 'ask', ask: null })
+    later = 12
+    await again.wait(1100)
+    assert.match(says(), /Working for 7s/)
+    Object.assign(turn, { status: 'done', ask: undefined, totalMs: 47_000, waitedMs: 40_000 })
+    on({ n: 2, at: 0, text: '', end: { status: 'done', length: 0, totalMs: 47_000, waitedMs: 40_000 } })
+    await again.wait(500)
+    assert.match(says(), /Worked for 7s/)
+  } finally {
+    Date.now = date
+    performance.now = now
+  }
 })
 
 test('Stop names the question on screen, and a chat that went on elsewhere is shown as it is (ADR-0150)', async () => {
