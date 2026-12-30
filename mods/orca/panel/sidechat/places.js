@@ -249,6 +249,13 @@ export function createPlaces(side) {
     if (!s) return true
     return isDraft(s.id) && side.draft.untouched(s) && !s.sending && !side.now.open
   }
+  let looks = 0
+  /** ADR-0129: Orca can answer an older look at what is in front after a later one; only the `newest` says where the user is. */
+  async function inFront(params = {}) {
+    const mine = ++looks
+    const got = await ask('front', params)
+    return { ...got, newest: mine === looks }
+  }
   /** ADR-0150: the tab was opened or refreshed: the AI in front in Orca is what the user means, unless they are reading here. */
   async function start() {
     const mine = ++turnTo
@@ -256,11 +263,11 @@ export function createPlaces(side) {
     if (last) readAhead(last, was)
     let passing = false
     try {
-      const { session, again } = await ask('front', last ? { soon: true } : {})
+      const { session, again, newest } = await inFront(last ? { soon: true } : {})
       if (mine !== turnTo) return
       // WHY: what was read for another session, or for want of one, is not needed any more.
       if (session && keyOf(session) !== last) ahead.clear()
-      passing = await open(session, last, again)
+      passing = await open(session, last, again, newest)
     } finally {
       ahead.clear()
     }
@@ -282,17 +289,20 @@ export function createPlaces(side) {
   /** ADR-0129: the tab in front had an AI nobody knew, as last time. If it is known by now, what is on screen stays. */
   async function lookAgain() {
     const mine = turnTo
-    const { session } = await ask('front', {})
-    if (mine !== turnTo || !session || keyOf(session) === side.now.at) return
+    const { session, newest } = await inFront()
+    if (mine !== turnTo || !newest || !session || keyOf(session) === side.now.at) return
     side.now.offer = session
     if (side.now.shown) side.tabs.drawOffer()
   }
-  /** ADR-0129: true when the last session was opened although the one in front may still turn up (`again`). */
-  async function open(session, last, again) {
-    if (session && keyOf(session) === side.now.at) return openSubject(session)
-    if (session && idle()) return openSubject(session, idle, true)
+  /**
+   * ADR-0129: true when the last session was opened although the one in front may still turn up (`again`). An answer
+   * that is not the `newest` still ends the wait and reads the lists again; it offers and follows nothing.
+   */
+  async function open(session, last, again, newest) {
+    if (newest && session && keyOf(session) === side.now.at) return openSubject(session)
+    if (newest && session && idle()) return openSubject(session, idle, true)
     if (side.now.at) {
-      side.now.offer = session ?? null
+      if (newest) side.now.offer = session ?? null
       side.now.trouble = null
       side.now.looking = false
       void side.answerer.readAnswerers(subject().session)
@@ -311,7 +321,7 @@ export function createPlaces(side) {
       return again
     }
     if (again) {
-      const late = await ask('front', {})
+      const late = await inFront()
       if (mine !== turnTo) return
       if (late.session) return openSubject(late.session)
     }
@@ -326,9 +336,9 @@ export function createPlaces(side) {
     if (!side.now.shown || !side.now.at || Date.now() - lookedAt < FRONT_QUIET_MS) return
     lookedAt = Date.now()
     const mine = turnTo
-    const { session } = await ask('front', {})
+    const { session, newest } = await inFront()
     lookedAt = Date.now()
-    if (!side.now.shown || !session || mine !== turnTo) return
+    if (!side.now.shown || !session || mine !== turnTo || !newest) return
     if (keyOf(session) === side.now.at) side.now.offer = null
     else if (idle()) return openSubject(session, idle)
     else side.now.offer = session

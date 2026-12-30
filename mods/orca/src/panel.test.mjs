@@ -2874,6 +2874,58 @@ test('without a last session nothing is read ahead (ADR-0129)', async () => {
   assert.deepEqual([side.asked(), side.of('front')], [['front'], [{}]])
 })
 
+const BETA_SESSION = { ...SIDE_SESSION, sessionId: 'b', title: 'Beta' }
+
+test('of two looks at what is in front in Orca only the later one counts, also when it is answered first (ADR-0129)', async () => {
+  const mine = { session: LAST_CHAT.session }
+  // WHY: `by`: what began the older look. `empty`: nothing was asked or typed here, so the view follows by itself.
+  for (const [name, first, by, late, empty] of [
+    ['the second look of an open', { session: null, again: true }, '', BETA_SESSION],
+    ['Refresh', mine, 'refresh', BETA_SESSION],
+    ['Refresh that finds the session on screen', mine, 'refresh', mine.session],
+    ['coming to the panel', mine, 'focus', BETA_SESSION],
+    ['Refresh of an empty side chat, answered first', mine, 'refresh', BETA_SESSION, true],
+  ]) {
+    const [older, newer] = [deferred(), deferred()]
+    let looks = 0
+    const side = await (empty ? mountSide : lastSide)({
+      front: () => [first, older.promise, newer.promise][looks++],
+    })
+    globalThis.document.hasFocus = () => true
+    const come = () => side.windowListeners.get('focus').forEach((fn) => void fn())
+    const { now } = Date
+    try {
+      if (by === 'refresh') side.root.querySelector('.sb-refresh').click()
+      if (by === 'focus') come()
+      await side.tick()
+      // WHY: the panel asks Orca again only 1.5 s after its last look.
+      Date.now = () => now() + 2_000
+      come()
+      await side.tick()
+    } finally {
+      Date.now = now
+    }
+    const lists = side.of('list').length
+    const said = (look, session) => {
+      look.resolve({ session })
+      return side.tick()
+    }
+    if (empty) await said(older, late)
+    await said(newer, OTHER_SESSION)
+    if (!empty) await said(older, late)
+    assert.equal(looks, 3, name)
+    if (!empty) {
+      assert.equal(side.of('list').length - lists, by === 'refresh' ? 1 : 0, name)
+      assert.equal(onSide(side).offer, true, name)
+      assert.match(side.root.querySelector('.c-offer-text').textContent, /Other/, name)
+      side.root.querySelector('.c-offer button').click()
+      await side.tick()
+    }
+    assert.equal(onSide(side).title, 'Other', name)
+    activeCleanup()
+  }
+})
+
 test('a session is not called ended before the running ones were read (ADR-0129)', async () => {
   const boot = deferred()
   const side = await lastSide({ front: () => ({ session: null }) }, { boot: boot.promise })
