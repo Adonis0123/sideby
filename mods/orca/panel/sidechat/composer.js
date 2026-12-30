@@ -83,7 +83,13 @@ export function createComposer(side) {
       if (ev.key !== 'Enter' || ev.shiftKey) return false
       ev.preventDefault()
       // WHY: ADR-0150: a question goes by a key the user pressed for it, never by one still held from an answer given elsewhere.
-      if (!ev.repeat) submit()
+      if (ev.repeat) return true
+      const s = current()
+      if (!side.asking.busyHere()) submit()
+      else if (s.draft.trim()) {
+        s.early = true
+        drawComposer()
+      }
       return true
     },
   })

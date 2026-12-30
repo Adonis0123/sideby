@@ -8,6 +8,7 @@ afterEach(() => {
     activeCleanup()
     activeCleanup = null
   }
+  assert.deepEqual(refused.splice(0), [], 'values Orca refuses, and the request with them')
 })
 
 function deferred() {
@@ -355,6 +356,13 @@ class FakeElement extends FakeNode {
   }
 }
 
+const refused = []
+const notJson = (x, at = '') =>
+  x && typeof x === 'object'
+    ? Object.entries(x).flatMap(([k, v]) => notJson(v, `${at}.${k}`))
+    : x === null || ['string', 'boolean'].includes(typeof x) || Number.isFinite(x)
+      ? []
+      : [at]
 async function mountPanel(requestHandler, itsStorage, slowMs = 0, itsOrca) {
   const clock = makeFakeClock()
   const intervals = []
@@ -451,7 +459,11 @@ async function mountPanel(requestHandler, itsStorage, slowMs = 0, itsOrca) {
       on(name, fn) {
         heard.set(name, fn)
       },
-      request: requestHandler,
+      // WHY: Orca takes only JSON (`z.json()`), and refuses the whole request for one value that is `undefined`.
+      request(name, input, ...more) {
+        if (input !== undefined) refused.push(...notJson(input).map((at) => `${name}${at}`))
+        return requestHandler(name, input, ...more)
+      },
     },
   }
   // WHY: a spread would read `locale` once; it has to change while the panel runs.
@@ -1479,7 +1491,10 @@ test('after a whole answer that failed, asking from the last part stays with the
   side.answers.choose = undefined
   await pickGrok()
   assert.match(side.root.querySelector('.c-who').textContent, /grok:main/)
-  assert.equal(side.root.querySelector('.c-say').textContent, '')
+  // WHY: what was on screen is who failed, not what the session goes on with.
+  const lost =
+    "It now uses the account's own default model, it was opus-x. Thinking is now Default, it was High."
+  assert.equal(side.root.querySelector('.c-say').textContent, lost)
   side.answers.ask = (chat) => ({ ok: true, chat, turn: { ...failed, id: 't2' } })
   button(/last part/).click()
   await side.tick()
@@ -1525,6 +1540,10 @@ test('after a whole answer that failed, asking from the last part stays with the
   }
 })
 
+const key = (side, name) => {
+  const ev = { key: name, target: side.input, preventDefault() {}, stopPropagation() {} }
+  for (const fn of side.input.listeners.get('keydown')) fn(ev)
+}
 test('a choice is kept when it is made and holds in every tab; one that was not kept goes back and sends nothing (ADR-0161)', async () => {
   const follow = { account: 'claude:main', model: 'opus-x', effort: 'high' }
   let late = null
@@ -1569,6 +1588,71 @@ test('a choice is kept when it is made and holds in every tab; one that was not 
   assert.equal(side.input.value, 'why?')
   assert.match(who(), /claude:main/)
   assert.match(side.root.querySelector('.c-say').textContent, /was not saved.*option for grok:main/)
+
+  // WHY: another account is chosen alone, as its list of models is not known; what sideby then says to have changed is told.
+  const two = { ...SIDE_ACCOUNTS.accounts[0], ref: 'claude:two', label: 'claude:two' }
+  const pin = { account: 'claude:main', model: 'm1', effort: 'high' }
+  const own = (model, effort) => ({ ...two, model, effort })
+  for (const [there, after, said] of [
+    [two, own('m2', 'low'), 'The model is now m2, it was m1. Thinking is now Low, it was High.'],
+    [own('m1', 'high'), own('m1', 'medium'), 'Thinking is now Medium, it was High.'],
+    [own('m2', 'low'), own('m1', 'high'), ''],
+  ]) {
+    let kept = false
+    const next = await mountSide({
+      accounts: () => ({
+        ...SIDE_ACCOUNTS,
+        follow,
+        pin,
+        accounts: [SIDE_ACCOUNTS.accounts[0], kept ? after : there],
+      }),
+      models: () => ({ ok: true, efforts: ['low', 'high'], models: [{ id: 'm1' }] }),
+    })
+    const say = () => next.root.querySelector('.c-say').textContent
+    await next.tick()
+    assert.deepEqual(next.of('models'), [], 'no list is read before it is asked for')
+    next.root.querySelector('.c-who').click()
+    await next.wait(300)
+    const refresh = deferred()
+    next.answers.accounts = () => refresh.promise
+    const rows = next.root.querySelectorAll('.c-pick')
+    rows.find((x) => x.textContent.includes('claude:two')).click()
+    await next.tick()
+    assert.equal(say(), '', 'nothing is said before sideby has')
+    kept = true
+    refresh.resolve({ ...SIDE_ACCOUNTS, follow, accounts: [SIDE_ACCOUNTS.accounts[0], after] })
+    await next.wait(100)
+    assert.deepEqual(next.of('choose'), [{ for: 'claude:main', account: 'claude:two' }])
+    assert.equal(say(), said)
+    next.input.value = 'x'
+    for (const fn of next.input.listeners.get('input')) fn({ target: next.input })
+    assert.equal(say(), '')
+  }
+
+  // WHY: the list of `/model` waits a moment for its names; it must not come up over what the user went on to.
+  const lists = [deferred().promise, { ok: true, models: [{ id: 'm1' }] }]
+  const ways = [
+    [() => {}, true],
+    [(next) => key(next, 'Escape'), false],
+    [(next) => next.root.querySelector('.c-strip .ic-btn').click(), false],
+  ]
+  for (const [then, shown, models] of lists.flatMap((x) => ways.map((way) => [...way, x]))) {
+    const next = await mountSide({ models: () => models })
+    Object.assign(next.input, { selectionStart: 6, selectionEnd: 6, setSelectionRange() {} })
+    const type = (value) => {
+      next.input.value = value
+      for (const fn of next.input.listeners.get('input')) fn({ target: next.input })
+      return true
+    }
+    document.execCommand = () => type('')
+    type('/model')
+    await next.tick()
+    key(next, 'Enter')
+    await next.tick()
+    then(next)
+    await next.wait(500)
+    assert.equal(Boolean(next.root.querySelector('.c-pop-who')), shown, String(then))
+  }
 })
 
 test('“Ask X instead” asks X or nobody (ADR-0161)', async () => {
@@ -1758,7 +1842,19 @@ test('added files go with their question, come back when it was not sent, and a 
   assert.equal(side.of('ask').length, 2, 'nothing is asked while a file is on its way')
   assert.equal(chips(), 4)
   assert.match(side.root.querySelector('.c-files').textContent, /up to 4 files/)
+  for (const fn of side.input.listeners.get('input')) fn({ target: side.input })
+  assert.doesNotMatch(side.root.querySelector('.c-files').textContent, /up to 4 files/)
 
+  while (chips()) side.root.querySelector('.c-file-x').click()
+  const refuse = async () => {
+    const files = [Object.assign(new Blob([new Uint8Array(4_200_000)]), { name: 'big.log' })]
+    const ev = { target: document.body, clipboardData: { files, getData: () => '' }, preventDefault() {} }
+    for (const fn of side.docListeners.get('paste')) fn(ev)
+    await side.wait(100)
+    return side.root.querySelector('.c-files').textContent
+  }
+  assert.match(await refuse(), /shorter part of it, or a screenshot\./)
+  await add('p.png')
   side.root.querySelector('.c-who').click()
   await side.wait(300)
   side.root
@@ -1766,6 +1862,7 @@ test('added files go with their question, come back when it was not sent, and a 
     .find((x) => x.textContent.includes('grok:main'))
     .click()
   await side.tick()
+  assert.match(await refuse(), /Add a shorter part of it\.$/, 'no screenshot where no picture can be seen')
   assert.match(side.root.querySelector('.c-say').textContent, /can't see pictures/)
   assert.equal(side.root.querySelector('.c-go').disabled, true)
   type('')
@@ -2294,6 +2391,24 @@ test('a yes goes once to the request on screen, which no late read brings back, 
   await side.tick()
   side.root.querySelector('.c-strip .ic-btn').click()
   await side.send('why?')
+  const says = () => side.root.querySelector('.c-steps-head').textContent
+  hear({ type: 'step', step: { ...step, id: 's0', status: 'running' } })
+  await side.wait(600)
+  assert.match(says(), /Working on it/)
+  // WHY: the dwell is on the page's own clock, which the fake timers do not move.
+  const { now } = performance
+  let skew = 0
+  performance.now = () => now.call(performance) + skew
+  try {
+    hear({ type: 'step', step: { ...step, id: 's0', status: 'done' } })
+    await side.wait(200)
+    assert.match(says(), /Working on it/, 'the next step often follows at once')
+    skew = 1000
+    await side.wait(500)
+    assert.match(says(), /Thinking/)
+  } finally {
+    performance.now = now
+  }
   hear({ type: 'step', step: { ...step, status: 'running' } })
   hear({ type: 'ask', ask: want })
   await side.wait(100)
@@ -2361,12 +2476,58 @@ test('a yes goes once to the request on screen, which no late read brings back, 
     ],
   )
   assert.match(side.root.querySelector('.c-want').textContent, /no longer needs/)
-  hear({ at: 0, text: '', end: { status: 'stopped', length: 0 } })
+  side.input.value = 'and then?'
+  for (const fn of side.input.listeners.get('input')) fn({ target: side.input })
+  const enter = { key: 'Enter', preventDefault() {}, stopPropagation() {} }
+  for (const fn of side.input.listeners.get('keydown')) fn(enter)
+  assert.match(side.root.querySelector('.c-say').textContent, /^Still answering\. Your text is kept/)
+  assert.deepEqual([side.input.value, side.of('ask').length], ['and then?', 1])
+  hear({ at: 0, text: '', end: { status: 'stopped', length: 0, totalMs: 63_000, waitedMs: 60_000 } })
   await side.wait(100)
+  assert.equal(side.root.querySelector('.c-say').textContent, '')
+  assert.match(side.root.querySelector('.c-turn').textContent, /Stopped after 3s/)
   assert.equal(side.root.querySelector('.c-tab.on .c-needs'), null)
   side.root.querySelector('.c-steps-head').click()
-  assert.match(side.root.querySelector('.c-steps').textContent, /Took 1 step.*rm notes\.txt.*Stopped/)
+  assert.match(side.root.querySelector('.c-steps').textContent, /Took 2 steps.*rm notes\.txt.*Stopped/)
   assert.match(side.root.querySelector('.c-tail').textContent, /already done stays done/)
+
+  // WHY: opened anew 35 s in, with a request that came 5 s in; the clock of the computer is set forward meanwhile.
+  const date = Date.now
+  let later = 0
+  Date.now = () => date() + later * 1000 + (later > 5 ? 3_600_000 : 0)
+  performance.now = () => now.call(performance) + later * 1000
+  try {
+    const askedAt = new Date(date() - 35_000).toISOString()
+    const turn = sideTurn({ askedAt, ask: want, waitedMs: 30_000 })
+    const again = await mountSide({
+      show: () => ({ ...read, chat: { ...chat, turns: [turn] } }),
+      list: () => ({
+        ok: true,
+        chats: [{ ...chat, status: 'answering', questions: 1, turn: 't1', asking: true }],
+      }),
+    })
+    const says = () => again.root.querySelector('.c-by-time').textContent
+    const on = (ev) => again.heard.get('sidechat.progress')({ chat: 'c1', turn: 't1', ...ev })
+    again.root.querySelector('[data-all]').click()
+    await again.tick()
+    again.root.querySelector('.c-kept .c-item').click()
+    await again.wait(300)
+    assert.match(says(), /Working for 5s/)
+    later = 10
+    await again.wait(1100)
+    assert.match(says(), /Working for 5s/)
+    on({ n: 1, type: 'ask', ask: null })
+    later = 12
+    await again.wait(1100)
+    assert.match(says(), /Working for 7s/)
+    Object.assign(turn, { status: 'done', ask: undefined, totalMs: 47_000, waitedMs: 40_000 })
+    on({ n: 2, at: 0, text: '', end: { status: 'done', length: 0, totalMs: 47_000, waitedMs: 40_000 } })
+    await again.wait(500)
+    assert.match(says(), /Worked for 7s/)
+  } finally {
+    Date.now = date
+    performance.now = now
+  }
 })
 
 test('Stop names the question on screen, and a chat that went on elsewhere is shown as it is (ADR-0150)', async () => {
@@ -2578,7 +2739,9 @@ test('an account that became another service keeps no model, effort or list of t
     accounts: () => now,
     models: () => ({ ok: true, models: [{ id: 'sonnet' }, { id: 'opus' }], efforts: ['low', 'high'] }),
     ask: (chat) =>
-      refuse ? { ok: false, code: 'cannot-answer', choice: {} } : { ok: true, chat, turn: sideTurn() },
+      refuse
+        ? { ok: false, code: 'cannot-answer', choice: { account: 'claude:two', model: 'own' } }
+        : { ok: true, chat, turn: sideTurn() },
   })
   const press = async (sel, word) => {
     side.root
@@ -2595,6 +2758,10 @@ test('an account that became another service keeps no model, effort or list of t
   await side.send('why?')
   await side.tick()
   assert.match(side.root.querySelector('.c-err').textContent, /Who answers has changed/)
+  assert.match(
+    side.root.querySelector('.c-err').textContent,
+    /model is now Own, it was Sonnet.*Nothing was sent/,
+  )
   assert.doesNotMatch(side.root.querySelector('.c-who').textContent, /High|sonnet/)
   await press('.c-who', '')
   assert.deepEqual(

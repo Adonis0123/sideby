@@ -366,6 +366,7 @@ button:active:not(:disabled) {
   gap: 4px;
   min-width: 0;
   flex: 1 1 auto;
+  container: head-right / inline-size;
 }
 
 .agy-pill {
@@ -471,8 +472,9 @@ button:active:not(:disabled) {
   display: inline;
 }
 
-/* ADR-0153: too narrow for a name, the button is the AI's mark; its tooltip and the menu name the account. */
-@container panel (max-width: 400px) {
+/* ADR-0153: too narrow for a name, the button is the AI's mark; its tooltip and the menu name the account. The tabs
+   beside it are of another length in each language, so what counts is the room they leave. */
+@container head-right (max-width: 170px) {
   .agy-pill-text,
   .agy-pill.single .agy-pill-pct {
     display: none;
@@ -609,8 +611,22 @@ button:active:not(:disabled) {
     padding: 0 5px 0 6px;
     gap: 3px;
   }
+  .sb-head-right {
+    gap: 0;
+  }
   .sb-seg-btn {
     padding: 0 5px;
+  }
+}
+
+/* WHY: at 300 px in English beside the two buttons there is room for the mark and nothing else, and half a mark says nothing. */
+@container head-right (max-width: 100px) {
+  .agy-pill {
+    padding: 0 1px;
+  }
+  .agy-pill-chev,
+  .agy-pill-pin {
+    display: none;
   }
 }
 

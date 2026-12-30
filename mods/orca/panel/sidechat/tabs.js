@@ -170,6 +170,8 @@ export function createTabs(side) {
           }),
       ),
     )
+    // WHY: the new row has no number in it; without it for one look at the sizes, the tabs would be scrolled back.
+    strip.querySelector('[data-all]')?.append(count)
     const on = strip.querySelector('.c-tab.on')
     const name = on && `${on._key} ${nameOf(sub.on)}`
     if (name !== strip._tab) {
@@ -192,14 +194,15 @@ export function createTabs(side) {
     box.style.setProperty('--c-right', room(after))
     box.classList.toggle('more-left', box.scrollLeft > 1)
     box.classList.toggle('more-right', box.scrollWidth - box.clientWidth - box.scrollLeft > 1)
-    // WHY: a narrow strip can show one tab only, so the list of chats says how many are open.
-    const n = box.scrollWidth - box.clientWidth > 1 ? String(box.childElementCount) : ''
-    if (count.textContent !== n) count.textContent = n
+    // WHY: a narrow strip can show one tab only, so the button of the list says how many side chats that has.
+    const n = (box.scrollWidth - box.clientWidth > 1 && side.places.chatsOf(side.now.at).length) || ''
+    const other = count.textContent !== String(n)
+    if (other) count.textContent = n
     count.hidden = !n
     // WHY: ADR-0163: a tab that waits for the user can be one there is no room for.
     count.classList.toggle('needs', Boolean(subject()?.tabs.some((id) => asking(id))))
-    const all = strip.querySelector('[data-all]')
-    if (all && count.parentNode !== all) all.append(count)
+    // WHY: the number takes its room from the tabs, and the one in front must stay whole.
+    if (other) follow()
   }
   let followUntil = 0
   /** WHY: a tab grows as it comes in, so the strip keeps it in sight on every frame until it has its size. */

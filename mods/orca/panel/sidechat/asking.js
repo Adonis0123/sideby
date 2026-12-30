@@ -61,6 +61,7 @@ export function createAsking(side) {
     s.sending = mine
     s.error = null
     s.pickError = null
+    s.pickSaid = null
     s.gap = false
     s.stopFailed = ''
     s.stick = true
@@ -96,7 +97,11 @@ export function createAsking(side) {
       }
       Object.assign(mine, side.answerer.sayWho(who))
       if (!sameAnswer(shown, who))
-        return refused(s, { code: who.service === who.source ? 'who-changed' : 'other-company' })
+        return refused(s, {
+          code: who.service === who.source ? 'who-changed' : 'other-company',
+          was: shown,
+          choice: who,
+        })
     }
     // WHY: ADR-0161: a question asked again does not come through the box, and no picture is ever left out unsaid.
     if (who.images === false && items.files.some(side.draft.isPicture))
@@ -118,7 +123,7 @@ export function createAsking(side) {
       ASK_MS,
     )
     if (!got.ok) {
-      refused(s, got.choice ? { code: 'who-changed' } : got)
+      refused(s, got.choice ? { code: 'who-changed', was: who, choice: got.choice } : got)
       // WHY: what stopped it can have changed who is able to answer.
       void side.answerer.readAnswerers(session)
       if (got.code === 'too-many') {
@@ -184,8 +189,8 @@ export function createAsking(side) {
     const items = side.draft.itemsOf(s.sending)
     const back = unsend(s)
     if (FIX[got.code] && slots.get(s.id) === s) side.now.trouble = got.code
-    const { code, error: message, command } = got
-    s.error = { code, message, command, question, ...items, account, accountLabel, back }
+    const { code, error: message, command, was, choice } = got
+    s.error = { code, message, command, was, choice, question, ...items, account, accountLabel, back }
     side.shell.draw()
   }
 

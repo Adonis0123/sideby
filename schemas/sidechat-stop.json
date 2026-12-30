@@ -203,6 +203,10 @@
               "totalMs": {
                 "type": "integer"
               },
+              "waitedMs": {
+                "type": "integer",
+                "description": "How much of `totalMs` it waited for the user to allow or to say something."
+              },
               "excerpt": {
                 "type": "object",
                 "required": [

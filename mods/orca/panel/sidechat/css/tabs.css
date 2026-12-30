@@ -106,17 +106,32 @@
 }
 
 .c-count {
-  position: absolute;
-  top: 1px;
-  left: calc(50% + 1px);
+  max-width: 32px;
   min-width: 13px;
+  margin-left: 3px;
   padding: 0 3px;
+  overflow: hidden;
   border-radius: 7px;
   background: var(--sb-brand-soft-strong);
   color: var(--sb-fg);
   font-size: 9.5px;
   line-height: 13px;
   text-align: center;
+  transition:
+    max-width 160ms var(--sb-ease),
+    min-width 160ms var(--sb-ease),
+    margin-left 160ms var(--sb-ease),
+    padding 160ms var(--sb-ease),
+    opacity 160ms var(--sb-ease);
+}
+
+.c-count[hidden] {
+  display: block;
+  max-width: 0;
+  min-width: 0;
+  margin-left: 0;
+  padding: 0;
+  opacity: 0;
 }
 
 .c-strip {
@@ -253,6 +268,13 @@
 
 .c-strip .ic-btn {
   border-radius: var(--c-r-md);
+}
+
+/* WHY: beside the clock, never on it: the button takes the room the number needs. */
+.c-strip .ic-btn:has(> .c-count) {
+  width: auto;
+  min-width: 26px;
+  padding: 0 6px;
 }
 
 .c-spin {

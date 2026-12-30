@@ -23,6 +23,7 @@ export function createPlaces(side) {
     const sub = subject()
     if (!sub) return
     sub.on = id
+    side.now.goes++
     remember()
     side.shell.draw()
     side.composer.input.focus({ preventScroll: true })

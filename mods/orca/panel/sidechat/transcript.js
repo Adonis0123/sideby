@@ -1,6 +1,6 @@
 import { sidePhase } from '../shared.js'
 import { COMES } from './answer.js'
-import { didThings, FIX, fill, isDraft, MOVE_MS, SAID_MS } from './rules.js'
+import { didThings, FIX, fill, isDraft, MOVE_MS, putWait, SAID_MS, waitedOf } from './rules.js'
 import { SIDE_TEXT } from './text.js'
 
 // WHY: measured first text of these tools is 12 to 16 s, a whole answer up to 52 s (spec §3.64).
@@ -160,12 +160,14 @@ export function createTranscript(side) {
     return [tool && fill(phase === 'streaming' ? t.runningTool : t.ranTool, { tool })]
   }
 
+  /** WHY: ADR-0163: the time a card stands there waiting for a click is the user's, so the clock stands still. */
+  const workedMs = (v, turn) => Math.max(0, performance.now() - v.from - waitedOf(turn))
   /** WHY: as in Orca Chat the clock begins when the question was taken, and goes on until the last word is shown. */
   function tookOf(v, turn, growing) {
-    if (growing) return turn.sending ? '' : fill(t.workingFor, { time: lasted(Date.now() - v.since) })
+    if (growing) return turn.sending ? '' : fill(t.workingFor, { time: lasted(workedMs(v, turn)) })
     if (!(turn.totalMs > 0)) return ''
     const said = { stopped: t.stoppedAfter, failed: t.failedAfter }[turn.status] ?? t.workedFor
-    return fill(said, { time: lasted(Math.max(1000, turn.totalMs)) })
+    return fill(said, { time: lasted(Math.max(1000, turn.totalMs - (turn.waitedMs ?? 0))) })
   }
   let ticking = null
   /** WHY: one timer for the one answer that can be growing here; it changes two texts and draws nothing. */
@@ -178,7 +180,7 @@ export function createTranscript(side) {
         v.again?.()
         tick(s)
       },
-      1000 - ((Date.now() - v.since) % 1000),
+      v.waits ? 1000 : 1000 - (v.worked() % 1000),
     )
   }
 
@@ -204,7 +206,13 @@ export function createTranscript(side) {
       v.asked.append(...[timeOf(turn.askedAt)].filter(Boolean))
     }
     // WHY: sideby writes the question down a moment after it was sent; the clock must not go back then.
-    v.since = Math.min(v.since ?? Number.POSITIVE_INFINITY, Date.parse(turn.askedAt) || Date.now())
+    const since = Math.min(v.since ?? Number.POSITIVE_INFINITY, Date.parse(turn.askedAt) || Date.now())
+    // WHY: the time of day only says when it began, once; it can be set back or forward while this counts.
+    if (v.since !== since) v.from = performance.now() - Math.max(0, Date.now() - since)
+    v.since = since
+    putWait(turn, want)
+    v.waits = Boolean(want)
+    v.worked = () => workedMs(v, turn)
     v.node.classList.toggle('growing', growing)
     const from = side.answerer.accountOf(turn.account)
     morph(
@@ -320,6 +328,8 @@ export function createTranscript(side) {
         message: turn.error?.message,
         command: turn.error?.command,
         url: turn.error?.url,
+        was: turn,
+        choice: turn.error?.choice,
         question: turn.question,
         ...side.draft.itemsOf(turn),
         account: turn.account,

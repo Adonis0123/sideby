@@ -1234,7 +1234,8 @@ if (!held) {
 }
 const prefs = loadPrefs(held)
 const keepPrefs = () => {
-  void orca.plugin.request('prefs.save', { prefs }).catch(() => {})
+  // WHY: Orca refuses a request in which any value is `undefined`, as an absent setting is here.
+  void orca.plugin.request('prefs.save', { prefs: JSON.parse(JSON.stringify(prefs)) }).catch(() => {})
 }
 function savePrefs() {
   if (!prefsKnown) return

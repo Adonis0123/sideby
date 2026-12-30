@@ -56,14 +56,18 @@ export function createAnswerer(side) {
       ...(got.whole ? { read } : {}),
     }
   }
+  /** ADR-0161: by service, who and what was on screen before another account was chosen, until sideby has said what holds. */
+  const switched = new Map()
   /**
    * ADR-0161: a choice is sent to sideby when it is made, one after the other; `next` is `{ account, model?, effort? }`,
    * `{ follow: true }` or `{ read }`. When the last one is through, what sideby says counts again.
    */
   function choose(next) {
     const s = current()
+    s.pickSaid = null
     const { session } = subject()
     const service = sourceOf(session)
+    if (!next.read) switched.delete(service)
     const pick = picks.get(service) ?? { want: {}, left: 0, done: Promise.resolve() }
     picks.set(service, pick)
     Object.assign(pick.want, next.read ? { read: next.read } : { pin: next.follow ? null : next })
@@ -78,6 +82,22 @@ export function createAnswerer(side) {
     side.who.drawWho()
     side.composer.drawComposer()
     side.transcript.drawThread()
+  }
+  /** WHY: another account can bring another model or thinking level with it, which nothing but the button would say. */
+  function chooseAccount(a) {
+    const { session } = subject()
+    const service = sourceOf(session)
+    const s = current()
+    const from = switched.get(service)?.from ?? answerer(s)
+    choose({ account: a.ref })
+    switched.set(service, { from, s, session })
+  }
+  /** WHY: only what sideby says after the choice was kept is what will answer; until then nothing is said to have changed. */
+  function saySwitch(service) {
+    const { from, s, session } = switched.get(service) ?? {}
+    if (!from || picks.has(service)) return
+    switched.delete(service)
+    if (!answerers.get(whosKey(session))?.failed) s.pickSaid = { from, now: answerer(s, session) }
   }
   /** WHY: ADR-0156: a click on what holds already is the look a question waited for after a whole answer failed. */
   function stay() {
@@ -114,6 +134,7 @@ export function createAnswerer(side) {
     if (pick.left === 1) await readAnswerers(session)
     if (!--pick.left) picks.delete(service)
     for (const x of by) x.choosing.delete(by)
+    saySwitch(service)
     if (!side.now.shown) return
     side.composer.drawComposer()
     side.transcript.drawThread()
@@ -156,7 +177,13 @@ export function createAnswerer(side) {
     if (got.ok || !held?.ok) models.set(key, { ...got, at: Date.now() })
     if (side.now.open?.kind === 'who') side.who.drawWho()
   }
+  side.on('typed', (s) => {
+    if (!s.pickSaid) return
+    s.pickSaid = null
+    side.composer.drawComposer()
+  })
   return {
+    chooseAccount,
     accountOf,
     failedIn,
     answerer,

@@ -830,6 +830,8 @@ export async function askSide(
   deps: SideDeps = {},
 ): Promise<Asked> {
   const startedAt = Date.now()
+  // WHY: the time of day can be set back or forward meanwhile; how long something took must not follow it.
+  const since = performance.now()
   // WHY: ADR-0150: limits hold for what came, before anything is trimmed: what lies behind blanks must not go unseen.
   if (input.question.length > MAX_QUESTION)
     throw fail('too-long', `The question is over ${MAX_QUESTION} characters; shorten it`)
@@ -865,7 +867,7 @@ export async function askSide(
     deps.signal?.removeEventListener('abort', close)
   }
   try {
-    const asked = await beginSide(rt, { ...input, question, quotes }, { ctrl, startedAt }, on, deps)
+    const asked = await beginSide(rt, { ...input, question, quotes }, { ctrl, startedAt, since }, on, deps)
     return { ...asked, done: asked.done.finally(release) }
   } catch (err) {
     release()
@@ -876,7 +878,7 @@ export async function askSide(
 async function beginSide(
   rt: Runtime,
   input: SideInput,
-  { ctrl, startedAt }: { ctrl: AbortController; startedAt: number },
+  { ctrl, startedAt, since }: { ctrl: AbortController; startedAt: number; since: number },
   on: (ev: SideEvent) => void,
   deps: SideDeps,
 ): Promise<Asked> {
@@ -1020,8 +1022,11 @@ async function beginSide(
     if (turn.tools) turn.mode = mode
     // WHY: ADR-0150: from the chat as the lock holds it: another question may have been answered meanwhile.
     const { busy, title } = target
-    // WHY: ADR-0163: an answer that was cut off after it did something is part of what happened here.
-    const earlier = (now?.turns ?? []).filter((t) => t.status === 'done' || t.steps?.length)
+    // WHY: ADR-0163: an answer that was cut off after it did something is part of what happened here, and so is what
+    // one had said when the user stopped it. Of a fork without tools nothing is left then (ADR-0156).
+    const earlier = (now?.turns ?? []).filter(
+      (t) => t.status === 'done' || t.steps?.length || (t.status === 'stopped' && t.answer.trim()),
+    )
     await files.claim(attached, chatId, taken)
     const given = await promptFiles(files, chatId, attached, earlier, Boolean(pictures))
     images = given.images
@@ -1093,7 +1098,7 @@ async function beginSide(
       prompts,
       images,
       excerpt: from,
-      startedAt,
+      since,
       ctrl,
       again,
       about: target,
@@ -1124,7 +1129,7 @@ async function answer(
     excerpt: NonNullable<SideTurn['excerpt']>
     about: WholeAbout
     egress?: EgressAhead
-    startedAt: number
+    since: number
     ctrl: AbortController
     /** ADR-0163: gives the folder and the permission mode as they are now. */
     again: () => Promise<{ cwd?: string; mode: string }>
@@ -1195,6 +1200,9 @@ async function answer(
     clear()
     cut = false
   }
+  let waited = 0
+  let waits: { since: number; from: number } | undefined
+  const waitedMs = () => waited + (waits ? performance.now() - waits.since : 0)
   const kept = () => ({
     ...(acts.steps.length ? { steps: acts.steps } : {}),
     ...(acts.leftOut ? { stepsLeftOut: acts.leftOut } : {}),
@@ -1204,6 +1212,8 @@ async function answer(
     answer: text,
     ...(firstTextMs ? { firstTextMs } : {}),
     ...kept(),
+    ...(waited ? { waitedMs: Math.round(waited) } : {}),
+    ...(waits ? { waitsFrom: waits.from } : {}),
     ...(asks?.ask ? { ask: asks.ask, until: asks.until } : {}),
   })
   const refused = (host: HostAsk) =>
@@ -1232,7 +1242,12 @@ async function answer(
       replied: (ask) => st.replied(chatId, turn.id, ask),
       expire: (ask) => st.expireAsk(chatId, { ...live(), ask: undefined, until: undefined }, ask),
       on: (ask) => on({ type: 'ask', chat: chatId, turn: turn.id, ask }),
-      waiting: (wait) => (wait ? clock.pause() : clock.go()),
+      waiting(wait) {
+        waited = waitedMs()
+        waits = wait ? { since: performance.now(), from: Date.now() } : undefined
+        if (wait) clock.pause()
+        else clock.go()
+      },
     })
   // WHY: ADR-0163: the question goes only after the Host said with which permissions it runs, and each of its turns says so
   // again before a model is asked (`began`), also the one after an empty turn and one that a background command starts. Less
@@ -1337,7 +1352,7 @@ async function answer(
     const piece = all.slice(0, MAX_ANSWER_CHARS - text.length)
     if (piece.length < all.length) cut = true
     if (piece) {
-      firstTextMs ??= Date.now() - q.startedAt
+      firstTextMs ??= lasted(q.since)
       on({ type: 'delta', chat: chatId, turn: turn.id, at: text.length, text: piece })
       text += piece
     }
@@ -1553,12 +1568,15 @@ async function answer(
     clear()
     firstTextMs = undefined
   }
+  const totalMs = lasted(q.since)
+  const waitedAll = Math.min(Math.round(waitedMs()), totalMs)
   let finished: SideTurn = {
     ...turn,
     status: why === 'stopped' ? 'stopped' : error ? 'failed' : 'done',
     answer: text,
     ...(firstTextMs === undefined ? {} : { firstTextMs }),
-    totalMs: Date.now() - q.startedAt,
+    totalMs,
+    ...(waitedAll ? { waitedMs: waitedAll } : {}),
     ...(end.usage ? { usage: end.usage } : {}),
     ...kept(),
     ...(error && why !== 'stopped' ? { error } : {}),
@@ -1578,6 +1596,8 @@ async function answer(
   on({ type: 'end', chat: chatId, turn: finished })
   return finished
 }
+
+const lasted = (since: number): number => Math.round(performance.now() - since)
 
 /** ADR-0163: the time a run may take; it stands still while the user is asked. */
 function runClock(ms: number, out: () => void): { go(): void; pause(): void } {

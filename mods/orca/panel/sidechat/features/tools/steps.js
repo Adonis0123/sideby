@@ -3,6 +3,8 @@ import { fill, stepDoes } from '../../rules.js'
 /** ADR-0163: how many steps stand open while it works, and how many that went wrong stay in sight afterwards. */
 const LIVE_STEPS = 4
 const BAD_STEPS = 3
+/** WHY: one step often follows the last at once, and the word must not flicker between them. */
+const THINKS_MS = 400
 /** WHY: the shape Orca Chat gives each kind of tool (Orca 1.4.323), drawn as Lucide has it. */
 const ICONS = {
   read: 'M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0M9 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0',
@@ -120,6 +122,18 @@ export function createSteps(side) {
     )
     if (r.open) putDetail(r)
   }
+  /** ADR-0165: the Host said that the last step ended and no word has come: what goes on now is the model's. */
+  function thinks(box, did) {
+    clearTimeout(box.later)
+    if (did.some((x) => x.status === 'running')) {
+      box.rests = 0
+      return false
+    }
+    box.rests ||= box.drawn ? performance.now() : Number.NEGATIVE_INFINITY
+    const left = box.rests + THINKS_MS - performance.now()
+    if (left > 0) box.later = setTimeout(side.transcript.drawThread, left)
+    return left <= 0
+  }
   /**
    * ADR-0163: what the answer did. While it works the last steps stand open; afterwards one line stands for all of them,
    * with what went wrong below it. The line has the place and the height of the one that says it is being read.
@@ -164,7 +178,15 @@ export function createSteps(side) {
     // WHY: once words come, the line under them says that it goes on; this one then says what was done, as in Orca Chat.
     const works = growing && phase !== 'streaming'
     const words = [
-      want ? t.needsYou : works ? t.stepsNow : n === 1 ? t.step : fill(t.steps, { n }),
+      want
+        ? t.needsYou
+        : works
+          ? thinks(box, did)
+            ? t.thinkingNow
+            : t.stepsNow
+          : n === 1
+            ? t.step
+            : fill(t.steps, { n }),
       (want || works) && more && fill(t.stepsMore, { n }),
       !growing && failed && fill(t.stepsFailed, { n: failed }),
       !growing && bad.length > failed && fill(t.stepsDenied, { n: bad.length - failed }),

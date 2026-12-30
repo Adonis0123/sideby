@@ -390,6 +390,17 @@ it('a fork keeps nothing unless it answered to the end, whatever stopped it, and
         [code, '', '', '', ''],
         why,
       )
+      if (code === 'stopped') {
+        let prompt = ''
+        const listens: HostSpawn = async (run) => {
+          prompt = run.input!
+          return { code: 1, stderr: '' }
+        }
+        const next = { chat: chat.id, question: 'and now?', read: 'part' as const }
+        await (await askSide(rt, next, () => {}, { spawn: listens })).done
+        assert.match(prompt, /and now\?/)
+        assert.doesNotMatch(prompt, /I will check|Earlier in this side chat|what runs/)
+      }
       if (code === 'whole-failed')
         assert.match(
           turn.error!.message,
@@ -942,10 +953,13 @@ it('an answer with tools may do no more than its session, now and at its start, 
     t.tell(calls('b0', 'Bash', { command: 'rm a' }), wants('q0', 'b0', 'Bash', { command: 'rm a' }))
     assert.equal((await t.until(() => t.sent[0])).response.response.behavior, 'deny')
     ok()
+    const waited = await quiet
     assert.deepEqual(
-      (await quiet).steps!.map((x) => x.status),
+      waited.steps!.map((x) => x.status),
       ['denied'],
     )
+    assert.ok(waited.waitedMs! >= 20 && waited.waitedMs! < waited.totalMs!, 'the wait is told apart')
+    assert.equal(part.waitedMs, undefined)
     t.sent.length = 0
 
     // WHY: a disk that takes nothing more must not leave the Host waiting for ever.
@@ -1101,13 +1115,21 @@ it('an answer with tools may do no more than its session, now and at its start, 
         const wait = await t.until(
           () => asks() > n && t.said.flatMap((e) => (e.type === 'ask' && e.ask ? [e.ask] : [])).at(-1),
         )
+        if (!i) {
+          // WHY: a wait still open is counted up to when it is read, so a panel opened now shows the right time.
+          skew = 2_000
+          const open = (await getSide(t.rt, slow.chat.id)).turns.at(-1)!.waitedMs!
+          assert.ok(open >= 1_900 && open <= 2_900, `${open}`)
+        }
         await act({ chat: slow.chat.id, turn: slow.turn.id, ask: wait.id, allow: true })
         broken = undefined
         const { behavior } = (await t.until(() => t.sent[0])).response.response
         assert.equal(behavior, decided, `scene ${i}`)
         skew = 0
         ok()
-        await slow.done
+        // WHY: here the clock of the computer jumps by seconds and back; how long something took does not.
+        const { waitedMs = 0, totalMs } = await slow.done
+        assert.ok(waitedMs >= 0 && waitedMs <= totalMs! && totalMs! < 3_000, `${waitedMs} of ${totalMs}`)
         t.sent.length = 0
       }
     } finally {

@@ -279,16 +279,39 @@ export function createFiles(side) {
     bar.setAttribute('aria-valuenow', String(Math.round(x.part * 100)))
     bar.firstChild.style.width = `${Math.round(x.part * 100)}%`
   }
+  function sayBad(bad, s) {
+    const why = `${bad.name ? `${bad.name}: ` : ''}${side.problems.sayWhy(bad)}`
+    if (bad.code !== 'file-too-big') return why
+    const who = side.answerer.answerer(s)
+    // WHY: ADR-0163: with tools the answer can open a file of any size by itself.
+    return `${why}${t.fullStop.slice(1)}${who?.tools ? t.tooBigAsk : who?.images === false ? t.tooBigCut : t.tooBigPart}`
+  }
+  /** WHY: it is about a file that was not added; once the user went on writing or elsewhere it is no news any more. */
+  const forget = (s) => {
+    if (!s?.fileError) return
+    s.fileError = null
+    drawFiles()
+  }
+  let front = null
+  side.on('typed', forget)
+  side.on('tab', (s) => {
+    if (front !== s) forget(front)
+    front = s
+  })
   function drawFiles() {
     const s = current()
     if (!s) return
     const { fileError: bad } = s
-    const key = JSON.stringify([s.uid, s.files.map((x) => [x.key, x.type, x.busy, Boolean(thumbOf(x))]), bad])
+    const said = bad && sayBad(bad, s)
+    const key = JSON.stringify([
+      s.uid,
+      s.files.map((x) => [x.key, x.type, x.busy, Boolean(thumbOf(x))]),
+      said,
+    ])
     if (fileBox._key === key) return
     const moves = fileBox._of === s
     fileBox._key = key
     fileBox._of = s
-    const said = bad && `${bad.name ? `${bad.name}: ` : ''}${side.problems.sayWhy(bad)}`
     const next = el(
       'div',
       { class: 'c-files' },

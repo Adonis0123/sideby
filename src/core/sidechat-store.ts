@@ -119,6 +119,8 @@ export interface SideTurn {
   answer: string
   firstTextMs?: number
   totalMs?: number
+  /** ADR-0163: how much of `totalMs` the answer waited for the user to allow or to say something. */
+  waitedMs?: number
   excerpt?: { entries: number; leftOut: number; matched: number; running: string[] }
   /** WHY: ADR-0156: a fork's usage says how much of it came from the cache. */
   usage?: SideUsage
@@ -197,6 +199,9 @@ type StoredChat = Omit<SideChat, 'keptRev'> & { keptRev?: number } & {
 interface LiveAnswer {
   turn: string
   answer: string
+  /** ADR-0163: the waits that are over; one that is not began at `waitsFrom`, which only the reader can count up to now. */
+  waitedMs?: number
+  waitsFrom?: number
   firstTextMs?: number
   steps?: SideStep[]
   stepsLeftOut?: number
@@ -297,6 +302,7 @@ const isTurn = (v: unknown): v is SideTurn =>
     answer: text,
     firstTextMs: (x) => optional(x, count),
     totalMs: (x) => optional(x, count),
+    waitedMs: (x) => optional(x, count),
     read: (x) => optional(x, (v) => v === 'whole' || v === 'part'),
     tools: (x) => optional(x, flag),
     mode: (x) => optional(x, text),
@@ -388,6 +394,8 @@ const isLive = (v: unknown, turn: string): v is LiveAnswer =>
   shape(v, {
     turn: (x) => x === turn,
     answer: text,
+    waitsFrom: (x) => optional(x, count),
+    waitedMs: (x) => optional(x, count),
     firstTextMs: (x) => optional(x, count),
     steps: (x) => optional(x, isSteps),
     stepsLeftOut: (x) => optional(x, count),
@@ -510,6 +518,10 @@ export class SidechatStore {
         const keeps = alive || last.read !== 'whole' || last.tools === true
         if (live.steps) last.steps = live.steps
         if (live.stepsLeftOut) last.stepsLeftOut = live.stepsLeftOut
+        const open = alive && live.waitsFrom !== undefined ? Date.now() - live.waitsFrom : 0
+        const most = Math.max(0, Date.now() - (Date.parse(last.askedAt) || 0))
+        const waited = Math.min((live.waitedMs ?? 0) + Math.max(0, open), most)
+        if (waited || (alive && live.waitsFrom !== undefined)) last.waitedMs = waited
         if (alive && live.ask) last.ask = live.ask
         last.answer = keeps ? live.answer : ''
         if (keeps && live.firstTextMs !== undefined) last.firstTextMs = live.firstTextMs
@@ -871,7 +883,7 @@ export class SidechatStore {
         if (!kept) return rm(join(dir, name), { force: true })
         const live = gone && own.kind === 'live.json' ? await this.json(join(dir, name)) : undefined
         if (isLive(live, own.key) && live.ask)
-          await this.writeLive(own.id, { ...live, ask: undefined, until: undefined })
+          await this.writeLive(own.id, { ...live, ask: undefined, until: undefined, waitsFrom: undefined })
       }).catch(() => {})
     }
   }
