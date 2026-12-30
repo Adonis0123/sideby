@@ -282,8 +282,9 @@ export function createFiles(side) {
   function sayBad(bad, s) {
     const why = `${bad.name ? `${bad.name}: ` : ''}${side.problems.sayWhy(bad)}`
     if (bad.code !== 'file-too-big') return why
+    const who = side.answerer.answerer(s)
     // WHY: ADR-0163: with tools the answer can open a file of any size by itself.
-    return `${why}${t.fullStop.slice(1)}${side.answerer.answerer(s)?.tools ? t.tooBigAsk : t.tooBigPart}`
+    return `${why}${t.fullStop.slice(1)}${who?.tools ? t.tooBigAsk : who?.images === false ? t.tooBigCut : t.tooBigPart}`
   }
   /** WHY: it is about a file that was not added; once the user went on writing or elsewhere it is no news any more. */
   const forget = (s) => {
