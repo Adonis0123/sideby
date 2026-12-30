@@ -188,7 +188,7 @@ describe('what a Session asks and last said (ADR-0130)', () => {
         true,
         'nor does a listing read before that, or an older mark',
       )
-      await markOpened(state, await list(turn(2)))
+      await markOpened(state, await list(turn(2)), now)
       assert.equal((await list()).unread, false)
 
       const unknown = { status: 'unknown' as const, family: 'claude', sessionId: 's1' }
@@ -202,7 +202,7 @@ describe('what a Session asks and last said (ADR-0130)', () => {
       const past = await list(turn(3.5, { state: 'waiting', read: false }), unknown)
       assert.equal(past.status, 'unknown', 'it went on since')
       assert.deepEqual(await openedBefore(state, [asks]), [])
-      await markOpened(state, asks)
+      await markOpened(state, asks, now)
       assert.deepEqual(await openedBefore(state, [asks]), [asks], 'it still asks, and was looked at')
 
       const chat = async (min: number, t?: OrcaTurn) =>
