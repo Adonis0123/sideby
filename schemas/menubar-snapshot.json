@@ -625,6 +625,11 @@
                       "const": true,
                       "description": "This refresh asked the Host for this account and the answer failed."
                     },
+                    "checkFailed": {
+                      "type": "boolean",
+                      "const": true,
+                      "description": "The last check of this account failed; `tip` says why and what to do."
+                    },
                     "note": {
                       "type": "string",
                       "description": "A no-quota explanation, or an old-reading warning beside the bars."
@@ -1036,6 +1041,11 @@
                               "type": "boolean",
                               "const": true,
                               "description": "This refresh asked the Host for this account and the answer failed."
+                            },
+                            "checkFailed": {
+                              "type": "boolean",
+                              "const": true,
+                              "description": "The last check of this account failed; `tip` says why and what to do."
                             },
                             "note": {
                               "type": "string",

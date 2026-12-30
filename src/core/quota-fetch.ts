@@ -22,7 +22,13 @@ import {
 } from './quota-store.ts'
 import { inCi } from './update.ts'
 
-export type QuotaFetchMode = 'wait' | 'background' | 'force' | 'never'
+/**
+ * `wait`: ask when the kept answer is old, and wait for it (the CLI). `background`: ask when old, but show the kept
+ * answer now (the Panel; with nothing kept it waits a few seconds). `force`: ask now, and wait (a refresh). `never`:
+ * the kept answer only. `look` and `look-background`: as `wait` and `background`, for a user who just opened a view of
+ * the Quota; that counts as use of the login, so an idle Account is asked too (ADR-0167).
+ */
+export type QuotaFetchMode = 'wait' | 'background' | 'look' | 'look-background' | 'force' | 'never'
 
 export interface QuotaAskHint {
   pinned?: boolean
@@ -487,9 +493,12 @@ export async function fetchedQuota(
   const kept = hint.kept !== undefined ? hint.kept : await readQuotaStore(file)
   if (mode === 'never') return kept
   let lastActiveMemo: Promise<number | undefined> | undefined
-  const effectiveHint: QuotaAskHint = hint.lastActive
-    ? { ...hint, lastActive: () => (lastActiveMemo ??= hint.lastActive!()) }
-    : hint
+  const looking = !hint.hidden && (mode === 'look' || mode === 'look-background')
+  const effectiveHint: QuotaAskHint = looking
+    ? { ...hint, lastActive: async () => ctx.now.getTime() }
+    : hint.lastActive
+      ? { ...hint, lastActive: () => (lastActiveMemo ??= hint.lastActive!()) }
+      : hint
   const fq =
     mode === 'force' ? family : await pacedFetch(family, kept, effectiveHint.local, effectiveHint, ctx.now)
   if (mode !== 'force' && localCovers(fq, effectiveHint.local, kept, ctx.now)) return kept
@@ -532,7 +541,7 @@ export async function fetchedQuota(
     ).finally(() => inFlight.delete(file))
     inFlight.set(file, run)
   }
-  if (mode !== 'background') return run
+  if (mode !== 'background' && mode !== 'look-background') return run
   run.catch(() => {})
   if (kept) return noted(file, kept)
   return Promise.race([run, sleep(FIRST_WAIT_MS)]).then((e) => e ?? kept)

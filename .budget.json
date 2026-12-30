@@ -45,7 +45,7 @@
     }
   },
   "tests": {
-    "total": 989,
+    "total": 990,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/leak-check.test.ts": 1,
@@ -224,6 +224,7 @@
       "src/handoff/readers.test.ts": 4,
       "src/menubar/agent.test.ts": 4,
       "src/menubar/hotkey.test.ts": 1,
+      "src/menubar/snapshot.test.ts": 1,
       "src/network/hook.test.ts": 12,
       "src/panel/ai-tasks.test.ts": 8,
       "src/panel/ask-bridge.test.ts": 2,
@@ -930,6 +931,12 @@
         "reason": "relay between Orca and agy: a wrong or orphaned process would bind a Chat to the wrong Account (data write); both reproduce review findings",
         "from": 987,
         "to": 989
+      },
+      {
+        "date": "2026-12-30",
+        "reason": "tests pure logic callable without rendering, and reproduces the card that asked for a refresh that could not help (ADR-0167)",
+        "from": 989,
+        "to": 990
       }
     ]
   },
