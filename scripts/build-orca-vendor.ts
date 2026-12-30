@@ -43,6 +43,7 @@ async function copied(out: Map<string, Uint8Array>): Promise<void> {
       out.set(`${to}/${file}`, await readFile(join(dir, from)))
     out.set(`${to}/VERSION`, Buffer.from(`${name} ${version}\n`))
   }
+  out.set('highlights/load.js', await readFile(join(ROOT, 'scripts/orca-vendor/highlights-load.js')))
 }
 
 async function licences(inputs: string[]): Promise<string> {
