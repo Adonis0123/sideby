@@ -1569,6 +1569,50 @@ test('a choice is kept when it is made and holds in every tab; one that was not 
   assert.equal(side.input.value, 'why?')
   assert.match(who(), /claude:main/)
   assert.match(side.root.querySelector('.c-say').textContent, /was not saved.*option for grok:main/)
+
+  const two = { ...SIDE_ACCOUNTS.accounts[0], ref: 'claude:two', label: 'claude:two' }
+  const pin = { account: 'claude:main', model: 'm1', effort: 'high' }
+  const efforts = ['low', 'high']
+  const list = (id) => ({ ok: true, efforts, models: [{ id, name: id }] })
+  const kept = { account: 'claude:two', model: 'm1', effort: 'high' }
+  const ownModel = "It now uses the account's own default model, it was m1."
+  for (const [has, sent, said, grok] of [
+    ['m1', [kept], '', `${ownModel} Thinking is now Default, it was High.`],
+    [
+      'm2',
+      [kept, { account: 'claude:two', effort: 'high' }],
+      ownModel,
+      'Thinking is now Default, it was High.',
+    ],
+  ]) {
+    const next = await mountSide({
+      accounts: () => ({ ...SIDE_ACCOUNTS, follow, pin, accounts: [...SIDE_ACCOUNTS.accounts, two] }),
+      models: () => list(next.of('models').at(-1).account === 'claude:two' ? has : 'm1'),
+    })
+    const go = async (word) => {
+      const from = next.of('choose').length
+      next.root.querySelector('.c-who').click()
+      await next.wait(300)
+      const rows = next.root.querySelectorAll('.c-pick')
+      rows.find((x) => x.textContent.includes(word)).click()
+      await next.wait(100)
+      next.root.querySelector('.c-who').click()
+      await next.wait(300)
+      const chosen = next.of('choose').map(({ for: _, ...x }) => x)
+      return [chosen.slice(from), next.root.querySelector('.c-say').textContent]
+    }
+    // WHY: the names are read once the field has the focus, by the one request the list would send, and never twice.
+    for (let i = 0; i < 2; i++) for (const fn of next.input.listeners.get('focus')) fn({})
+    await next.tick()
+    assert.deepEqual(next.of('models'), [{ account: 'claude:main' }])
+    next.root.querySelector('.c-who').click()
+    await next.wait(300)
+    assert.equal(next.of('models').length, 1)
+    next.root.querySelector('.c-who').click()
+    await next.wait(300)
+    assert.deepEqual(await go('claude:two'), [sent, said])
+    assert.deepEqual(await go('grok:main'), [[{ account: 'grok:main' }], grok])
+  }
 })
 
 test('“Ask X instead” asks X or nobody (ADR-0161)', async () => {
@@ -1758,6 +1802,8 @@ test('added files go with their question, come back when it was not sent, and a 
   assert.equal(side.of('ask').length, 2, 'nothing is asked while a file is on its way')
   assert.equal(chips(), 4)
   assert.match(side.root.querySelector('.c-files').textContent, /up to 4 files/)
+  for (const fn of side.input.listeners.get('input')) fn({ target: side.input })
+  assert.doesNotMatch(side.root.querySelector('.c-files').textContent, /up to 4 files/)
 
   side.root.querySelector('.c-who').click()
   await side.wait(300)
@@ -2361,8 +2407,16 @@ test('a yes goes once to the request on screen, which no late read brings back, 
     ],
   )
   assert.match(side.root.querySelector('.c-want').textContent, /no longer needs/)
-  hear({ at: 0, text: '', end: { status: 'stopped', length: 0 } })
+  side.input.value = 'and then?'
+  for (const fn of side.input.listeners.get('input')) fn({ target: side.input })
+  const enter = { key: 'Enter', preventDefault() {}, stopPropagation() {} }
+  for (const fn of side.input.listeners.get('keydown')) fn(enter)
+  assert.match(side.root.querySelector('.c-say').textContent, /^Still answering\. Your text is kept/)
+  assert.deepEqual([side.input.value, side.of('ask').length], ['and then?', 1])
+  hear({ at: 0, text: '', end: { status: 'stopped', length: 0, totalMs: 63_000, waitedMs: 60_000 } })
   await side.wait(100)
+  assert.equal(side.root.querySelector('.c-say').textContent, '')
+  assert.match(side.root.querySelector('.c-turn').textContent, /Stopped after 3s/)
   assert.equal(side.root.querySelector('.c-tab.on .c-needs'), null)
   side.root.querySelector('.c-steps-head').click()
   assert.match(side.root.querySelector('.c-steps').textContent, /Took 1 step.*rm notes\.txt.*Stopped/)
@@ -2578,7 +2632,9 @@ test('an account that became another service keeps no model, effort or list of t
     accounts: () => now,
     models: () => ({ ok: true, models: [{ id: 'sonnet' }, { id: 'opus' }], efforts: ['low', 'high'] }),
     ask: (chat) =>
-      refuse ? { ok: false, code: 'cannot-answer', choice: {} } : { ok: true, chat, turn: sideTurn() },
+      refuse
+        ? { ok: false, code: 'cannot-answer', choice: { account: 'claude:two', model: 'own' } }
+        : { ok: true, chat, turn: sideTurn() },
   })
   const press = async (sel, word) => {
     side.root
@@ -2595,6 +2651,10 @@ test('an account that became another service keeps no model, effort or list of t
   await side.send('why?')
   await side.tick()
   assert.match(side.root.querySelector('.c-err').textContent, /Who answers has changed/)
+  assert.match(
+    side.root.querySelector('.c-err').textContent,
+    /model is now Own, it was Sonnet.*Nothing was sent/,
+  )
   assert.doesNotMatch(side.root.querySelector('.c-who').textContent, /High|sonnet/)
   await press('.c-who', '')
   assert.deepEqual(
