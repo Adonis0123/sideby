@@ -2876,54 +2876,180 @@ test('without a last session nothing is read ahead (ADR-0129)', async () => {
 
 const BETA_SESSION = { ...SIDE_SESSION, sessionId: 'b', title: 'Beta' }
 
-test('of two looks at what is in front in Orca only the later one counts, also when it is answered first (ADR-0129)', async () => {
-  const mine = { session: LAST_CHAT.session }
-  // WHY: `by`: what began the older look. `empty`: nothing was asked or typed here, so the view follows by itself.
-  for (const [name, first, by, late, empty] of [
-    ['the second look of an open', { session: null, again: true }, '', BETA_SESSION],
-    ['Refresh', mine, 'refresh', BETA_SESSION],
-    ['Refresh that finds the session on screen', mine, 'refresh', mine.session],
-    ['coming to the panel', mine, 'focus', BETA_SESSION],
-    ['Refresh of an empty side chat, answered first', mine, 'refresh', BETA_SESSION, true],
-  ]) {
-    const [older, newer] = [deferred(), deferred()]
-    let looks = 0
-    const side = await (empty ? mountSide : lastSide)({
-      front: () => [first, older.promise, newer.promise][looks++],
-    })
-    globalThis.document.hasFocus = () => true
-    const come = () => side.windowListeners.get('focus').forEach((fn) => void fn())
-    const { now } = Date
-    try {
-      if (by === 'refresh') side.root.querySelector('.sb-refresh').click()
-      if (by === 'focus') come()
-      await side.tick()
-      // WHY: the panel asks Orca again only 1.5 s after its last look.
-      Date.now = () => now() + 2_000
-      come()
-      await side.tick()
-    } finally {
-      Date.now = now
-    }
-    const lists = side.of('list').length
-    const said = (look, session) => {
-      look.resolve({ session })
-      return side.tick()
-    }
-    if (empty) await said(older, late)
-    await said(newer, OTHER_SESSION)
-    if (!empty) await said(older, late)
-    assert.equal(looks, 3, name)
-    if (!empty) {
-      assert.equal(side.of('list').length - lists, by === 'refresh' ? 1 : 0, name)
-      assert.equal(onSide(side).offer, true, name)
-      assert.match(side.root.querySelector('.c-offer-text').textContent, /Other/, name)
-      side.root.querySelector('.c-offer button').click()
-      await side.tick()
-    }
-    assert.equal(onSide(side).title, 'Other', name)
-    activeCleanup()
+const GAMMA_SESSION = { ...SIDE_SESSION, sessionId: 'g', title: 'Gamma' }
+const RACE_SAYS = ['none', 'same', 'other']
+/**
+ * ADR-0129: looks at what is in front in Orca that overlap. A step is what begins a look (`refresh`, `reopen`, `come`),
+ * `release` for the read an opening waits for, `offer` and `type` for what the user does meanwhile, or `[n, says]`:
+ * the nth look that waits is answered. Another session is Other from the look begun last and Gamma from any before
+ * it. A look no row planned is answered as the last one. Scenes: `read` a side chat with an answer, Beta offered;
+ * `empty` nothing asked or typed; `second` the second look of an open waits; `late` nothing is open and the late look
+ * waits; `overtaken` the first opening waits for a read.
+ */
+async function frontRace(scene, steps) {
+  const [mine, again] = [{ session: LAST_CHAT.session }, { session: null, again: true }]
+  const firsts = { read: [mine, { session: BETA_SESSION }], empty: [mine], 'overtaken, late': [again, again] }
+  const first = firsts[scene] ?? [again]
+  const hold = scene.startsWith('overtaken') ? (scene.endsWith('chat') ? 'show' : 'list') : ''
+  const answers = steps.filter(Array.isArray)
+  const newest = Math.max(...answers.map(([n]) => n))
+  const said = ([n, says]) => ({
+    session: { same: mine.session, other: n === newest ? OTHER_SESSION : GAMMA_SESSION }[says] ?? null,
+  })
+  const [held, opening] = [[], deferred()]
+  let [looks, lists, reads, skew] = [0, 0, 0, 0]
+  const after = (answer) => (hold && !reads++ ? opening.promise.then(() => answer) : answer)
+  const chats = (some) => ({ ok: true, drafts: [], chats: some ? [LAST_CHAT] : [] })
+  const side = await (scene === 'empty' ? mountSide : lastSide)({
+    front: () => {
+      if (looks++ < first.length) return first[looks - 1]
+      if (held.length === answers.length) return said(answers.find(([n]) => n === newest))
+      held.push(deferred())
+      return held.at(-1).promise
+    },
+    list: (_, p) => {
+      if (p.sessionId)
+        return (hold === 'list' ? after : (x) => x)(chats(p.sessionId === 's' && scene !== 'empty'))
+      return chats(!['empty', 'late'].includes(scene) && !(scene === 'overtaken, late' && lists++))
+    },
+    show: () =>
+      (hold === 'show' ? after : (x) => x)({
+        ok: true,
+        chat: { ...LAST_CHAT, turns: [sideTurn({ id: 't9', status: 'done', answer: 'as before' })] },
+      }),
+  })
+  globalThis.document.hasFocus = () => true
+  const tab = (n) => side.root.querySelectorAll('.sb-seg-btn')[n].click()
+  const acts = {
+    refresh: () => side.root.querySelector('.sb-refresh').click(),
+    reopen: () => [0, 3].forEach(tab),
+    // WHY: the panel asks Orca again only 1.5 s after its last look.
+    come: () => {
+      skew += 2_000
+      for (const fn of side.windowListeners.get('focus')) void fn()
+    },
+    release: () => opening.resolve(),
+    offer: () => side.root.querySelector('.c-offer button').click(),
+    type: () => {
+      side.input.value = 'half a question'
+      for (const fn of side.input.listeners.get('input')) fn({ target: side.input })
+    },
   }
+  const { now } = Date
+  Date.now = () => now() + skew
+  let before = 0
+  try {
+    if (scene === 'read') acts.come()
+    await side.tick()
+    before = side.of('list').length
+    for (const step of steps) {
+      if (Array.isArray(step)) held[step[0] - 1].resolve(said(step))
+      else acts[step]()
+      await side.tick()
+    }
+    await side.wait(500)
+  } finally {
+    Date.now = now
+  }
+  // WHY: a Refresh reads the lists of the session on screen again, however late its own look is answered.
+  const reread = side
+    .of('list')
+    .slice(before)
+    .filter((x) => x.sessionId === 's').length
+  const offer = onSide(side).offer && /“(.+)”/.exec(side.root.querySelector('.c-offer-text').textContent)[1]
+  const end = [onSide(side).title ?? '', offer || '', looks - first.length, side.of('ask').length]
+  if (scene === 'read') end.push(reread)
+  activeCleanup()
+  return end.join(' | ')
+}
+
+/**
+ * ADR-0129: the rule, walked over the steps of a row of `read`: the offer at the end, and how often the lists were read
+ * again. An answer counts only while no later look was begun. What Refresh owes stays open until its own answer came
+ * and the newest look was answered.
+ */
+function raceEnd(steps) {
+  const heard = new Set()
+  const last = Math.max(...steps.filter(Array.isArray).map(([n]) => n))
+  let [begun, refresh, open, offer, reread] = [0, 0, false, 'Beta', 0]
+  for (const step of steps) {
+    if (!Array.isArray(step)) {
+      begun++
+      if (step === 'refresh') [refresh, open] = [begun, true]
+      continue
+    }
+    const [n, says] = step
+    heard.add(n)
+    if (n === refresh) reread++
+    if (n === begun)
+      offer = says === 'other' ? (n === last ? 'Other' : 'Gamma') : says === 'same' || open ? '' : offer
+    if (heard.has(refresh) && heard.has(begun)) open = false
+  }
+  return [offer, reread]
+}
+/** WHY: every order in which the looks of `begun` can be begun and answered, each answered after it began; `says` by look. */
+function raceOrders(begun, says, at = 0, waits = []) {
+  if (at === begun.length && !waits.length) return [[]]
+  const on = (now, left) => raceOrders(begun, says, now, left)
+  return [
+    ...(at < begun.length ? on(at + 1, [...waits, at + 1]).map((x) => [begun[at], ...x]) : []),
+    ...waits.flatMap((n) =>
+      on(
+        at,
+        waits.filter((x) => x !== n),
+      ).map((x) => [[n, says[n - 1]], ...x]),
+    ),
+  ]
+}
+
+test('looks at what is in front that overlap end as the one begun last says, whoever is answered first, and an opening that was overtaken begins none (ADR-0129)', async () => {
+  const rows = []
+  const add = (scene, steps, title, offer = '', ...more) =>
+    rows.push([scene, steps, [title, offer, steps.filter(Array.isArray).length, 0, ...more].join(' | ')])
+  // WHY: `[title, offer]` by what the look begun last says: nobody, the session on screen, another one.
+  const row = (scene, steps, ends) => {
+    const answers = steps.filter(Array.isArray).sort(([a], [b]) => a - b)
+    add(scene, steps, ...ends[RACE_SAYS.indexOf(answers.at(-1)[1])])
+  }
+  const both = (begun, a, b) => [
+    [...begun, a, b],
+    [...begun, b, a],
+  ]
+  const starts = ['refresh', 'come']
+  for (const a of RACE_SAYS)
+    for (const b of RACE_SAYS) {
+      for (const older of starts)
+        for (const newer of starts) {
+          for (const steps of raceOrders([older, newer], [a, b]))
+            add('read', steps, 'Mine', ...raceEnd(steps))
+          for (const steps of both([older, newer], [1, a], [2, b]))
+            row('empty', steps, [['Mine'], ['Mine'], ['Other']])
+        }
+      for (const newer of starts)
+        for (const steps of both([newer], [1, a], [2, b]))
+          row('second', steps, [['Mine'], ['Mine'], ['Mine', 'Other']])
+      for (const newer of ['refresh', 'reopen'])
+        for (const steps of both([newer], [1, a], [2, b])) row('late', steps, [[''], ['Mine'], ['Other']])
+      if (a !== 'same' && b !== 'same')
+        for (const steps of raceOrders(['refresh', 'come', 'come'], ['other', a, b]))
+          add('read', steps, 'Mine', ...raceEnd(steps))
+    }
+  for (const b of RACE_SAYS)
+    for (const newer of ['refresh', 'reopen'])
+      for (const steps of both([newer], 'release', [1, b])) {
+        row('overtaken', steps, [['Mine'], ['Mine'], ['Other']])
+        row('overtaken at its chat', steps, [['Mine'], ['Mine'], ['Other']])
+        row('overtaken, late', steps, [[''], ['Mine'], ['Other']])
+      }
+  // WHY: the user opened Beta while Refresh waited: nothing is owed any more.
+  const beta = ['refresh', 'offer', 'type', 'come', [2, 'other'], 'come', [3, 'none'], [1, 'other']]
+  add('read', beta, 'Beta', 'Gamma', 0)
+  const wrong = []
+  for (const [scene, steps, want] of rows) {
+    const got = await frontRace(scene, steps)
+    if (got !== want) wrong.push(`${scene}: ${steps.join(' ')} ends ${got}, not ${want}`)
+  }
+  assert.deepEqual(wrong, [], `${wrong.length} of ${rows.length} rows`)
 })
 
 test('a list opened for the session before does nothing once another session is on screen: every request names the session in the title (ADR-0150)', async () => {
