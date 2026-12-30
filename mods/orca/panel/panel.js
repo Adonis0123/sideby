@@ -17538,8 +17538,9 @@ function createPlaces(side2) {
     if (passing) await lookAgain();
   }
   function readAhead(key, { tabs, on: on2 }) {
-    const [account, sessionId] = key.split(" ");
-    if (!sessionId) return;
+    const cut = key.lastIndexOf(" ");
+    if (cut < 1) return;
+    const [account, sessionId] = [key.slice(0, cut), key.slice(cut + 1)];
     ahead.set("list", ask("list", {}));
     ahead.set(`list ${key}`, ask("list", { account, sessionId }));
     const chat = tabs.includes(on2) ? on2 : tabs.at(-1);

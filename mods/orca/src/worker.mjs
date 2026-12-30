@@ -49,6 +49,7 @@ const MAX_TRANSCRIPT_CACHE = 256
 const MAX_SEEN_CHAT_ORDER = 512
 const MAX_POLL_BACKOFF_STEPS = 4
 const FRESH_SNAPSHOT_MS = 2_500
+const MAX_NOBODY_TABS = 50
 const MAX_LABEL_LEN = 64
 const VALID_STATUSES = new Set(['needs-you', 'busy', 'idle', 'sleeping', 'unknown'])
 const VALID_QUOTA_STATES = new Set(['ok', 'low', 'limited', 'signed-out', 'disabled', 'unknown'])
@@ -4407,8 +4408,8 @@ export default function activate(orca) {
       stale: agent ? rows.length !== 1 : listed.length > rows.length,
     }
   }
-  /** ADR-0129: the tab whose AI no session stood for, also once all of them were read again. */
-  let nobodyIn = ''
+  /** ADR-0129: the tabs whose AI no session stood for, also once all of them were read again. */
+  const nobodyIn = new Set()
   async function frontSide(soon) {
     if (!lastSnapshot) await refresh(false, undefined, false, { joinInFlight: true })
     const front = await lookFront()
@@ -4418,13 +4419,17 @@ export default function activate(orca) {
     let here = await inFront(front)
     if (here.stale) {
       // WHY: reading them all takes 110 ms more, and at every open for an AI that sideby does not list.
-      if (soon && here.none && nobodyIn === tab) return { session: null, again: true }
+      if (soon && here.none && nobodyIn.has(tab)) return { session: null, again: true }
       // WHY: the listing can be older than the program that took over this place.
       await refresh(true, undefined, false, { joinInFlight: true })
       here = await inFront(front)
     }
-    nobodyIn = here.rows.length === 1 ? '' : tab
-    if (here.rows.length !== 1) return { session: null }
+    nobodyIn.delete(tab)
+    if (here.rows.length !== 1) {
+      if (nobodyIn.size >= MAX_NOBODY_TABS) nobodyIn.delete(nobodyIn.values().next().value)
+      nobodyIn.add(tab)
+      return { session: null }
+    }
     const [own] = here.rows
     return {
       session: runningSide((raw) => raw.sessionId === own.sessionId && raw.account === own.account),

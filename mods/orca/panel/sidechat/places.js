@@ -271,8 +271,9 @@ export function createPlaces(side) {
    * restored or saved here: each read waits for the one who would have asked for it, and is dropped when nobody does.
    */
   function readAhead(key, { tabs, on }) {
-    const [account, sessionId] = key.split(' ')
-    if (!sessionId) return
+    const cut = key.lastIndexOf(' ')
+    if (cut < 1) return
+    const [account, sessionId] = [key.slice(0, cut), key.slice(cut + 1)]
     ahead.set('list', ask('list', {}))
     ahead.set(`list ${key}`, ask('list', { account, sessionId }))
     const chat = tabs.includes(on) ? on : tabs.at(-1)

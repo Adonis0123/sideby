@@ -226,6 +226,16 @@ test('only a tab whose AI was looked for in vain is answered at once, until a se
   await worker.request('sessions.refresh')
   now([session('d', 'claude')])
   assert.equal((await soon()).session.sessionId, 'd')
+  await worker.deactivate()
+  // WHY: going to a known session and back is no reason to search for the unknown one again.
+  const tab = { viewMode: 'chat', terminal: 'term_x' }
+  const known = session('k', 'claude', { orcaTerminal: 'term_k' })
+  const both = await mount({ sessions: [known], agent: 'claude', tab })
+  assert.deepEqual(await both.soon(), nobody)
+  tab.terminal = 'term_k'
+  assert.equal((await both.soon()).session.sessionId, 'k')
+  tab.terminal = 'term_x'
+  assert.deepEqual(await both.soon(), { ...nobody, again: true })
 })
 
 test('a Chat in front is a session that runs there, of the AI Orca names', async () => {
