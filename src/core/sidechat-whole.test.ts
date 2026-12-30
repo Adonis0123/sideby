@@ -953,10 +953,13 @@ it('an answer with tools may do no more than its session, now and at its start, 
     t.tell(calls('b0', 'Bash', { command: 'rm a' }), wants('q0', 'b0', 'Bash', { command: 'rm a' }))
     assert.equal((await t.until(() => t.sent[0])).response.response.behavior, 'deny')
     ok()
+    const waited = await quiet
     assert.deepEqual(
-      (await quiet).steps!.map((x) => x.status),
+      waited.steps!.map((x) => x.status),
       ['denied'],
     )
+    assert.ok(waited.waitedMs! >= 20 && waited.waitedMs! < waited.totalMs!, 'the wait is told apart')
+    assert.equal(part.waitedMs, undefined)
     t.sent.length = 0
 
     // WHY: a disk that takes nothing more must not leave the Host waiting for ever.

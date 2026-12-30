@@ -119,6 +119,8 @@ export interface SideTurn {
   answer: string
   firstTextMs?: number
   totalMs?: number
+  /** ADR-0163: how much of `totalMs` the answer waited for the user to allow or to say something. */
+  waitedMs?: number
   excerpt?: { entries: number; leftOut: number; matched: number; running: string[] }
   /** WHY: ADR-0156: a fork's usage says how much of it came from the cache. */
   usage?: SideUsage
@@ -197,6 +199,7 @@ type StoredChat = Omit<SideChat, 'keptRev'> & { keptRev?: number } & {
 interface LiveAnswer {
   turn: string
   answer: string
+  waitedMs?: number
   firstTextMs?: number
   steps?: SideStep[]
   stepsLeftOut?: number
@@ -297,6 +300,7 @@ const isTurn = (v: unknown): v is SideTurn =>
     answer: text,
     firstTextMs: (x) => optional(x, count),
     totalMs: (x) => optional(x, count),
+    waitedMs: (x) => optional(x, count),
     read: (x) => optional(x, (v) => v === 'whole' || v === 'part'),
     tools: (x) => optional(x, flag),
     mode: (x) => optional(x, text),
@@ -388,6 +392,7 @@ const isLive = (v: unknown, turn: string): v is LiveAnswer =>
   shape(v, {
     turn: (x) => x === turn,
     answer: text,
+    waitedMs: (x) => optional(x, count),
     firstTextMs: (x) => optional(x, count),
     steps: (x) => optional(x, isSteps),
     stepsLeftOut: (x) => optional(x, count),
@@ -510,6 +515,7 @@ export class SidechatStore {
         const keeps = alive || last.read !== 'whole' || last.tools === true
         if (live.steps) last.steps = live.steps
         if (live.stepsLeftOut) last.stepsLeftOut = live.stepsLeftOut
+        if (live.waitedMs) last.waitedMs = live.waitedMs
         if (alive && live.ask) last.ask = live.ask
         last.answer = keeps ? live.answer : ''
         if (keeps && live.firstTextMs !== undefined) last.firstTextMs = live.firstTextMs

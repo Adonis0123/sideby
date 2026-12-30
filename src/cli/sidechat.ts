@@ -31,7 +31,7 @@ function turnLine(t: SideTurn): string {
   const whole = t.read === 'whole' ? 'from the whole conversation' : ''
   const by = [t.accountLabel, t.model, t.effort, whole].filter(Boolean).join(' · ')
   if (t.status === 'answering') return c.yellow(`still answering (${by})`)
-  if (t.status === 'done') return c.dim(`${by} · ${sec(t.totalMs)}`)
+  if (t.status === 'done') return c.dim(`${by} · ${sec(t.totalMs && t.totalMs - (t.waitedMs ?? 0))}`)
   if (t.status === 'stopped') return c.yellow(`stopped (${by})`)
   return `${c.red('✗')} ${t.error?.message ?? 'no answer'}`
 }

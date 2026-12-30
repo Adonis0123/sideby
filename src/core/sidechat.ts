@@ -1198,7 +1198,11 @@ async function answer(
     clear()
     cut = false
   }
+  let waited = 0
+  let waits: number | undefined
+  const waitedMs = () => waited + (waits === undefined ? 0 : Date.now() - waits)
   const kept = () => ({
+    ...(waitedMs() ? { waitedMs: waitedMs() } : {}),
     ...(acts.steps.length ? { steps: acts.steps } : {}),
     ...(acts.leftOut ? { stepsLeftOut: acts.leftOut } : {}),
   })
@@ -1235,7 +1239,12 @@ async function answer(
       replied: (ask) => st.replied(chatId, turn.id, ask),
       expire: (ask) => st.expireAsk(chatId, { ...live(), ask: undefined, until: undefined }, ask),
       on: (ask) => on({ type: 'ask', chat: chatId, turn: turn.id, ask }),
-      waiting: (wait) => (wait ? clock.pause() : clock.go()),
+      waiting(wait) {
+        waited = waitedMs()
+        waits = wait ? Date.now() : undefined
+        if (wait) clock.pause()
+        else clock.go()
+      },
     })
   // WHY: ADR-0163: the question goes only after the Host said with which permissions it runs, and each of its turns says so
   // again before a model is asked (`began`), also the one after an empty turn and one that a background command starts. Less
