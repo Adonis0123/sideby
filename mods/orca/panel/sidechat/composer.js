@@ -136,12 +136,8 @@ export function createComposer(side) {
       a && familyBadge(a.family, a.ref),
       a && unseen(`${a.label} `),
       // WHY: beside the tool's own mark the vendor's name only takes the room the version needs.
-      el(
-        'span',
-        { class: 'c-who-name' },
-        a ? a.model.replace(/^claude-/, '') || t.modelDefault : nobody ? t.who : '',
-      ),
-      a?.effort && [unseen(' · '), el('span', { class: 'c-who-model' }, t[a.effort] ?? a.effort)],
+      el('span', { class: 'c-who-name' }, a ? side.who.nameOf(a) || t.modelDefault : nobody ? t.who : ''),
+      a?.effort && [unseen(' · '), el('span', { class: 'c-who-model' }, side.who.shortEffort(a.effort))],
       a && !a.fixed && unseen(` ${a.pinned ? t.pinned : t.following}`),
       el('span', { class: 'c-chev', 'aria-hidden': 'true' }, icon('chevDown', 12)),
     )

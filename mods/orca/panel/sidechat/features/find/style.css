@@ -1,1 +1,98 @@
-/* Classes of this feature start with `f-find-`. */
+/* Classes of this feature start with `f-find-`. Sizes and colours are those of the find bar in Orca Chat (Orca 1.4.323). */
+.f-find-bar {
+  position: absolute;
+  top: 8px;
+  right: 16px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 340px;
+  max-width: calc(100% - 32px);
+  padding: 4px 8px;
+  border: 1px solid var(--sb-border);
+  border-radius: var(--c-r-lg);
+  background: color-mix(in srgb, var(--orca-popover, var(--c-bg)) 95%, transparent);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 10px 24px rgb(0 0 0 / 0.18);
+  color: var(--orca-popover-foreground, var(--c-text));
+  opacity: 0;
+  translate: 0 -4px;
+  pointer-events: none;
+  transition:
+    opacity 150ms var(--c-ease),
+    translate 150ms var(--c-ease);
+}
+
+.f-find-bar.on {
+  opacity: 1;
+  translate: 0 0;
+  pointer-events: auto;
+}
+
+.sb-side .f-find-input {
+  flex: 1;
+  min-width: 0;
+  height: 20px;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
+  font: inherit;
+}
+
+.f-find-input::placeholder {
+  color: var(--c-soft);
+}
+
+.f-find-count {
+  flex-shrink: 0;
+  max-width: 55%;
+  padding: 0 4px;
+  font-size: var(--c-xs);
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  color: var(--c-soft);
+}
+
+.f-find-line {
+  width: 1px;
+  height: 16px;
+  margin: 0 2px;
+  background: var(--sb-border);
+}
+
+.f-find-btn {
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: var(--c-r-md);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.f-find-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.f-find-btn:hover:not(:disabled) {
+  background: var(--c-row-on);
+}
+
+::highlight(sc-find) {
+  background-color: color-mix(in srgb, #facc15 50%, transparent);
+  color: inherit;
+}
+
+::highlight(sc-find-on) {
+  background-color: color-mix(in srgb, #fb923c 60%, transparent);
+  color: inherit;
+}

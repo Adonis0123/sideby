@@ -1,13 +1,72 @@
-.c-model {
+/* WHY: as tall as Orca Chat's with its models listed. The accounts scroll in what is left, so nothing that comes or is chosen resizes it. */
+.c-pop-who {
+  display: flex;
+  flex-direction: column;
+  height: 293px;
+}
+
+.c-pop-who[hidden] {
+  display: none;
+}
+
+.c-pop-who > * {
+  flex: none;
+}
+
+.c-pop-who > .c-who-list {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 36px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.c-who-h {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.c-who-kept {
+  overflow: hidden;
+  opacity: 0;
+  visibility: hidden;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition:
+    opacity 160ms var(--c-ease),
+    visibility 160ms;
+}
+
+.c-who-kept.on {
+  opacity: 1;
+  visibility: inherit;
+}
+
+.c-model,
+.c-own {
   margin: 0;
   padding: 0;
   border-top: 1px solid var(--sb-border);
 }
 
-.c-own {
-  margin: 0;
-  padding: 0;
-  border-top: 1px solid var(--sb-border);
+/* WHY: a share for each, so another model's name moves no level. */
+.c-model:not(.c-read) {
+  display: grid;
+  grid-template-columns: 34% minmax(0, 1fr);
+}
+
+/* WHY: the models open above their button, so neither it nor the levels move from under the pointer. */
+.c-model > .k-fold {
+  grid-area: 1 / 1 / auto / span 2;
+}
+
+.c-pop .c-own {
+  display: flex;
+  align-items: center;
+  min-height: 37px;
+  padding: 0 10px;
 }
 
 .c-field,
@@ -46,16 +105,15 @@
 }
 
 .c-field-value {
-  flex: 1;
   min-width: 0;
   overflow: hidden;
-  text-align: right;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .c-models {
-  max-height: 180px;
+  max-height: 145px;
+  border-bottom: 1px solid var(--sb-border);
   overflow-y: auto;
   scrollbar-width: thin;
 }
@@ -68,6 +126,24 @@
   border: 1px solid var(--sb-input-border);
   border-radius: 6px;
   background: var(--sb-surface);
+}
+
+.c-pop-who .c-note-fit {
+  display: grid;
+  min-height: 0;
+  padding: 0 10px 6px;
+}
+
+.c-note-fit > span {
+  grid-area: 1 / 1;
+}
+
+.c-note-fit > [data-fit] {
+  visibility: hidden;
+}
+
+.c-note-fit > [data-fit]::before {
+  content: attr(data-fit);
 }
 
 .c-effort-fit {
@@ -228,4 +304,26 @@
 
 .c-seg-btn.c-stop:hover {
   background: transparent;
+}
+
+.c-model > .c-field:not(:has(~ .c-effort)) {
+  grid-column: 1 / span 2;
+}
+
+@container panel (max-width: 380px) {
+  .c-model:not(.c-read) {
+    grid-template-columns: 38% minmax(0, 1fr);
+  }
+  .c-model:not(.c-read) > .c-effort > .c-field-name {
+    display: none;
+  }
+  .c-models {
+    max-height: 101px;
+  }
+}
+
+@container panel (max-width: 262px) {
+  .c-model:not(.c-read) > * {
+    grid-column: 1 / span 2;
+  }
 }

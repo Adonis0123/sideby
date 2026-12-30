@@ -2394,7 +2394,7 @@ test('an account that became another service keeps no model, effort or list of t
   await press('.c-who', '')
   await press('.c-pick', 'claude:two')
   await press('.c-seg-btn', 'High')
-  assert.match(side.root.querySelector('.c-who').textContent, /sonnet · High/)
+  assert.match(side.root.querySelector('.c-who').textContent, /Sonnet · High/)
   now = two({ api: true, model: 'own' })
   await side.send('why?')
   await side.tick()

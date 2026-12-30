@@ -100,3 +100,12 @@ orca plugin validate mods/orca --json
 orca plugin check mods/orca --json
 orca plugin test mods/orca --json
 ```
+
+## Third-party code
+
+Answers in Side chat are drawn with the libraries Orca Chat uses, shipped as plain files in `panel/vendor/` with their licences:
+
+- `panel/vendor/highlights/`: [`@pierre/highlights`](https://www.npmjs.com/package/@pierre/highlights) 0.7.0, unchanged (Apache-2.0; `LICENSE.md`, `NOTICE.md`).
+- `panel/vendor/markdown/`: micromark, mdast, remend and a few files of [Orca](https://github.com/stablyai/orca), bundled into one readable file (MIT, remend Apache-2.0; every package and its licence is in `LICENSES.txt`).
+
+`node scripts/build-orca-vendor.ts` in the sideby repository writes both from pinned versions; the bundle's source is in `scripts/orca-vendor/`.

@@ -28,6 +28,12 @@
   transform: none;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .c-pop:is(.up, .down) {
+    transform: none;
+  }
+}
+
 .c-pop-who {
   left: auto;
   width: 416px;

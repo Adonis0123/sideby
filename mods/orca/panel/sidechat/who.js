@@ -1,3 +1,4 @@
+import { modelName } from './names.js'
 import { fill, MOVE_MS, modelsKey, reasonOf, serviceOf } from './rules.js'
 
 const MODELS_WAIT_MS = 150
@@ -22,9 +23,20 @@ export function createWho(side) {
     await Promise.race([ready, new Promise((r) => setTimeout(r, MODELS_WAIT_MS))])
     if (!side.now.shown || current() !== s || side.now.open !== was) return
     side.menus.openPop('who', whoRows(), t.who, true)
-    side.menus.pop.querySelector('.c-pick.on')?.focus({ preventScroll: true })
+    const { pop } = side.menus
+    const list = pop.querySelector('.c-who-list')
+    const on = pop.querySelector('.c-pick.on')
+    if (on) list.scrollTop = Math.max(0, on.offsetTop + on.offsetHeight - list.clientHeight)
+    on?.focus({ preventScroll: true })
     side.composer.tellWho(true)
   }
+  /** WHY: only for the screen: a model is asked for by its id. The Host's own list names it best. */
+  const nameOf = (a, model = a.model) =>
+    models.get(modelsKey(a))?.models?.find((m) => m.id === model)?.title ?? modelName(model)
+  const nameBy = (ref = '', model = '') =>
+    nameOf(side.answerer.accountOf(ref) ?? { ref, family: ref.split(':')[0] }, model)
+  const sayEffort = (effort) => (effort ? (t[effort] ?? t.effortWord[effort] ?? effort) : t.effortDefault)
+  const shortEffort = (effort) => t.effortShort[effort] ?? sayEffort(effort)
   const drawWho = () => side.menus.redraw(whoRows())
   const whyNot = (a) =>
     ({ 'not-signed-in': t.whyLogin, 'no-safe-way': t.whyTool, 'api-unsupported': t.whyCodexApi })[
@@ -74,50 +86,67 @@ export function createWho(side) {
         type: 'button',
         role: 'radio',
         'aria-checked': String(follows),
+        title: t.followNote,
         disabled: !got?.follow && !got?.pin && !set?.pinned,
         // WHY: a choice whose account cannot answer now looks like following, and would come back later.
         onclick: () => side.answerer.choose({ follow: true }),
       },
-      el('span', { class: 'c-item-title' }, t.follow, el('span', { class: 'c-item-why' }, t.followNote)),
-      got?.follow && el('span', { class: 'c-item-side' }, side.answerer.sayModel(got.follow)),
+      el('span', { class: 'c-item-title' }, t.follow, el('span', { class: 'c-item-why' }, t.followShort)),
+      got?.follow && sayFollowed(got.follow),
       el('span', { class: 'c-tick', 'aria-hidden': 'true' }, follows && icon('check', 14)),
     )
     const all = got?.accounts ?? []
+    const kept = Boolean(set?.pinned)
     // WHY: ADR-0150: an API session's own tool is another service too; one that cannot answer stands with its tool.
     const own = (a) => (a.canAnswer ? serviceOf(a) === serviceOf(got.source) : a.family === family)
     const others = all.filter((a) => !own(a))
     return [
-      el('div', { class: 'c-list-h', key: 'h' }, t.who),
-      got?.reason &&
-        !now &&
+      el(
+        'div',
+        { class: 'c-who-list', key: 'who' },
         el(
-          'p',
-          { class: 'c-note warn', key: 'reason' },
-          got.reason.code === 'cannot-answer'
-            ? t.errors.choose[1]
-            : (t.errors[got.reason.code]?.[0] ?? got.reason.message),
+          'div',
+          { class: 'c-list-h c-who-h', key: 'h' },
+          el('span', {}, t.who),
+          // WHY: its room is there before a choice, so choosing moves no row.
+          el(
+            'span',
+            { class: `c-who-kept${kept ? ' on' : ''}`, title: kept ? t.pinnedNote : null },
+            t.keptShort,
+          ),
         ),
-      el(
-        'div',
-        { class: 'c-picks', role: 'radiogroup', 'aria-label': t.who, key: 'list' },
-        follow,
-        all.filter(own).map(row),
-        others.length > 0 && [
-          el('div', { class: 'c-list-h', key: 'other' }, t.otherTools),
-          el('p', { class: 'c-none', key: 'note' }, t.otherNote),
-          others.map(row),
-        ],
-      ),
-      // WHY: the list stands on its lower end, so a note that is there at once throws every row above it up.
-      el(
-        'div',
-        { class: set?.pinned ? 'k-fold open' : 'k-fold', key: 'pinned' },
-        el('div', { class: 'k-fold-in' }, el('p', { class: 'c-none c-kept-note' }, t.pinnedNote)),
+        got?.reason &&
+          !now &&
+          el(
+            'p',
+            { class: 'c-note warn', key: 'reason' },
+            got.reason.code === 'cannot-answer'
+              ? t.errors.choose[1]
+              : (t.errors[got.reason.code]?.[0] ?? got.reason.message),
+          ),
+        el(
+          'div',
+          { class: 'c-picks', role: 'radiogroup', 'aria-label': t.who, key: 'list' },
+          follow,
+          all.filter(own).map(row),
+          others.length > 0 && [
+            el('div', { class: 'c-list-h', key: 'other' }, t.otherTools),
+            el('p', { class: 'c-none', key: 'note' }, t.otherNote),
+            others.map(row),
+          ],
+        ),
+        el('p', { class: 'c-none c-kept-note', key: 'kept' }, t.keptNote),
       ),
       now && modelRows(now),
       now && got.whole && readRows(now, got.whole),
     ].filter(Boolean)
   }
+  const sayFollowed = ({ account, model, effort }) =>
+    el(
+      'span',
+      { class: 'c-item-side', title: side.answerer.sayModel({ model, effort }) },
+      [nameBy(account, model) || t.modelDefault, effort && shortEffort(effort)].filter(Boolean).join(' '),
+    )
   function readRows(now, whole) {
     const can = whole.can && now.ref === whole.account && now.model === whole.model
     const pickRead = (read, label) =>
@@ -141,6 +170,8 @@ export function createWho(side) {
         : now.read === 'whole'
           ? t.readWholeNote
           : t.readPartNote
+    // WHY: the box has the room of the longest one that can stand here, so no control moves when the note changes.
+    const notes = whole.can ? [t.readWholeNote, t.readPartNote, t.noWhole.other] : [note]
     return el(
       'div',
       { class: 'c-model c-read', key: 'read' },
@@ -155,7 +186,12 @@ export function createWho(side) {
           pickRead('part', t.readPart),
         ),
       ),
-      el('p', { class: 'c-note' }, note),
+      el(
+        'p',
+        { class: 'c-note c-note-fit' },
+        notes.map((x) => el('span', { 'aria-hidden': 'true', 'data-fit': x })),
+        el('span', {}, note),
+      ),
     )
   }
   let drag = null
@@ -179,7 +215,7 @@ export function createWho(side) {
       drag.moved = true
       const { at, stop, off } = stopAt(ev)
       if (off) showLevel(track)
-      else showLevel(track, at, stop.textContent)
+      else showLevel(track, at, stop.getAttribute('data-word'))
     },
     // WHY: a press that ends beside the line tells it nothing more, and must not be there for the next one to go on with.
     onpointerleave: () => {
@@ -218,7 +254,7 @@ export function createWho(side) {
     const row = track.parentNode.getBoundingClientRect()
     return { at, stop: stops[Math.round(at)], off: clientY < row.top || clientY > row.bottom }
   }
-  const litStop = () => side.menus.pop.querySelector('.c-stop:focus-visible')?.textContent
+  const litStop = () => side.menus.pop.querySelector('.c-stop:focus-visible')?.getAttribute('data-word')
   /** WHY: without `at` the line says what is chosen, and its word the level the keyboard stands on. */
   function showLevel(track, at, word) {
     const stops = [...track.querySelectorAll('.c-stop')]
@@ -230,7 +266,6 @@ export function createWho(side) {
     const now = track.parentNode.querySelector('.c-effort-now')
     now.textContent = word ?? litStop() ?? now.getAttribute('data-now')
   }
-  const sayEffort = (effort) => (effort ? (t[effort] ?? effort) : t.effortDefault)
   const EFFORTS = ['', 'low', 'medium', 'high', 'xhigh', 'max']
   /** ADR-0150: the efforts a model can be asked with: none where its name already says one. */
   const effortsOf = (got, model) =>
@@ -246,7 +281,7 @@ export function createWho(side) {
     const list = got?.models ?? []
     const efforts = effortsOf(got, now.model)
     const on = efforts.indexOf(now.effort)
-    const word = got ? sayEffort(now.effort) : ''
+    const word = got ? shortEffort(now.effort) : ''
     if (got?.ok && !got.efforts?.length && list.length < 2)
       return el('p', { class: 'c-none c-own', key: 'own' }, t.ownModel)
     const typed = !got?.ok || got.problem || !list.length
@@ -258,6 +293,7 @@ export function createWho(side) {
         {
           class: 'c-field',
           type: 'button',
+          title: now.model || null,
           'aria-expanded': String(side.now.listing),
           onclick: () => {
             side.now.listing = !side.now.listing
@@ -270,12 +306,8 @@ export function createWho(side) {
               }, MOVE_MS + 60)
           },
         },
-        el('span', { class: 'c-field-name' }, t.model),
-        el(
-          'span',
-          { class: 'c-field-value' },
-          list.find((m) => m.id === now.model)?.title ?? (now.model || t.modelDefault),
-        ),
+        el('span', { class: 'c-field-name c-unseen' }, t.model),
+        el('span', { class: 'c-field-value' }, nameOf(now) || t.modelDefault),
         el('span', { class: 'c-chev', 'aria-hidden': 'true' }, icon('chevDown', 11)),
       ),
       el(
@@ -294,13 +326,14 @@ export function createWho(side) {
                   class: `c-item${m.id === now.model ? ' on' : ''}`,
                   key: m.id,
                   type: 'button',
+                  title: m.id,
                   tabindex: side.now.listing ? null : '-1',
                   onclick: () => {
                     const fits = !m.efforts || m.efforts.includes(now.effort)
                     pin({ model: m.id, ...(fits ? {} : { effort: '' }) })
                   },
                 },
-                el('span', { class: 'c-item-title' }, m.title ?? m.id),
+                el('span', { class: 'c-item-title' }, nameOf(now, m.id)),
                 el(
                   'span',
                   { class: 'c-tick', 'aria-hidden': 'true' },
@@ -336,7 +369,7 @@ export function createWho(side) {
           el(
             'span',
             { class: 'c-effort-fit', 'aria-hidden': 'true' },
-            [...new Set([...EFFORTS, ...efforts].map(sayEffort))].map((x) => el('span', { 'data-fit': x })),
+            [...new Set([...EFFORTS, ...efforts].map(shortEffort))].map((x) => el('span', { 'data-fit': x })),
             el('span', { class: 'c-effort-now', 'data-now': word }, litStop() ?? word),
           ),
           el(
@@ -356,18 +389,19 @@ export function createWho(side) {
                   key: e,
                   type: 'button',
                   role: 'radio',
-                  title: t[e] ?? e,
+                  title: sayEffort(e),
+                  'data-word': shortEffort(e),
                   'aria-checked': String(e === now.effort),
                   style: `--c-stop:${i}`,
                   // WHY: the click of a pointer that was dragged; its level has been pressed already.
                   onclick: (ev) => !(ev.detail && drag?.moved) && pin({ effort: e }),
                 },
-                t[e] ?? e,
+                sayEffort(e),
               ),
             ),
           ),
         ),
     )
   }
-  return { openWho, drawWho }
+  return { openWho, drawWho, nameOf, nameBy, shortEffort }
 }

@@ -1,1 +1,262 @@
-/* Classes of this feature start with `f-markdown-`. */
+/* WHY: Orca Chat's values (Orca 1.4.323, MIT): NativeChatMarkdown.tsx, native-chat-markdown.css and the document blocks of comment-markdown. */
+.sb-side {
+  --f-markdown-line: color-mix(in srgb, var(--sb-border) 60%, transparent);
+  --f-markdown-note: #0969da;
+  --f-markdown-tip: #147638;
+  --f-markdown-important: #8250df;
+  --f-markdown-warning: var(--c-warn-base);
+  --f-markdown-warned: var(--c-warn);
+}
+
+:where(html[data-sb-theme="dark"]) .sb-side {
+  --f-markdown-note: #4493f8;
+  --f-markdown-tip: #86efac;
+  --f-markdown-important: #ab7df8;
+  --f-markdown-warned: var(--c-warn-base);
+}
+
+.c-a :is(h1, h2, h3, h4, h5, h6) {
+  margin: 20px 0 10px;
+  font-size: inherit;
+  font-weight: 600;
+}
+
+.c-a :is(h1, h2, h3) {
+  line-height: 1.25;
+}
+
+.c-a h1 {
+  font-size: 1.2857142857em;
+}
+
+.c-a h2 {
+  font-size: 1.1428571429em;
+}
+
+.c-a h3 {
+  font-size: 1.0714285714em;
+}
+
+.c-a :is(h1, h2, h3, h4, h5, h6):first-child {
+  margin-top: 0;
+}
+
+.c-a p {
+  margin: 10px 0;
+}
+
+.c-a p:first-child {
+  margin-top: 0;
+}
+
+.c-a p:last-child {
+  margin-bottom: 0;
+}
+
+.c-a
+  > p[data-bold-line]:where(
+    :not(:first-child, :last-child, :is(h1, h2, h3, h4, h5, h6, [data-bold-line]) + [data-bold-line])
+  ) {
+  margin-top: 20px;
+}
+
+.c-a > p[data-bold-line] + :is(div, blockquote, hr, h1, h2, h3, h4, h5, h6),
+.c-a
+  :is(h1, h2, h3, h4, h5, h6)
+  + :is(.code-wrap, .md-table-wrap, .f-markdown-callout, blockquote, hr, h1, h2, h3, h4, h5, h6) {
+  margin-top: 10px;
+}
+
+.c-a :is(ul, ol) {
+  margin: 10px 0;
+  margin-inline-start: 20px;
+  padding: 0;
+  list-style: disc;
+}
+
+.c-a ol {
+  list-style: decimal;
+}
+
+.c-a li {
+  margin: 0;
+}
+
+.c-a li:not(:last-child) {
+  margin-bottom: 3px;
+}
+
+.c-a li > input {
+  margin: 0;
+  pointer-events: none;
+}
+
+.c-a strong {
+  font-weight: 700;
+}
+
+.c-a :is(h1, h2, h3, h4, h5, h6) strong {
+  color: inherit;
+  font-weight: 600;
+}
+
+.c-a a {
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+  text-underline-offset: 0.25em;
+  overflow-wrap: anywhere;
+}
+
+.c-a a :is(code, strong) {
+  color: inherit;
+}
+
+.c-a a:focus-visible {
+  outline: 2px solid var(--sb-ring);
+  outline-offset: 1px;
+  border-radius: 2px;
+}
+
+.c-a :not(pre) > code {
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.c-a sup {
+  font-size: 0.75em;
+  line-height: 0;
+}
+
+.c-a hr {
+  margin: 16px 0;
+  border-top: 1px solid var(--f-markdown-line);
+}
+
+.c-a blockquote {
+  margin: 12px 0;
+  padding: 0;
+  padding-inline-start: 12px;
+  border: none;
+  border-inline-start: 2px solid color-mix(in srgb, var(--sb-border) 70%, transparent);
+  color: var(--c-soft);
+}
+
+.c-a .md-table-wrap {
+  max-width: 100%;
+  margin: 12px 0;
+  border: 1px solid var(--f-markdown-line);
+  border-radius: var(--c-r-md);
+}
+
+.c-a .md-table {
+  width: auto;
+  min-width: 100%;
+  font-size: 0.9285714286em;
+}
+
+.c-a .md-table :is(th, td) {
+  min-width: 72px;
+  padding: 6px 8px;
+  border-color: color-mix(in srgb, var(--sb-border) 50%, transparent);
+  text-align: start;
+  overflow-wrap: break-word;
+}
+
+.c-a .md-table th {
+  background: color-mix(in srgb, var(--orca-muted, var(--c-accent)) 60%, transparent);
+}
+
+.f-markdown-html {
+  white-space: pre-wrap;
+}
+
+.f-markdown-foot {
+  display: flex;
+  gap: 4px;
+  margin: 10px 0;
+  color: var(--c-soft);
+}
+
+.f-markdown-foot > sup {
+  line-height: inherit;
+}
+
+.f-markdown-foot > div {
+  min-width: 0;
+}
+
+.f-markdown-callout {
+  margin: 12px 0;
+  padding-inline-start: 12px;
+  border-inline-start: 2px solid var(--f-markdown-kind);
+}
+
+.f-markdown-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--f-markdown-words, var(--f-markdown-kind));
+  font-weight: 500;
+}
+
+.f-markdown-callout[data-callout="note"] {
+  --f-markdown-kind: var(--f-markdown-note);
+}
+
+.f-markdown-callout[data-callout="tip"] {
+  --f-markdown-kind: var(--f-markdown-tip);
+}
+
+.f-markdown-callout[data-callout="important"] {
+  --f-markdown-kind: var(--f-markdown-important);
+}
+
+.f-markdown-callout[data-callout="warning"] {
+  --f-markdown-kind: var(--f-markdown-warning);
+  --f-markdown-words: var(--f-markdown-warned);
+}
+
+.f-markdown-callout[data-callout="caution"] {
+  --f-markdown-kind: var(--sb-err);
+}
+
+/* WHY: code with no language has no bar, as in Orca Chat: its buttons come over the code when the pointer or the keyboard is there. */
+.c-a .f-markdown-bare {
+  position: relative;
+}
+
+.f-markdown-bare > .code-bar {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  height: 24px;
+  padding: 0;
+}
+
+.c-a .f-markdown-bare > pre {
+  margin-right: 68px;
+  padding: 12px 6px 12px 12px;
+}
+
+@media (hover: hover) {
+  .f-markdown-bare > .code-bar {
+    opacity: 0;
+    transition: opacity 150ms var(--c-ease);
+  }
+  .f-markdown-bare:is(:hover, :focus-within) > .code-bar {
+    opacity: 1;
+  }
+}
+
+.f-markdown-t {
+  color: var(--hls-light, inherit);
+  font-style: var(--hls-light-font-style, inherit);
+  font-weight: var(--hls-light-font-weight, inherit);
+  text-decoration: var(--hls-light-text-decoration, inherit);
+}
+
+:where(html[data-sb-theme="dark"]) .f-markdown-t {
+  color: var(--hls-dark, inherit);
+  font-style: var(--hls-dark-font-style, inherit);
+  font-weight: var(--hls-dark-font-weight, inherit);
+  text-decoration: var(--hls-dark-text-decoration, inherit);
+}

@@ -1,15 +1,20 @@
 import { sidePhase } from '../shared.js'
 import { COMES } from './answer.js'
 import { FIX, fill, isDraft, SAID_MS } from './rules.js'
+import { SIDE_TEXT } from './text.js'
 
 // WHY: measured first text of these tools is 12 to 16 s, a whole answer up to 52 s (spec §3.64).
 const SLOW_TOOLS = ['grok', 'agy']
-const END_PX = 32
+/** WHY: as in Orca Chat (Orca 1.4.323) the end is followed again from this near, and the button to it shows from that far. */
+const NEAR_PX = 4
+const FAR_PX = 48
+const MINUTE = 60
+const toGo = (x) => x.scrollHeight - x.clientHeight - x.scrollTop
 
 export function createTranscript(side) {
   const { el, text: t, familyName, morph, familyBadge, openHistory, copyText } = side.host
   const { subject, current, chats, calm, look, ask } = side.state
-  const { icon, iconAct, copyShown, clockOf, seconds, actions, textButton, commandBox } = side.kit
+  const { icon, iconAct, copyShown, actions, textButton, commandBox } = side.kit
   const thread = el('div', { class: 'c-thread', role: 'log', tabindex: '-1', 'aria-live': 'off' })
   const newest = el(
     'button',
@@ -19,6 +24,8 @@ export function createTranscript(side) {
       tabindex: '-1',
       title: t.newest,
       'aria-label': t.newest,
+      // WHY: a press here must not take the focus from the question being typed.
+      onmousedown: (ev) => ev.preventDefault(),
       onclick: () => toEnd(true),
     },
     icon('down', 16),
@@ -30,6 +37,38 @@ export function createTranscript(side) {
     el('span', { class: 'c-spin', 'aria-hidden': 'true' }),
     el('p', { class: 'state-desc' }, t.looking),
   )
+
+  const place = t === SIDE_TEXT.zh ? 'zh-CN' : []
+  const timeAs = (more) => new Intl.DateTimeFormat(place, { hour: 'numeric', minute: '2-digit', ...more })
+  const timeToday = timeAs()
+  const timeOfDay = timeAs({ month: 'short', day: 'numeric' })
+  const timeOfYear = timeAs({ year: 'numeric', month: 'short', day: 'numeric' })
+  const timeWhole = new Intl.DateTimeFormat(place, { dateStyle: 'full', timeStyle: 'long' })
+  /** WHY: a time alone reads as today's, so an older one says its day; the whole date is its name and its tip. */
+  function timeOf(at) {
+    const when = new Date(at || Number.NaN)
+    if (Number.isNaN(when.getTime())) return null
+    const now = new Date()
+    const before = new Date(now)
+    before.setDate(now.getDate() - 1)
+    const is = (day) => when.toDateString() === day.toDateString()
+    const short = is(now)
+      ? timeToday.format(when)
+      : is(before)
+        ? fill(t.yesterday, { time: timeToday.format(when) })
+        : (when.getFullYear() === now.getFullYear() ? timeOfDay : timeOfYear).format(when)
+    const whole = timeWhole.format(when)
+    return el(
+      'time',
+      { class: 'c-time', key: 'time', datetime: when.toISOString(), title: whole, 'aria-label': whole },
+      short,
+    )
+  }
+  function lasted(ms) {
+    const all = Math.max(0, Math.floor(ms / 1000))
+    const [s, m, h] = [all % MINUTE, Math.floor(all / MINUTE) % MINUTE, Math.floor(all / MINUTE ** 2)]
+    return fill(h ? t.lastedHours : m ? t.lastedMinutes : t.lastedSeconds, { s, m, h })
+  }
 
   /** ADR-0150: one question with its answer. It stays on the page and is changed in place, so a long answer is not built again. */
   function turnView() {
@@ -62,14 +101,49 @@ export function createTranscript(side) {
     return v
   }
 
-  function lineOf(turn, phase) {
+  const familyOf = (turn) => side.answerer.accountOf(turn.account)?.family ?? turn.account?.split(':')[0]
+  /**
+   * WHY: only what the panel was told: sideby has the question, or it has not yet. Whether the AI is starting or thinking
+   * is in no event, so neither is said.
+   */
+  function stageOf(s, turn) {
+    if (side.asking.stoppingNow(s)) return t.stopping
+    const tool = familyName(familyOf(turn))
+    if (turn.sending) return tool ? fill(t.sendingTo, { tool }) : t.sendingNow
+    return tool ? fill(t.waitingFor, { tool }) : t.waitingNow
+  }
+  function lineOf(s, turn, phase) {
     const tool = (turn.excerpt?.running ?? []).join(', ')
-    if (phase === 'reading') return tool ? `${t.reading} · ${fill(t.runningTool, { tool })}` : t.reading
+    if (phase === 'reading')
+      return tool ? `${stageOf(s, turn)} · ${fill(t.runningTool, { tool })}` : stageOf(s, turn)
     if (phase === 'slow') {
-      const family = side.answerer.accountOf(turn.account)?.family
+      if (side.asking.stoppingNow(s)) return t.stopping
+      const family = familyOf(turn)
       return SLOW_TOOLS.includes(family) ? fill(t.slowTool, { tool: familyName(family) }) : t.slow
     }
     return tool ? fill(phase === 'streaming' ? t.runningTool : t.ranTool, { tool }) : ''
+  }
+
+  /** WHY: as in Orca Chat the clock begins when the question was taken, and goes on until the last word is shown. */
+  function tookOf(v, turn, growing) {
+    if (growing) return turn.sending ? '' : fill(t.workingFor, { time: lasted(Date.now() - v.since) })
+    if (!(turn.totalMs > 0)) return ''
+    const said = { stopped: t.stoppedAfter, failed: t.failedAfter }[turn.status] ?? t.workedFor
+    return fill(said, { time: lasted(Math.max(1000, turn.totalMs)) })
+  }
+  let ticking = null
+  /** WHY: one timer for the one answer that can be growing here; it changes two texts and draws nothing. */
+  function tick(s) {
+    clearTimeout(ticking)
+    const v = [...s.turns.values()].find((x) => x.again)
+    if (!v || !side.now.shown || side.now.inView !== s) return
+    ticking = setTimeout(
+      () => {
+        v.again?.()
+        tick(s)
+      },
+      1000 - ((Date.now() - v.since) % 1000),
+    )
   }
 
   function putTurn(s, v, turn, isLast) {
@@ -85,11 +159,14 @@ export function createTranscript(side) {
       v.q.replaceChildren(...items, turn.question.trim())
     }
     v.question = turn.question
-    if (v.at !== turn.askedAt) {
-      v.at = turn.askedAt
+    const at = `${turn.askedAt} ${new Date().toDateString()}`
+    if (v.at !== at) {
+      v.at = at
       v.asked.querySelector('time')?.remove()
-      v.asked.append(...[clockOf(turn.askedAt)].filter(Boolean))
+      v.asked.append(...[timeOf(turn.askedAt)].filter(Boolean))
     }
+    // WHY: sideby writes the question down a moment after it was sent; the clock must not go back then.
+    v.since = Math.min(v.since ?? Number.POSITIVE_INFINITY, Date.parse(turn.askedAt) || Date.now())
     v.node.classList.toggle('growing', growing)
     const from = side.answerer.accountOf(turn.account)
     morph(
@@ -101,15 +178,28 @@ export function createTranscript(side) {
         el('span', { class: 'c-by-name' }, turn.accountLabel ?? ''),
         el(
           'span',
-          { class: 'c-by-model' },
-          [turn.model, growing ? '' : seconds(turn.totalMs)].filter(Boolean).join(' · '),
+          { class: 'c-by-model', title: turn.model || null },
+          side.who.nameBy(turn.account, turn.model),
         ),
+        el('span', { class: 'c-by-time' }, tookOf(v, turn, growing)),
       ),
     )
-    const line = lineOf(turn, phase)
-    v.line.hidden = !line
-    if (v.said.textContent !== line) v.said.textContent = line
-    v.line.classList.toggle('wait', phase === 'reading' || phase === 'slow')
+    const putLine = () => {
+      const line = lineOf(s, turn, phase)
+      v.line.hidden = !line
+      if (v.said.textContent !== line) v.said.textContent = line
+    }
+    const waits = phase === 'reading' || phase === 'slow'
+    // WHY: as in Orca Chat each stage of the wait is also read out; the line under an old question is not.
+    v.line.setAttribute('aria-live', waits ? 'polite' : 'off')
+    putLine()
+    v.again = growing
+      ? () => {
+          v.by.querySelector('.c-by-time').textContent = tookOf(v, turn, growing)
+          putLine()
+        }
+      : null
+    v.line.classList.toggle('wait', waits)
     const about = { phase, growing, isLast }
     morph(
       v.tail,
@@ -125,8 +215,13 @@ export function createTranscript(side) {
   row(
     'now',
     10,
-    (_s, _turn, { phase }) =>
-      phase === 'streaming' && el('div', { class: 'c-line wait', key: 'now' }, el('span', null, t.answering)),
+    (s, _turn, { phase }) =>
+      phase === 'streaming' &&
+      el(
+        'div',
+        { class: 'c-line wait', key: 'now' },
+        el('span', null, side.asking.stoppingNow(s) ? t.stopping : t.answering),
+      ),
   )
   // WHY: below the answer, so an answer that ends moves none of its lines.
   row(
@@ -220,7 +315,7 @@ export function createTranscript(side) {
   side.add('act', {
     id: 'time',
     order: 90,
-    draw: (_s, turn) => clockOf(turn.askedAt && Date.parse(turn.askedAt) + (turn.totalMs ?? 0)),
+    draw: (_s, turn) => timeOf(turn.askedAt && Date.parse(turn.askedAt) + (turn.totalMs ?? 0)),
   })
 
   /** WHY: an example is a whole question of its own; beside words or files it could only replace or leave them out. */
@@ -374,7 +469,8 @@ export function createTranscript(side) {
       thread.scrollTop = s.stick ? thread.scrollHeight : (s.top ?? 0)
       if (old) crossFade(old, top, side.now.parting)
     } else if (s.stick) toEnd(false)
-    newest.classList.toggle('on', !s.stick)
+    offerEnd()
+    tick(s)
     side.sync.watch(s)
     look(s.id)
     if (came) side.tell('tab', s)
@@ -403,6 +499,20 @@ export function createTranscript(side) {
     thread.scrollTo({ top: thread.scrollHeight, behavior: byUser && !calm() ? 'smooth' : 'instant' })
   }
 
+  const offerEnd = () =>
+    newest.classList.toggle('on', Boolean(thread._of && !thread._of.stick && toGo(thread) > FAR_PX))
+  /** WHY: an answer that grows goes to the end with every step, so waiting for the scroll event would pull back a small move up. */
+  function leave() {
+    if (!thread._of?.stick) return
+    thread._of.stick = false
+    offerEnd()
+  }
+  /** WHY: a box within the thread that can still go up itself takes the wheel; the thread stays where it is. */
+  function movesThread(at) {
+    for (let x = at; x && x !== thread; x = x.parentElement) if (x.scrollTop > 0) return false
+    return thread.scrollTop > 0
+  }
+
   let frame = 0
   /** WHY: pieces of several answers can come within one frame; the page is drawn once for all of them. */
   function drawSoon() {
@@ -428,14 +538,38 @@ export function createTranscript(side) {
     }, SAID_MS)
   }
   function wire() {
+    let was = {}
     thread.addEventListener('scroll', () => {
       const s = thread._of
       if (!s) return
-      // WHY: only going up means the user reads elsewhere; a box growing below also leaves the end for a frame.
-      const up = thread.scrollTop < (s.top ?? 0)
-      if (up || !s.stick) s.stick = thread.scrollHeight - thread.scrollTop - thread.clientHeight < END_PX
-      s.top = thread.scrollTop
-      newest.classList.toggle('on', !s.stick)
+      const { scrollTop: top, scrollHeight, clientHeight } = thread
+      const left = toGo(thread)
+      // WHY: only going up in a thread of the same size means the user reads elsewhere; a box growing below also leaves the end.
+      const up = top < was.top && scrollHeight === was.scrollHeight && clientHeight === was.clientHeight
+      if (s.stick ? up && left > NEAR_PX : left <= NEAR_PX && !(left > was.left)) s.stick = !s.stick
+      was = { top, left, scrollHeight, clientHeight }
+      s.top = top
+      offerEnd()
+    })
+    const passive = { passive: true }
+    thread.addEventListener(
+      'wheel',
+      (ev) => ev.deltaY < 0 && !ev.ctrlKey && movesThread(ev.target) && leave(),
+      passive,
+    )
+    // WHY: a press on the scrollbar and a finger say no direction; they count once the end is out of reach.
+    const pulled = () => toGo(thread) > NEAR_PX && leave()
+    thread.addEventListener('touchmove', pulled, passive)
+    thread.addEventListener('pointerdown', (ev) => ev.target === thread && pulled())
+    thread.addEventListener('keydown', (ev) => {
+      if (ev.altKey || ev.ctrlKey || ev.metaKey) return
+      // WHY: the browser would go to where the end was when the key went down, and a growing answer has left that by then.
+      if (ev.key === 'End' && !ev.shiftKey) {
+        ev.preventDefault()
+        return toEnd(true)
+      }
+      const up = ['ArrowUp', 'PageUp', 'Home'].includes(ev.key) && !ev.shiftKey
+      if ((up || (ev.key === ' ' && ev.shiftKey && ev.target === thread)) && movesThread(ev.target)) leave()
     })
   }
   return { thread, newest, drawThread, toEnd, drawSoon, copyAnswer, drawExamples, wire }

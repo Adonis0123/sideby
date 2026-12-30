@@ -71,7 +71,7 @@ export function createAnswer(side) {
       v.shown = text.length
     } else if (text.length > from.length) v.arrivals.push({ from: from.length, to: text.length, at: now })
     if (v.shown < text.length) return step(v)
-    putAnswer(v, text, growing)
+    draw(v, text, growing)
     if (from !== text || atOnce) v.length = v.answer.textContent.length
   }
   /** WHY: a fade starts again whenever its node is moved or hidden, so a word that has come keeps nothing of it. */
@@ -84,7 +84,7 @@ export function createAnswer(side) {
   const settleAll = (s) => s?.turns.forEach(settle)
   function step(v) {
     const now = performance.now()
-    if (v.stepping && now - v.stepped < REVEAL_STEP_MS) return
+    if (v.stepping && now - v.stepped < Math.max(REVEAL_STEP_MS, v.pace ?? 0)) return
     v.stepped = now
     let at = v.arrivals[0]?.from ?? v.source.length
     let due = v.shown
@@ -101,7 +101,7 @@ export function createAnswer(side) {
     if (shown > v.shown) {
       v.shown = shown
       const all = shown === v.source.length
-      putAnswer(v, v.source.slice(0, shown), v.growing || !all)
+      draw(v, v.source.slice(0, shown), v.growing || !all, !still)
       if (still) v.length = v.answer.textContent.length
       else fade(v, now)
       if (side.transcript.thread._of?.stick) side.transcript.toEnd(false)
@@ -180,5 +180,10 @@ export function createAnswer(side) {
       v.answer.append(block.node)
     }
   }
-  return { blocksOf, takeAnswer, settleAll }
+  /** WHY: a feature can draw answers its own way; `comes` is said when what is new fades in. */
+  let draw = putAnswer
+  const drawWith = (its) => {
+    draw = its
+  }
+  return { blocksOf, takeAnswer, settleAll, drawWith }
 }

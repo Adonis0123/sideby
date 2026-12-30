@@ -16,5 +16,5 @@
     "noEmit": true
   },
   "include": ["src", "testing", "scripts"],
-  "exclude": ["src/panel/client"]
+  "exclude": ["src/panel/client", "scripts/orca-vendor"]
 }

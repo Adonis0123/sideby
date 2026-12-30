@@ -1,1 +1,32 @@
-export default { en: {}, zh: {} }
+export default {
+  en: {
+    sendingTo: 'Sending to {tool}…',
+    sendingNow: 'Sending your question…',
+    waitingFor: 'Waiting for {tool}…',
+    waitingNow: 'Waiting for the answer…',
+    workingFor: 'Working for {time}',
+    workedFor: 'Worked for {time}',
+    stoppedAfter: 'Stopped after {time}',
+    failedAfter: 'Failed after {time}',
+    lastedSeconds: '{s}s',
+    lastedMinutes: '{m}m {s}s',
+    lastedHours: '{h}h {m}m {s}s',
+    yesterday: 'Yesterday {time}',
+    toTop: 'Scroll to the start of this answer',
+  },
+  zh: {
+    sendingTo: '正在发送给 {tool}…',
+    sendingNow: '正在发送你的问题…',
+    waitingFor: '正在等待 {tool}…',
+    waitingNow: '正在等待回答…',
+    workingFor: '已工作 {time}',
+    workedFor: '工作了 {time}',
+    stoppedAfter: '{time} 后停止',
+    failedAfter: '{time} 后失败',
+    lastedSeconds: '{s} 秒',
+    lastedMinutes: '{m} 分 {s} 秒',
+    lastedHours: '{h} 小时 {m} 分 {s} 秒',
+    yesterday: '昨天 {time}',
+    toTop: '回到这条回答的开头',
+  },
+}

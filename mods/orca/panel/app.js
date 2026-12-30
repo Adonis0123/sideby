@@ -2025,7 +2025,7 @@ function buildShell() {
     sessions: () => state.snapshot.sessions,
     openHistory: () => setMode('history'),
     openLink: (href) => {
-      if (/^https?:\/\//i.test(href)) void orca?.shell?.openExternal?.(href)
+      if (/^(https?:\/\/|mailto:)/i.test(href)) void orca?.shell?.openExternal?.(href)
     },
     // ADR-0150, §3.64 item 19: the conversation in the reader can be quoted too.
     reading: (at) => {
