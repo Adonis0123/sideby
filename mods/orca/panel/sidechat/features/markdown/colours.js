@@ -16,22 +16,11 @@ let tries = 0
 let failedAt = 0
 
 async function read() {
-  const at = '../../../vendor/highlights/'
-  const wasm = async () => {
-    const got = await fetch(new URL(`${at}highlights.wasm`, import.meta.url))
-    if (!got.ok) throw new Error(String(got.status))
-    return WebAssembly.compile(await got.arrayBuffer())
-  }
-  const [core, light, dark, module] = await Promise.all([
-    import('../../../vendor/highlights/core.js'),
-    import('../../../vendor/highlights/themes/light-plus.js'),
-    import('../../../vendor/highlights/themes/dark-plus.js'),
-    wasm(),
-  ])
-  core.init(module)
+  const { load } = await import('../../../vendor/highlights/load.js')
+  const { core, light, dark } = await load()
   // WHY: every sign carries the colour of both themes and the style sheet takes one, so a change of Orca's theme needs no script.
   const options = {
-    themes: { light: light.default, dark: dark.default },
+    themes: { light, dark },
     defaultColor: false,
     tokenizeMaxLineLength: LONGEST_LINE,
   }

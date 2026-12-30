@@ -18,6 +18,8 @@ export function createHistory(side) {
     )
   function chatRows() {
     const sub = subject()
+    // WHY: a closed list keeps its rows while it fades; they act only for the session they were drawn for.
+    const still = () => subject() === sub
     const rows = side.places.chatsOf(side.now.at)
     const none = rows.length
       ? []
@@ -43,6 +45,7 @@ export function createHistory(side) {
                 title: c.title,
                 'aria-current': sub.on === c.id ? 'true' : null,
                 onclick: () => {
+                  if (!still()) return
                   if (!isOpen) sub.tabs.push(c.id)
                   side.menus.closePop()
                   side.places.pick(c.id)
@@ -95,7 +98,7 @@ export function createHistory(side) {
                     class: 'btn btn-sm c-danger',
                     type: 'button',
                     key: 'yes',
-                    onclick: () => void remove(c.id),
+                    onclick: () => still() && void remove(c.id),
                   },
                   t.remove,
                 ),

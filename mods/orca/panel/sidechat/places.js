@@ -17,6 +17,8 @@ export function createPlaces(side) {
     ask,
     answering,
     current,
+    ahead,
+    taken,
   } = side.state
 
   function pick(id) {
@@ -139,7 +141,7 @@ export function createPlaces(side) {
     if (!subjects.has(key)) {
       // WHY: the accounts take 160 ms more and only fill a line that is already there.
       void side.answerer.readAnswerers(session)
-      const got = await ask('list', session)
+      const got = await (taken(`list ${key}`) ?? ask('list', session))
       if (mine !== turnTo) return
       if (still?.() === false) return offered(session)
       if (!got.ok) {
@@ -183,6 +185,8 @@ export function createPlaces(side) {
     side.now.trouble = null
     pendingSession = null
     side.now.looking = false
+    // WHY: a menu the user opened while this session was read is one of the session before.
+    if (!here) side.menus.dropPop()
     side.now.at = key
     remember()
     side.shell.draw()
@@ -235,9 +239,11 @@ export function createPlaces(side) {
 
   /** ADR-0150: sessions with side chats that no row of the panel stands for now, so they are found from either list. */
   const ended = () =>
-    [...new Map([...chats.values()].map((c) => [keyOf(c.session), c.session])).values()].filter(
-      (s) => !side.tabs.rowOf(s),
-    )
+    side.host.sessionsRead()
+      ? [...new Map([...chats.values()].map((c) => [keyOf(c.session), c.session])).values()].filter(
+          (s) => !side.tabs.rowOf(s),
+        )
+      : []
 
   /** ADR-0150: nothing asked, typed or opened: only then may the view follow the AI in front in Orca by itself. */
   const idle = () => {
@@ -248,8 +254,36 @@ export function createPlaces(side) {
   /** ADR-0150: the tab was opened or refreshed: the AI in front in Orca is what the user means, unless they are reading here. */
   async function start() {
     const mine = ++turnTo
-    const { session } = await ask('front', {})
-    if (mine !== turnTo) return
+    const [last, was] = (!side.now.at && Object.entries(kept().tabs).at(-1)) || []
+    // WHY: ADR-0129: the quick answer is asked for only with a side chat to open meanwhile; else it would only end the search.
+    const early = last && readAhead(last, was)
+    try {
+      const { session } = await ask('front', early ? { soon: true } : {})
+      if (mine !== turnTo) return
+      // WHY: what was read for another session, or for want of one, is not needed any more.
+      if (session && keyOf(session) !== last) ahead.clear()
+      await open(session, last)
+    } finally {
+      ahead.clear()
+    }
+  }
+  /**
+   * ADR-0129: what the last session's side chat needs, read while Orca is asked what is in front. Nothing of it is drawn,
+   * restored or saved here: each read waits for the one who would have asked for it, and is dropped when nobody does.
+   * Gives the side chat that is read, if there is one.
+   */
+  function readAhead(key, { tabs, on }) {
+    const cut = key.lastIndexOf(' ')
+    if (cut < 1) return
+    const [account, sessionId] = [key.slice(0, cut), key.slice(cut + 1)]
+    ahead.set('list', ask('list', {}))
+    ahead.set(`list ${key}`, ask('list', { account, sessionId }))
+    const chat = tabs.includes(on) ? on : tabs.at(-1)
+    if (chat) ahead.set(`show ${chat}`, ask('show', { chat }))
+    return chat
+  }
+  /** ADR-0129: with nobody in front, also when the worker only says so of a tab it searched in vain before, the last session opens. */
+  async function open(session, last) {
     if (session && keyOf(session) === side.now.at) return openSubject(session)
     if (session && idle()) return openSubject(session, idle, true)
     if (side.now.at) {
@@ -262,10 +296,10 @@ export function createPlaces(side) {
       side.composer.takeFocus()
       return
     }
+    const mine = turnTo
     const got = await side.sync.readEnded()
     if (mine !== turnTo) return
     // WHY: a panel that was closed opens where it was left.
-    const last = Object.keys(kept().tabs).at(-1)
     const before = got.chats?.find((c) => keyOf(c.session) === last)?.session
     if (before) return openSubject(before)
     side.now.looking = false

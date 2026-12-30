@@ -15,7 +15,7 @@ const STAGE_MS = 400
 const toGo = (x) => x.scrollHeight - x.clientHeight - x.scrollTop
 
 export function createTranscript(side) {
-  const { el, text: t, familyName, morph, familyBadge, openHistory, copyText } = side.host
+  const { el, text: t, familyName, morph, familyBadge, openHistory, copyText, sessionsRead } = side.host
   const { subject, current, chats, calm, look, ask, over } = side.state
   const { icon, iconAct, copyShown, actions, textButton, commandBox, grow } = side.kit
   const thread = el('div', { class: 'c-thread', role: 'log', tabindex: '-1', 'aria-live': 'off' })
@@ -500,7 +500,7 @@ export function createTranscript(side) {
       thread._of = null
       side.answer.settleAll(side.now.inView)
       side.now.inView = null
-      if (side.now.trouble || !side.now.looking)
+      if (side.now.trouble || (!side.now.looking && sessionsRead()))
         thread.replaceChildren(side.now.trouble ? troubleView() : chooseView())
       else if (thread.firstElementChild !== lookView) thread.replaceChildren(lookView)
       newest.classList.remove('on')

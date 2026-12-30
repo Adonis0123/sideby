@@ -279,6 +279,7 @@ async function build(d: LocalDirs): Promise<{ stage: string; id: string; commit:
     const { renderOrcaPanelShared } = await import('./build-orca-panel.ts')
     await mkdir(join(stage, 'mods', 'orca', 'panel'), { recursive: true })
     await writeFile(join(stage, 'mods', 'orca', 'panel', 'shared.js'), renderOrcaPanelShared(), 'utf8')
+    await (await import('./build-orca-bundle.ts')).writeOrcaBundle(join(stage, 'mods', 'orca', 'panel'))
     await stageRuntimeDeps(ROOT, stage)
     const commit = await git(['rev-parse', '--short', 'HEAD']).catch(() => '')
     const dirty = (await git(['status', '--porcelain']).catch(() => '')) !== ''

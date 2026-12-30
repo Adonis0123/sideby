@@ -23,10 +23,15 @@ import { createTabs } from './tabs.js'
 import { createTranscript } from './transcript.js'
 import { createWho } from './who.js'
 
-export function createSideView({ reading = () => null, openReading = () => {}, ...given }) {
+export function createSideView({
+  reading = () => null,
+  openReading = () => {},
+  sessionsRead = () => true,
+  ...given
+}) {
   const side = {
     ...createRegistry(),
-    host: { ...given, reading, openReading },
+    host: { ...given, reading, openReading, sessionsRead },
     now: {
       at: '',
       shown: false,

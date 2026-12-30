@@ -26,6 +26,12 @@ export function createMenus(side) {
     side.tabs.drawStrip()
     for (const menu of side.all('menu')) menu.closed?.()
   }
+  /** ADR-0150: another session took the screen: the menu fades as ever, and nothing in it can be used meanwhile. */
+  function dropPop() {
+    if (!side.now.open) return
+    closePop()
+    pop.inert = true
+  }
   function placePop() {
     if (!side.now.open) return
     const { under = () => side.tabs.bar, over, align } = side.get('menu', side.now.open.kind) ?? {}
@@ -44,6 +50,7 @@ export function createMenus(side) {
     clearTimeout(hideTimer)
     side.now.open = { kind, anchor: document.activeElement }
     if (!pop.parentNode) side.shell.main.append(pop)
+    pop.inert = false
     pop.className = `popover c-pop ${up ? 'up' : 'down'} c-pop-${kind}`
     pop.style.height = ''
     pop.setAttribute('role', 'dialog')
@@ -97,5 +104,5 @@ export function createMenus(side) {
       ev.stopPropagation()
     })
   }
-  return { togglePop, closePop, openPop, redraw, pop, placePop, wire }
+  return { togglePop, closePop, dropPop, openPop, redraw, pop, placePop, wire }
 }

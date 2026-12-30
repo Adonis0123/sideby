@@ -1,6 +1,8 @@
 # Side chat: where things are and how to add one
 
-`../sidechat.js` is only the door: it exports what the panel and its tests import. `view.js` builds one view: every part (`createTabs`, `createComposer`, …) gets the same `side` object and is reached through it as `side.<part>`; what `app.js` passes in is `side.host`, and the few flags that several parts write are `side.now`. What belongs to one side chat (its draft, who answers, a problem, the reading place) is in the `s` of its tab, so nothing depends on which tab is in front. The panel loads these files as they are: no build step, no package imports, only relative paths.
+`../sidechat.js` is only the door: it exports what the panel and its tests import. `view.js` builds one view: every part (`createTabs`, `createComposer`, …) gets the same `side` object and is reached through it as `side.<part>`; what `app.js` passes in is `side.host`, and the few flags that several parts write are `side.now`. What belongs to one side chat (its draft, who answers, a problem, the reading place) is in the `s` of its tab, so nothing depends on which tab is in front. These files import nothing from a package, only each other by relative paths.
+
+**After a change run `node scripts/build-orca-bundle.ts` in the root of the repository** (`pnpm build` does it too) and commit `../panel.js` and `../panel.css` with it: they are what the panel loads (ADR-0129), and `pnpm check` fails while they are not up to date. Never edit them; after a merge conflict in one, build again.
 
 ## A new feature
 
@@ -10,9 +12,9 @@ It lives in one folder, `features/<name>/`, and edits nothing else:
 | --- | --- |
 | `index.js` | `export default function <name>(side) { … }`, run once for each view after all parts are there and before the box is put together |
 | `text.js` | `export default { en: { … }, zh: { … } }`, the same keys in the same order; merged into `SIDE_TEXT`, so `side.host.text` has them. `errors` and `noWhole` are merged one level down. A key that is there already is refused |
-| `style.css` | classes start with `f-<name>-` (those of `features/tools/` start with `c-`, as its tests know them). It is linked after the side chat's own styles and before `css/last.css`, which turns motion off for users who ask for that |
+| `style.css` | classes start with `f-<name>-` (those of `features/tools/` start with `c-`, as its tests know them). It comes after the side chat's own styles and before `css/last.css`, which turns motion off for users who ask for that |
 
-`features.js`, `features-text.js` and `../index.html` name the folders. The ones there now are empty and wired already; only a feature with a new name adds a line to each of the three.
+`features.js`, `features-text.js` and `STYLES` in `scripts/build-orca-bundle.ts` name the folders. Only a feature with a new name adds a line to each of the three.
 
 Keep state inside the function, never at module level: one page can hold two views. A message to the worker goes through `side.state.ask(method, params)`. After every `await`, check that what you started from is still in its place. Nothing that arrives late may write `s.draft`. Call what `side` has, never put something of a feature on it.
 

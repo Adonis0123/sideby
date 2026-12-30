@@ -1,8 +1,8 @@
 import { isRowOf, keyOf } from './rules.js'
 
 export function createSessions(side) {
-  const { el, text: t, sessions, familyBadge, morph } = side.host
-  const { chats, answering, asking, wait, subject, wide } = side.state
+  const { el, text: t, sessions, sessionsRead, familyBadge, morph } = side.host
+  const { chats, answering, asking, wait, subject, wide, calm } = side.state
   const rail = el('nav', { class: 'c-rail', 'aria-label': t.chooseSession })
 
   const running = () =>
@@ -79,7 +79,14 @@ export function createSessions(side) {
     side.menus.openPop('subjects', sessionLists(), t.chooseSession)
   }
   function drawRail() {
-    morph(rail, el('nav', { class: 'c-rail' }, wide() ? sessionLists() : null))
+    // WHY: the rail takes its room before its rows are known, or the side chat would move aside for it.
+    const waits = Boolean(subject()) && !sessionsRead()
+    const waited = rail.firstElementChild?.matches('.c-rail-wait')
+    const rows = waits ? el('div', { class: 'c-rail-wait', key: 'wait' }) : sessionLists()
+    morph(rail, el('nav', { class: 'c-rail' }, wide() ? rows : null))
+    if (waited && !waits && !calm())
+      for (const x of rail.children)
+        x.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 140, easing: 'ease-out' })
     rail.setAttribute('aria-label', t.chooseSession)
   }
   return { drawRail, rail, openSubjects, running, sessionRow, endedRow, sessionLists }

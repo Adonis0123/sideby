@@ -101,12 +101,14 @@ orca plugin check mods/orca --json
 orca plugin test mods/orca --json
 ```
 
+The page loads `panel/panel.js` and `panel/panel.css`, which `node scripts/build-orca-bundle.ts` in the sideby repository builds, readable, from the other files in `panel/`. The npm package holds only the built ones.
+
 ## Third-party code
 
 Answers in Side chat are drawn with the libraries Orca Chat uses, shipped as plain files in `panel/vendor/` with their licences, and one rule taken from Orca:
 
 - `panel/vendor/highlights/`: [`@pierre/highlights`](https://www.npmjs.com/package/@pierre/highlights) 0.7.0, unchanged (Apache-2.0; `LICENSE.md`, `NOTICE.md`).
 - `panel/vendor/markdown/`: micromark, mdast, remend and a few files of [Orca](https://github.com/stablyai/orca), bundled into one readable file (MIT, remend Apache-2.0; every package and its licence is in `LICENSES.txt`).
-- `panel/sidechat/names.js`: the rule that makes a model's name from its id is ported from [Orca](https://github.com/stablyai/orca) 1.4.323 (`model-id-label.ts`, MIT, Copyright (c) 2026 Lovecast Inc.; the licence text is at the top of `panel/vendor/markdown/LICENSES.txt`).
+- `panel/sidechat/names.js` (in `panel/panel.js`): the rule that makes a model's name from its id is ported from [Orca](https://github.com/stablyai/orca) 1.4.323 (`model-id-label.ts`, MIT, Copyright (c) 2026 Lovecast Inc.; the licence text is at the top of `panel/vendor/markdown/LICENSES.txt`).
 
 `node scripts/build-orca-vendor.ts` in the sideby repository writes both vendor folders from pinned versions; the bundle's source is in `scripts/orca-vendor/`.

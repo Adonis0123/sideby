@@ -1285,6 +1285,7 @@ const state = {
   },
   meta: { families: [], accounts: [] },
   liveLoaded: false,
+  liveKnown: false,
   refreshing: false,
   setupTried: false,
 
@@ -2087,6 +2088,8 @@ function buildShell() {
       savePrefs()
     },
     sessions: () => state.snapshot.sessions,
+    // WHY: a list that could not be read says nothing of a session that is not in it.
+    sessionsRead: (well = false) => (well ? state.liveKnown : state.liveLoaded),
     openHistory: () => setMode('history'),
     openLink: (href) => {
       if (/^(https?:\/\/|mailto:)/i.test(href)) void orca?.shell?.openExternal?.(href)
@@ -6689,6 +6692,7 @@ function applySnapshot(snapshot, force = false) {
   state.runningIds = running.sort().join()
   rebuildLiveIndex(state.snapshot.sessions)
   state.liveLoaded = true
+  state.liveKnown ||= !snapshot.error
   if (ranThen !== state.runningIds && state.mode === 'history' && !state.historyLoading && !state.keepLoading)
     reloadClosed()
   renderSetup()
@@ -7106,6 +7110,7 @@ async function init() {
       state.liveLoaded = true
       renderIndexStrip()
       renderList(true)
+      side.sessionsChanged()
     })
 
   // WHY: grouping by the user's own categories is known only once they are read; listing first would draw by time.
