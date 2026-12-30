@@ -1,6 +1,3 @@
-// `sideby handoff status|enable|disable` (spec §3.17 "交给 AI 开启"): what Auto Handoff still needs on this machine,
-// and the one config change that turns it on or off. Status only reads; enable and disable write the `handoff` key.
-
 import { join } from 'node:path'
 import { HOOK_FAMILIES } from '../handoff/hook.ts'
 import type { Runtime } from '../runtime.ts'
@@ -23,13 +20,9 @@ import { quotaPressure } from './quota-levels.ts'
 
 export interface HandoffFamilyStatus {
   family: string
-  /** What the Family can start; empty when it can only take over. */
   starts: ('quota' | 'limit')[]
-  /** Whether sessions of this Family can start a Handoff now. */
   ready: boolean
-  /** What keeps it from starting one; each has a matching entry in `nextSteps`. */
   problems: string[]
-  /** Worth knowing, but not in the way. */
   notes: string[]
   order: { policy: 'pressure' | 'order'; order: string[]; unknown: string[] }
 }
@@ -41,11 +34,8 @@ export interface HandoffStatus {
   threshold: number
   sideby: { ok: boolean; problem?: string }
   families: HandoffFamilyStatus[]
-  /** ADR-0157: Orca Claude Chats that stand still now. */
   chats: StoppedChat[]
-  /** ADR-0157: how many Claude accounts Orca keeps itself, between which it may move a chat too; left out when none. */
   orcaClaudeAccounts?: number
-  /** Commands still to run, in order. Setup commands show their change first (exit 10). */
   nextSteps: string[]
 }
 
@@ -127,7 +117,6 @@ export async function handoffStatus(rt: Runtime): Promise<HandoffStatus> {
     }
     if (unknown.length)
       notes.push(`order names ${unknown.join(', ')}, which sideby cannot find; they are skipped`)
-    // Same Login (spec §3.21): one note per group, so a skipped account in the order is no surprise.
     const seen = new Set<string>()
     for (const a of accounts.filter((x) => x.family === f.id)) {
       if (seen.has(a.ref)) continue
@@ -160,26 +149,19 @@ export async function handoffStatus(rt: Runtime): Promise<HandoffStatus> {
   }
 }
 
-/**
- * One `handoff` change; fields left out keep their value, and null removes a setting so its default applies again.
- * The Panel and the CLI send the same shape.
- */
 export interface HandoffChange {
   auto?: boolean | null
   sameFamily?: boolean | null
   otherFamilies?: boolean | null
-  /** Families `otherFamilies` tries, first to last. */
   familyOrder?: string[]
   /** Null leaves the question open again (ADR-0046). */
   api?: boolean | null
   adaptive?: boolean | null
-  /** Accounts that may take over across organizations; an empty list removes the key. */
   crossOrganization?: string[]
   prepareAt?: number | null
   threshold?: number | null
   waitIfResetWithinMinutes?: number | null
   countdownSeconds?: number | null
-  /** Handoff Orders by Family; an empty list sends that Family back to ranking by quota. */
   orders?: { family: string; order: string[] }[]
 }
 
@@ -195,10 +177,6 @@ const SINGLE_KEYS = [
   'countdownSeconds',
 ] as const
 
-/**
- * The change that puts back what `change` replaced, read from the config as it was: a key that was not there comes
- * back as null (or an empty list), so undoing removes it instead of writing its default.
- */
 export function handoffUndo(before: HandoffConfig | undefined, change: HandoffChange): HandoffChange {
   const b = before ?? {}
   const undo: HandoffChange = {}
@@ -214,11 +192,9 @@ export function handoffUndo(before: HandoffConfig | undefined, change: HandoffCh
   return undo
 }
 
-/** A line diff of two small texts: unchanged lines start with two spaces, removed with `- `, added with `+ `. */
 export function lineDiff(before: string, after: string): string {
   const a = before.split('\n')
   const b = after.split('\n')
-  // Longest common subsequence table; the settings block is a few dozen lines at most.
   const lcs = a.map(() => new Array<number>(b.length + 1).fill(0))
   lcs.push(new Array<number>(b.length + 1).fill(0))
   for (let i = a.length - 1; i >= 0; i--)
@@ -243,7 +219,6 @@ export function lineDiff(before: string, after: string): string {
   return out.join('\n')
 }
 
-/** What `checkHandoffRefs` resolves names against: the Families, the Accounts and the short commands. */
 export interface HandoffRefs {
   families: readonly string[]
   accounts: readonly Account[]
@@ -261,11 +236,6 @@ export async function handoffRefs(rt: Runtime): Promise<HandoffRefs> {
 const unknownFamily = (families: Iterable<string>, family: string) =>
   new UserError(`unknown family "${family}"; available: ${[...families].join(', ')}`)
 
-/**
- * Refuses a `handoff` setting that names a Family or an Account that does not exist: a Family's Handoff Order,
- * `familyOrder` and `crossOrganization`, each checked only when it changed from `before`, so an old name that has
- * since gone away does not block an unrelated change. The Panel, `sideby handoff` and `sideby config set` all use it.
- */
 export function checkHandoffRefs(
   refs: HandoffRefs,
   before: HandoffConfig | undefined,
@@ -300,10 +270,6 @@ export function checkHandoffRefs(
 
 const pretty = (v: unknown) => JSON.stringify(v ?? {}, null, 2)
 
-/**
- * Shows, or with `apply` writes, the `handoff` change (spec §3.17). Every other setting stays. Names in `order`
- * must resolve to an Account.
- */
 export async function configureHandoff(
   rt: Runtime,
   change: HandoffChange,
@@ -314,7 +280,6 @@ export async function configureHandoff(
   file: string
   diff: string
   settings: HandoffSettings
-  /** The change that puts the old settings back. */
   undo: HandoffChange
 }> {
   for (const { family } of change.orders ?? [])
@@ -357,10 +322,6 @@ export async function configureHandoff(
 
 const HINT_EVERY_MS = 24 * 60 * 60 * 1000
 
-/**
- * After a session ends with Auto Handoff off: one line pointing at it when the Account's quota passed the threshold
- * and its Family could start a Handoff; at most once a day. Null when there is nothing to say.
- */
 export async function handoffHint(rt: Runtime, ref: string): Promise<string | null> {
   const s = rt.handoffSettings()
   if (s.auto) return null

@@ -138,7 +138,6 @@ describe('sideby orca open (ADR-0111)', () => {
       )
       assert.ok(!none.calls.some(([a, b]) => a === 'terminal' && b === 'send'))
 
-      // The worktree made above is still in Orca: it takes the one place, so nothing more is created.
       const full = fakeOrca([], [{ path: WT, repoId: 'r1' }])
       await assert.rejects(
         orcaOpen(full.deps, { ...input, name: 'next-task', dryRun: true }),
@@ -157,7 +156,6 @@ describe('sideby orca open (ADR-0111)', () => {
         ['fix-login'],
       )
 
-      // Once the user removed it in Orca, its record goes and the place is free again.
       const gone = await orcaOpen(fakeOrca([]).deps, { ...input, name: 'next-task', dryRun: true })
       assert.deepEqual(gone.opened, { limit: 1, worktrees: [] })
     })

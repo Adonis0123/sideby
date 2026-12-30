@@ -1,6 +1,3 @@
-// `sideby app install|uninstall`: a double-clickable launcher for the Panel. macOS gets ~/Applications/sideby.app,
-// Linux a .desktop entry. The launcher runs the recorded Node and sideby entry with `ui --background`, or with
-// `--url` just opens that address. Every file carries APP_MARKER, and uninstall removes only marked files.
 import { execFile } from 'node:child_process'
 import { chmod, mkdir, mkdtemp, rename, rm, rmdir, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
@@ -14,7 +11,6 @@ const APP_NAME = 'sideby'
 
 export type AppPlatform = 'darwin' | 'linux'
 
-/** Runs a helper program; resolves false (never rejects) when it is missing or fails. */
 export type Runner = (cmd: string, args: string[]) => Promise<boolean>
 
 export const defaultRunner: Runner = (cmd, args) =>
@@ -28,18 +24,14 @@ export interface AppContext {
 }
 
 export interface InstallOptions {
-  /** Absolute path of the Node binary the launcher runs (normally `process.execPath`). */
   node: string
-  /** Absolute path of the sideby CLI entry. */
   entry: string
-  /** Open this address instead of starting the Panel, for a portal that embeds it. */
   url?: string
   version: string
 }
 
 export interface InstallResult {
   platform: AppPlatform
-  /** The app bundle (macOS) or the .desktop file (Linux). */
   path: string
   files: string[]
   mode: 'panel' | 'url'
@@ -63,7 +55,6 @@ function platformOf(ctx: AppContext): AppPlatform {
   )
 }
 
-/** Checks a `--url` value: an http or https address. */
 export function checkAppUrl(url: string): string {
   let u: URL
   try {
@@ -85,11 +76,9 @@ export interface LauncherSpec {
   entry: string
   url?: string
   platform: AppPlatform
-  /** XDG directories set when installing, so the app reads the same config and state as the terminal. */
   xdg: { XDG_CONFIG_HOME?: string; XDG_STATE_HOME?: string }
 }
 
-/** The POSIX shell launcher. It records absolute paths and falls back to `sideby` from the login shell. */
 export function launcherScript(s: LauncherSpec): string {
   const opener = s.platform === 'darwin' ? 'open' : 'xdg-open'
   const alert =
@@ -148,7 +137,6 @@ export function infoPlist(version: string): string {
   ].join('\n')
 }
 
-/** Desktop Entry `Exec` value; refuses characters that would need the spec's double escaping. */
 function execArg(p: string): string {
   if (/["`$\\%\n\r]/.test(p))
     throw new UserError(`cannot write a desktop entry for a path with ", \`, $, \\ or %: ${p}`)
@@ -171,7 +159,6 @@ export function desktopEntry(launcher: string): string {
 }
 
 interface Layout {
-  /** What install writes, top-level entries only (the macOS bundle is one directory). */
   entries: string[]
   primary: string
 }
@@ -194,7 +181,6 @@ function layout(ctx: AppContext, platform: AppPlatform): Layout & { linux?: Reco
   return { entries: Object.values(linux), primary: linux.desktop, linux }
 }
 
-/** How each kind of install target carries APP_MARKER; anything that merely mentions it elsewhere is foreign. */
 function markerTest(entry: string): (data: Buffer) => boolean {
   if (entry.endsWith('.app'))
     return (d) =>
@@ -203,13 +189,11 @@ function markerTest(entry: string): (data: Buffer) => boolean {
     return (d) => new RegExp(`^X-Sideby-Installed-By=${APP_MARKER}$`, 'm').test(d.toString('utf8'))
   if (entry.endsWith('.svg')) return (d) => d.includes(`<!-- ${APP_MARKER} -->`)
   if (entry.endsWith('.png')) return (d) => d.includes(`tEXtSoftware\0${APP_MARKER}`, 0, 'latin1')
-  // The launcher script: the marker comment is its second line.
   return (d) => d.toString('utf8').split('\n', 2)[1]?.startsWith(`# ${APP_MARKER}: `) === true
 }
 
 const MAX_APP_FILE_BYTES = 4 * 1024 * 1024
 
-/** Reads a regular file without following a symlink, however the path changed since it was checked. */
 async function readNoFollow(path: string): Promise<Buffer> {
   const res = await readRegularFile(path, { maxBytes: MAX_APP_FILE_BYTES })
   if (!res.ok) throw res.error ?? new Error(`cannot read ${path}: ${res.reason}`)
@@ -221,11 +205,6 @@ type Ownership = { state: 'absent' } | { state: 'ours' } | { state: 'foreign'; p
 const LINK = 'is a symbolic link'
 const NOT_OURS = 'exists and was not created by `sideby app install`'
 
-/**
- * Whether `entry` is something `sideby app install` wrote. Never follows a symlink: a link at the target, or
- * (for the macOS bundle) anywhere among the bundle's own paths, is foreign even when it leads to a marked file,
- * so install never writes through it and uninstall never removes it.
- */
 async function ownership(entry: string): Promise<Ownership> {
   const top = await lstatOrNull(entry)
   if (!top) return { state: 'absent' }
@@ -264,12 +243,10 @@ async function ownership(entry: string): Promise<Ownership> {
   return markerTest(entry)(data) ? { state: 'ours' } : foreign(entry, NOT_OURS)
 }
 
-/** The launcher script inside what install writes: the bundle's executable on macOS, the launcher file on Linux. */
 function launcherPath(l: ReturnType<typeof layout>, platform: AppPlatform): string {
   return platform === 'darwin' ? join(l.primary, 'Contents', 'MacOS', APP_NAME) : l.linux!.launcher!
 }
 
-/** The `URL='…'` an earlier install wrote into the launcher, when it is a valid http(s) address; never follows a link. */
 async function recordedUrl(launcher: string): Promise<string | undefined> {
   let text: string
   try {
@@ -288,13 +265,11 @@ async function recordedUrl(launcher: string): Promise<string | undefined> {
   }
 }
 
-/** Whether a sideby desktop app is installed for this home: its main file exists and carries APP_MARKER. */
 export async function appInstalled(ctx: AppContext): Promise<boolean> {
   if (ctx.platform !== 'darwin' && ctx.platform !== 'linux') return false
   return (await ownership(layout(ctx, ctx.platform).primary)).state === 'ours'
 }
 
-/** Refuses to replace anything at `entry` that `sideby app install` did not write; true when it is ours. */
 async function assertOwned(entry: string, verb: string): Promise<boolean> {
   const o = await ownership(entry)
   if (o.state === 'absent') return false
@@ -310,7 +285,6 @@ export async function installApp(ctx: AppContext, opts: InstallOptions): Promise
   const l = layout(ctx, platform)
   let updated = false
   for (const e of l.entries) if (await assertOwned(e, 'install')) updated = true
-  // Without --url, a reinstall (by hand or after `sideby update`) keeps the address an earlier --url recorded.
   const kept = opts.url === undefined && updated ? await recordedUrl(launcherPath(l, platform)) : undefined
   const url = opts.url === undefined ? kept : checkAppUrl(opts.url)
   const xdg: LauncherSpec['xdg'] = {}
@@ -331,7 +305,6 @@ export async function installApp(ctx: AppContext, opts: InstallOptions): Promise
   if (platform === 'darwin') {
     const app = l.primary
     await mkdir(dirname(app), { recursive: true })
-    // Build next to the target, then swap it in, so a failed install never leaves half a bundle.
     const tmp = await mkdtemp(join(dirname(app), '.sideby.app.tmp-'))
     try {
       await chmod(tmp, 0o755)
@@ -359,7 +332,6 @@ export async function installApp(ctx: AppContext, opts: InstallOptions): Promise
       await rm(tmp, { recursive: true, force: true })
       throw err
     }
-    // Ask Launch Services to pick up the new icon and bundle; harmless when it is not there.
     await run(
       '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister',
       ['-f', app],
@@ -373,7 +345,6 @@ export async function installApp(ctx: AppContext, opts: InstallOptions): Promise
     hints.push('Open it from ~/Applications or Spotlight ("sideby"), or drag it to the Dock.')
   } else {
     const p = l.linux!
-    // Temp file in the same directory, then rename: never writes through a link, never leaves half a file.
     const write = async (path: string, data: string | Buffer, mode = 0o644) => {
       await mkdir(dirname(path), { recursive: true })
       await writeFileAtomic(path, data, mode)
@@ -430,7 +401,6 @@ export async function uninstallApp(ctx: AppContext): Promise<UninstallResult> {
     removed.push(e)
   }
   if (platform === 'linux' && removed.length) {
-    // The launcher's own directory, only when nothing else is left in it.
     await rmdir(dirname(l.linux!.launcher!)).catch(() => {})
     await (ctx.run ?? defaultRunner)('update-desktop-database', [dirname(l.primary)])
   }

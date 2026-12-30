@@ -41,7 +41,6 @@ const ask = (tool = 'AskUserQuestion') =>
   })
 const bash = (command: string) =>
   JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } })
-/** A permission request as Claude Code 2.1.312 sends it, from the main session or (with `agent`) a subagent. */
 const permission = (command: string, agent?: { id: string; type: string }) =>
   JSON.stringify({
     hook_event_name: 'PermissionRequest',
@@ -53,7 +52,6 @@ const permission = (command: string, agent?: { id: string; type: string }) =>
     ...(agent ? { agent_id: agent.id, agent_type: agent.type } : {}),
   })
 
-/** A Stop as Claude Code and Codex send it at the end of a turn. */
 const stopInput = (message: string, active = false) =>
   JSON.stringify({
     hook_event_name: 'Stop',
@@ -97,7 +95,6 @@ const run = (
   }))
 }
 const quiet = sink()
-/** Claude Code's record of the Host process (the hook's parent), which Answer Wait watches. */
 const sessionRecord = (h: FakeHome) =>
   h.write(
     `.claude/sessions/${process.ppid}.json`,
@@ -110,7 +107,6 @@ describe('unattended hook', () => {
       await withFakeHome(async (h) => {
         await h.write('.config/sideby/config.json', '{"unattended":{}}')
         assert.deepEqual(await run(h, ['claude', 'PreToolUse'], ask()), { code: 0, err: '' })
-        // Claude Code then shows its permission prompt as usual.
         assert.deepEqual(await run(h, ['claude', 'PermissionRequest'], permission('rm -f $D/*')), {
           code: 0,
           err: '',
@@ -171,7 +167,6 @@ describe('unattended hook', () => {
           assert.equal(r.code, 2)
           assert.match(r.err, /recommended option/)
           assert.match(r.err, /sideby unattended defer/)
-          // A standing permission in the user's own rules or project docs still holds.
           assert.match(
             r.err,
             /Where the user's own rules or project docs already give standing permission for that kind of action, follow that permission instead/,
@@ -184,7 +179,6 @@ describe('unattended hook', () => {
           assert.equal(d?.sessionId, 's1')
           assert.equal(d?.cwd, '/tmp/project')
           assert.equal(d?.text, 'Plan: Which?\n- A\n- B')
-          // Asked again: refused again, kept once.
           assert.equal((await run(h, ['claude', 'PreToolUse'], ask())).code, 2)
           assert.equal((await listPendingDecisions(resolvePaths(h.env).stateDir)).length, 1)
         })
@@ -203,7 +197,6 @@ describe('unattended hook', () => {
           assert.equal((await listPendingDecisions(resolvePaths(h.env).stateDir))[0]?.family, 'codex')
           assert.deepEqual(await run(h, ['codex', 'PreToolUse'], bash('rm -f $D/*')), { code: 0, err: '' })
           assert.equal((await run(h, ['codex', 'PreToolUse'], ask())).code, 0)
-          // Codex has no permission hook of sideby's; a call for one does nothing.
           assert.deepEqual(await run(h, ['codex', 'PermissionRequest'], permission('rm -f x')), {
             code: 0,
             err: '',
@@ -260,7 +253,6 @@ describe('unattended hook', () => {
           const r = await run(h, ['claude', 'PermissionRequest'], permission(command), {
             SIDEBY_ACCOUNT: 'claude:work',
           })
-          // Exit 2 is not honored for this event: the decision is JSON on stdout, with exit 0 and nothing on stderr.
           assert.equal(r.code, 0)
           assert.equal(r.err, '')
           const answer = JSON.parse(r.out!)
@@ -280,7 +272,6 @@ describe('unattended hook', () => {
           assert.equal(d?.cwd, '/tmp/project')
           assert.equal(d?.text, 'Bash: grep\n(Find top-level statements)')
           assert.equal(d?.agentId, undefined)
-          // The same request again: denied again, kept once.
           assert.equal(
             JSON.parse((await run(h, ['claude', 'PermissionRequest'], permission(command))).out!)
               .hookSpecificOutput.decision.behavior,
@@ -302,7 +293,6 @@ describe('unattended hook', () => {
         const [d] = await listPendingDecisions(resolvePaths(h.env).stateDir)
         assert.equal(d?.agentId, 'a1b2c3')
         assert.equal(d?.agentType, 'general-purpose')
-        // Anything but a plain id is left out.
         await run(h, ['claude', 'PermissionRequest'], permission('ls', { id: 'a b', type: 'x'.repeat(65) }))
         const odd = (await listPendingDecisions(resolvePaths(h.env).stateDir)).find((x) =>
           x.text.startsWith('Bash: ls'),
@@ -324,7 +314,6 @@ describe('unattended hook', () => {
   })
 
   it('keeps a short summary of a permission request, never the whole input', () => {
-    // Bash: the program and the model's description only, never an argument.
     assert.equal(permissionText('Bash', { command: 'rm -rf build' }), 'Bash: rm')
     assert.equal(
       permissionText('Bash', { command: 'rm -rf build', description: 'Clear the build' }),
@@ -343,13 +332,11 @@ describe('unattended hook', () => {
       permissionText('NotebookEdit', { notebook_path: 'n.ipynb', new_source: 'x' }),
       'NotebookEdit: n.ipynb',
     )
-    // WebFetch: the host only, so a token in the address or the prompt is not kept.
     assert.equal(
       permissionText('WebFetch', { url: 'https://api.example.com/v1/x?token=abc', prompt: 'p' }),
       'WebFetch: api.example.com',
     )
     assert.equal(permissionText('WebFetch', { url: 'not a url' }), 'WebFetch')
-    // Any other tool, MCP ones included: its name only.
     const mcp = { url: 'https://api.example.com', headers: { Authorization: 'Bearer sk-live-123' } }
     assert.equal(permissionText('mcp__http__request', mcp), 'mcp__http__request')
     assert.equal(permissionText('Glob', { pattern: '**/*.env' }), 'Glob')
@@ -439,12 +426,10 @@ describe('unattended hook', () => {
       async () => {
         await withFakeHome(async (h) => {
           await turnOn(h)
-          // A file where the pending folder should be: keeping fails, refusing does not.
           await h.write('.local/state/sideby/unattended/pending', 'x')
           const r = await run(h, ['claude', 'PreToolUse'], ask())
           assert.equal(r.code, 2)
           assert.match(r.err, /could not keep this question/)
-          // The Host closed stderr: the call is still refused.
           const broken = {
             write() {
               throw new Error('EPIPE')
@@ -461,12 +446,10 @@ describe('unattended hook', () => {
             ),
             2,
           )
-          // A permission request is still answered when keeping it fails, without saying it was kept.
           const p = await run(h, ['claude', 'PermissionRequest'], permission('rm -rf build'))
           const message = JSON.parse(p.out!).hookSpecificOutput.decision.message
           assert.equal(p.code, 0)
           assert.doesNotMatch(message, /kept this request/)
-          // Claude Code closed stdout: nothing reached it, so it shows its prompt; the hook does not fail.
           assert.equal(
             await runUnattendedHook(
               ['claude', 'PermissionRequest'],
@@ -535,7 +518,6 @@ describe('unattended hook at the end of a turn', () => {
           assert.equal(d?.sessionId, 's1')
           assert.equal(d?.cwd, '/tmp/project')
           assert.equal(d?.text, '需要你拍板\n\n1. 旧接口现在删掉吗？\n2. 还是留到下个版本？')
-          // Inline code is kept as written in the Pending Decision.
           await run(
             h,
             ['claude', 'Stop'],
@@ -543,7 +525,6 @@ describe('unattended hook at the end of a turn', () => {
           )
           const texts = (await listPendingDecisions(resolvePaths(h.env).stateDir)).map((x) => x.text)
           assert.ok(texts.includes('要不要改 `~/coding/sideby` 的 `network-hook`？'), texts.join(' | '))
-          // The same question again: kept once.
           assert.equal(
             JSON.parse((await run(h, ['claude', 'Stop'], stopInput(ASKED))).out!).decision,
             'block',
@@ -579,7 +560,6 @@ describe('unattended hook at the end of a turn', () => {
       assert.deepEqual(await run(h, ['claude', 'Stop'], stopInput('')), { code: 0, err: '' })
       assert.deepEqual(await run(h, ['claude', 'Stop'], 'not json'), { code: 0, err: '' })
       assert.deepEqual(await run(h, ['claude', 'Stop'], '[1]'), { code: 0, err: '' })
-      // No `stop_hook_active` at all: it cannot tell whether it already kept this turn going.
       assert.deepEqual(
         await run(h, ['claude', 'Stop'], JSON.stringify({ last_assistant_message: 'Should I go on?' })),
         { code: 0, err: '' },
@@ -677,7 +657,6 @@ describe('unattended hook on an MCP form', () => {
   })
 })
 
-/** A failed turn as Claude Code 2.1.316 sends it to a `StopFailure` hook. */
 const failed = (error: string, message: string, session = 's1') =>
   JSON.stringify({
     session_id: session,
@@ -696,7 +675,6 @@ const ticker = (start = now.getTime()) => {
   }
 }
 
-/** Runs the StopFailure hook with a fake wait that records how long it would sleep and can act meanwhile. */
 const retry = async (
   h: FakeHome,
   input: string,
@@ -759,7 +737,6 @@ describe('unattended hook after a turn failed for a passing reason (Turn Retry)'
           assert.deepEqual(third.slept, [240_000])
           assert.match(third.err, /retry 3 of 3/)
           assert.deepEqual(await listPendingDecisions(stateDir), [])
-          // The fourth failure in a row is not retried: it is kept for the morning, and the streak starts over.
           const fourth = await retry(h, failed('server_error', OVERLOADED), {
             env: { SIDEBY_ACCOUNT: 'claude:work' },
             at: next(),
@@ -792,7 +769,6 @@ describe('unattended hook after a turn failed for a passing reason (Turn Retry)'
             (await retry(h, failed('server_error', OVERLOADED, 's2'), { at: next() })).slept,
             [60_000],
           )
-          // The woken turn finished: its Stop ends the streak.
           await run(h, ['claude', 'Stop'], stopInput(REPORT), {}, { now: next })
           assert.deepEqual(
             (await retry(h, failed('server_error', OVERLOADED), { at: next() })).slept,
@@ -820,7 +796,6 @@ describe('unattended hook after a turn failed for a passing reason (Turn Retry)'
         await withFakeHome(async (h) => {
           await turnOn(h)
           const next = ticker()
-          // Someone continued the session meanwhile and the turn finished.
           const finished = await retry(h, failed('server_error', OVERLOADED), {
             at: next(),
             during: async () => {
@@ -828,7 +803,6 @@ describe('unattended hook after a turn failed for a passing reason (Turn Retry)'
             },
           })
           assert.deepEqual(finished, { code: 0, err: '', slept: [60_000] })
-          // A later failure of the same session took over the wait.
           const overtaken = await retry(h, failed('server_error', OVERLOADED), {
             at: next(),
             during: async () => {
@@ -836,7 +810,6 @@ describe('unattended hook after a turn failed for a passing reason (Turn Retry)'
             },
           })
           assert.equal(overtaken.code, 0)
-          // A later failure that is not retried (a used-up Quota, a lasting error) still takes over the wait.
           for (const [error, message] of [
             ['rate_limit', "You've hit your session limit · resets 3:45pm"],
             ['authentication_failed', 'API Error: 401'],
@@ -852,7 +825,6 @@ describe('unattended hook after a turn failed for a passing reason (Turn Retry)'
               ).code,
               0,
             )
-          // The turn finished while the mode was paused, and the mode came back before the wait ended.
           const stateDir = resolvePaths(h.env).stateDir
           const pausedStop = await retry(h, failed('server_error', OVERLOADED), {
             at: next(),
@@ -1219,7 +1191,6 @@ describe('unattended hook after a turn failed for a passing reason (Turn Retry)'
         none,
       )
       assert.deepEqual(await retry(h, 'not json'), none)
-      // Codex has no such hook, and the entry answers only Claude's.
       const codex = await runUnattendedHook(
         ['codex', 'StopFailure'],
         h.env,
@@ -1551,7 +1522,6 @@ describe('Desktop Presence and screen lock in unattended hook (ADR-0094)', () =>
         // WHY: ADR-0100 away by Desktop Presence alone: the main session's question is shown and Answer Wait decides;
         // a subagent's (not shown until the hooks return) and any with the wait set to never are refused at once.
         const idle = { probeDesktop: probeOf('away', 'idle', false) }
-        // No session record to watch: nobody could decide later, so it is refused now.
         assert.equal((await run(h, ['claude', 'PreToolUse'], ask(), {}, idle)).code, 2)
         await sessionRecord(h)
         assert.equal((await run(h, ['claude', 'PreToolUse'], ask(), {}, idle)).code, 0)
@@ -1581,7 +1551,6 @@ describe('Desktop Presence and screen lock in unattended hook (ADR-0094)', () =>
       // WHY: ADR-0100 locked past the grace: the question is shown and Answer Wait ends it after 60 s of lock.
       assert.equal((await run(h, ['claude', 'PreToolUse'], ask(), {}, { probeDesktop: locked })).code, 0)
       assert.ok(await readAttended(stateDir, 's1', now))
-      // A counted lock still suspends the Attended Session when the user turned the mode on.
       await turnOn(h)
       assert.equal((await run(h, ['claude', 'PreToolUse'], ask(), {}, { probeDesktop: locked })).code, 2)
 
@@ -1602,11 +1571,6 @@ describe('Desktop Presence and screen lock in unattended hook (ADR-0094)', () =>
 })
 
 describe('unattended hook and Orca', () => {
-  /**
-   * Submits `prompt` to session s1 through the background `UserPromptSubmit` entry, in a terminal with Orca handle
-   * `handle` (none: not an Orca terminal); the transcript line says `human`, as Claude Code records what Orca types,
-   * and holds `line` (default: the prompt). Returns whether it was counted.
-   */
   async function counted(h: FakeHome, prompt: string, handle?: string, line = prompt): Promise<boolean> {
     const file = h.path('.claude', 'projects', 'p', 's1.jsonl')
     await h.write('.claude/projects/p/s1.jsonl', '{"type":"mode"}\n')
@@ -1637,11 +1601,8 @@ describe('unattended hook and Orca', () => {
       `\nYou have 1 orchestration message. Run \`orca orchestration check --run run_ab12 --terminal ${handle}\`.`
     const cases: [string, string | undefined, string | undefined, boolean][] = [
       [notice(own), own, undefined, false],
-      // A stale handle, or another terminal's, in Orca's notice still does not count.
       [notice(other), own, undefined, false],
-      // No Orca handle in the environment: the shape alone decides.
       [notice(own), undefined, undefined, false],
-      // The transcript line decides: a plain prompt whose line is Orca's notice does not count.
       ['go on', own, notice(own), false],
       ['ask orca for a second pane', own, undefined, true],
     ]

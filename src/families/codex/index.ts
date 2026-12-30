@@ -25,7 +25,6 @@ async function readModel(account: Account): Promise<string | undefined> {
   }
 }
 
-/** The email claim of `tokens.id_token` in auth.json; the token and every other claim are dropped. */
 export function codexIdentity(account: Account) {
   return identityFromJsonFile(join(account.dir, 'auth.json'), (data) =>
     identityOf(jwtEmail((data as { tokens?: { id_token?: unknown } } | null)?.tokens?.id_token)),
@@ -43,21 +42,17 @@ export const codexFamily: FamilyDef = {
   hijackVars: ['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'CODEX_API_BASE_URL'],
   apiVars: ['OPENAI_BASE_URL', 'OPENAI_API_KEY'],
   secretVar: 'OPENAI_API_KEY',
-  // `exec` refuses to run outside a git repo unless this flag is set (Codex 0.163.0 --help:
-  // allow running outside a Git repository). The probe's cwd is a temp directory.
   probe: {
     args: ['exec', '--skip-git-repo-check', 'Reply with OK'],
-    // `exec` reads its own `-m`; a `-m` before the subcommand does not reach it.
+    // WHY: `exec` reads its own `-m`; one before the subcommand does not reach it.
     model: {
       flags: ['-m', '--model'],
       args: (m) => ['exec', '--skip-git-repo-check', '-m', m, 'Reply with OK'],
     },
   },
-  // `-i, --image <FILE>...` takes several values (Codex 0.163.0 --help); AI Tasks pass `--image=<path>`, one value
-  // per flag, so the prompt after it stays a positional argument.
+  // WHY: `--image` takes several values, so pass `--image=<path>`, or it would swallow the prompt after it.
   imageArg: '--image',
-  // An AI Task keeps Codex's approvals and sandbox (ADR-0031): the one flag that turns both off, and its `--yolo`
-  // alias, are dropped before `--`. Codex has no mode that blocks only risky actions, so nothing is added.
+  // ADR-0031: an AI Task keeps Codex's approvals and sandbox, whatever the Account's own arguments say.
   aiTaskArgs(args) {
     const end = args.indexOf('--')
     const options = end === -1 ? args : args.slice(0, end)
@@ -77,12 +72,11 @@ export const codexFamily: FamilyDef = {
     args: ['login'],
     hint: "Sign in with ChatGPT in the browser; the login is saved to this account's auth.json",
   },
-  // A non-main Account keeps its login in its own auth.json instead of the shared OS keyring.
+  // WHY: the OS keyring is shared, so another Account's login must stay in its own auth.json.
   defaultArgs(account, userArgs) {
     if (account.isMain || userArgs.some((a) => a.includes(FILE_STORE_KEY))) return []
     return ['-c', `${FILE_STORE_KEY}="file"`]
   },
-  // `tui.terminal_title` takes only built-in items; an empty list leaves the title sideby set alone.
   keepTitle: { key: 'tui.terminal_title', args: ['-c', 'tui.terminal_title=[]'] },
   async loginState(account): Promise<LoginState> {
     try {

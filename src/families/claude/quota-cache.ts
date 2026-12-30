@@ -1,6 +1,3 @@
-// The Claude Quota cache: one module owns where it lives, how the Account is named, and how it is written,
-// read and validated. The status line tap writes it on every refresh, so this module imports only leaf
-// modules and Node built-ins (never the Family index, the Runtime or core/accounts.ts).
 import { createHash } from 'node:crypto'
 import { mkdir, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -13,14 +10,8 @@ import { CLAUDE_ACCOUNT_PREFIX, CLAUDE_MAIN_DIR } from './layout.ts'
 
 export interface ClaudeQuotaCache {
   version: 1
-  /** When the status line last reported these windows. */
   observedAt: string
   windows: QuotaWindow[]
-  /**
-   * Per status line session id: a hash of the windows it last reported and when that changed. Only these two values
-   * are kept for a session (at most {@link MAX_SESSIONS}, none older than {@link SESSION_DAYS} days). Files written
-   * before sessions were tracked have none.
-   */
   sessions?: Record<string, SessionSeen>
 }
 
@@ -29,7 +20,6 @@ export interface SessionSeen {
   seenAt: string
 }
 
-/** A status line reading: the cache fields and, when Claude Code sent one, the session that reported it. */
 export interface QuotaReading extends ClaudeQuotaCache {
   sessionId?: string
 }
@@ -47,12 +37,10 @@ export function claudeQuotaCacheFile(stateDir: string, name: string): string {
   return join(stateDir, 'quota', 'claude', `${name}.json`)
 }
 
-/** sideby's state directory for this environment (same rule as the Runtime). */
 export function cacheStateDir(env: Env): string {
   return resolvePaths(env).stateDir
 }
 
-/** Account name from CLAUDE_CONFIG_DIR: unset or `~/.claude` is `main`, `.claude-<name>` is `<name>`, else null. */
 export function accountNameFromEnv(env: Env): string | null {
   const dir = env.CLAUDE_CONFIG_DIR
   if (!dir) return 'main'
@@ -63,7 +51,6 @@ export function accountNameFromEnv(env: Env): string | null {
   return name !== 'main' && ACCOUNT_NAME.test(name) ? name : null
 }
 
-/** Extracts the 5h and 7d windows and the session id from status line JSON; null when there is nothing usable. */
 export function parseRateLimits(input: string, observedAt: Date): QuotaReading | null {
   let data: unknown
   try {
@@ -98,7 +85,6 @@ export function parseRateLimits(input: string, observedAt: Date): QuotaReading |
   }
 }
 
-/** Two readings belong to one window when their resets are less than a quarter of the window apart. */
 function sameWindow(a: QuotaWindow, b: QuotaWindow): boolean {
   return Math.abs(Date.parse(a.resetsAt) - Date.parse(b.resetsAt)) < (a.windowMinutes * 60_000) / 4
 }
@@ -114,13 +100,11 @@ const order = (label: string) => {
   return i < 0 ? WINDOWS.length : i
 }
 
-/** What a session reported, as a short hash: equal hashes mean the session has made no request since. */
 function windowsHash(windows: readonly QuotaWindow[]): string {
   const key = windows.map((w) => [w.label, w.usedPercent, w.resetsAt])
   return createHash('sha256').update(JSON.stringify(key)).digest('hex').slice(0, 16)
 }
 
-/** The newest {@link MAX_SESSIONS} sessions seen in the last {@link SESSION_DAYS} days before `now`. */
 function pruneSessions(sessions: Record<string, SessionSeen>, now: string): Record<string, SessionSeen> {
   const oldest = Date.parse(now) - SESSION_DAYS * 86_400_000
   const kept = Object.entries(sessions)
@@ -130,14 +114,7 @@ function pruneSessions(sessions: Record<string, SessionSeen>, now: string): Reco
   return Object.fromEntries(kept)
 }
 
-/**
- * Merges a status line reading into the cache (spec §3.7). Each session reports the Quota of its own last request, so
- * an idle session of the same Account keeps repeating older numbers. A reading whose session reported exactly these
- * windows before carries nothing new: null, so nothing is written. A reading that changed, or the first of a session,
- * is a fresh request result and wins for every window it has, the vendor's resets included; a window it lacks is
- * kept. A reading without a session id falls back to: within one window the higher use wins, otherwise the reading
- * wins; null when that only repeats the cache.
- */
+// WHY: an idle session keeps repeating the numbers of its last request, which must not replace newer ones.
 export function mergeQuotaCache(
   cached: Pick<ClaudeQuotaCache, 'windows' | 'sessions'> | null,
   next: QuotaReading,
@@ -172,7 +149,6 @@ export function mergeQuotaCache(
   return { ...reading, windows, ...(cached?.sessions ? { sessions: cached.sessions } : {}) }
 }
 
-/** Writes the cache atomically; creates the private parent directory first (writeFileAtomic does not). */
 export async function writeQuotaCache(
   stateDir: string,
   name: string,
@@ -200,10 +176,6 @@ export type CacheRead =
   | { status: 'missing' }
   | { status: 'unrecognized'; detail: string }
 
-/**
- * Reads the cache. Accepts any file with a parseable `observedAt` and at least one valid window; `version`
- * is not enforced so caches written by earlier releases keep working.
- */
 export async function readQuotaCache(
   stateDir: string,
   name: string,
@@ -235,7 +207,6 @@ export async function readQuotaCache(
   return { status: 'ok', observedAt: cache.observedAt, windows, ...(sessions ? { sessions } : {}) }
 }
 
-/** The well-formed session entries of a cache file; undefined when it has none (older files). */
 function validSessions(raw: unknown): Record<string, SessionSeen> | undefined {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined
   const out: Record<string, SessionSeen> = {}

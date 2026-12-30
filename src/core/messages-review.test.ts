@@ -1,7 +1,5 @@
 // Messages, round 1 of review (spec §3.32 step 2, ADR-0040): a socket or folder swapped after the check, a session
 
-// that ends meanwhile, unsafe message folders, screenshots changed after the check, a screenshot without text, a peer
-// that keeps the connection open, failures after the Message is kept, and receipts that are not sideby's.
 import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
@@ -22,7 +20,6 @@ const ID_B = '0799701d-2222-4222-8222-222222222222'
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 73, 72, 68, 82])
 const proc = (pid: number, command: string): ProcessInfo => ({ pid, ppid: 1, startMs: START, command })
 
-/** A server on `<fake temp>/cc-socks/<name>.sock`; `got` collects what each connection sent. */
 async function serve(h: FakeHome, name: string, onConn?: (c: Socket) => void) {
   const root = join(h.home, '..', 'tmp')
   const dir = join(root, 'cc-socks')
@@ -49,7 +46,6 @@ async function serve(h: FakeHome, name: string, onConn?: (c: Socket) => void) {
   return { root, dir, path, got, open, close }
 }
 
-/** cc002 (claude:002) runs session B, whose record names `sock`; `alive` says on which `ps` calls it still runs. */
 async function machine(h: FakeHome, sock: string, alive: (call: number) => boolean = () => true) {
   await h.write('.claude/settings.json', '{}')
   await h.write('.claude-002/settings.json', '{"crossSessionInbound":"accept"}')
@@ -92,7 +88,6 @@ describe('the socket is checked again at delivery', () => {
         const a = await serve(h, 's')
         const checked = await checkSocket(a.path, { tempRoots: [a.root], uid: process.getuid?.() })
         assert.ok('identity' in checked)
-        // Keep the old socket file so its inode is not freed: Linux hands a freed inode number to the next file at once.
         await fsp.rename(a.path, `${a.path}-old`)
         const b = await serve(h, 's')
         await assert.rejects(
@@ -100,7 +95,6 @@ describe('the socket is checked again at delivery', () => {
           /its message channel changed while sending \(send again\)/,
         )
         assert.deepEqual(b.got, [])
-        // The whole folder swapped for another one holding a socket of the same name.
         const c = await checkSocket(b.path, { tempRoots: [b.root], uid: process.getuid?.() })
         assert.ok('identity' in c)
         await fsp.rename(b.dir, `${b.dir}-old`)
@@ -129,7 +123,6 @@ describe('the socket is checked again at delivery', () => {
             { text: 'x' },
             with_(procs, s.root, {
               write: async (p, line, ms, verify) => {
-                // Moved aside rather than closed, so the new socket cannot reuse its inode number (Linux).
                 await fsp.rename(first.path, `${first.path}-old`)
                 s = await serve(h, '4102')
                 return writeToSocket(p, line, ms, verify)
@@ -188,7 +181,6 @@ describe('message folders', () => {
       assert.equal((await fsp.stat(host)).mode & 0o777, 0o755)
       assert.deepEqual(s.got, [])
       await fsp.rm(join(state, ID_B))
-      // The messages folder itself a link.
       await fsp.rm(state, { recursive: true })
       await fsp.symlink(host, state)
       await assert.rejects(
@@ -213,7 +205,6 @@ describe('screenshots', () => {
       const rt = await createRuntime({ env: h.env })
       const shot = h.path('shot.png')
       await fsp.writeFile(shot, PNG)
-      // Replaced by another file after the check: the opened one is still what is copied.
       procs.onList = async () => {
         await fsp.writeFile(`${shot}.new`, 'plain text')
         await fsp.rename(`${shot}.new`, shot)
@@ -221,7 +212,6 @@ describe('screenshots', () => {
       const r = await sendMessage(rt, 'cc002', { text: 'x', images: [shot] }, with_(procs, s.root))
       assert.deepEqual(await fsp.readFile(r.attachments[0]!), PNG)
 
-      // The same file grown past 20 MB after the check.
       await fsp.writeFile(shot, PNG)
       procs.onList = async () => {
         procs.onList = undefined
@@ -231,7 +221,6 @@ describe('screenshots', () => {
         sendMessage(rt, 'cc002', { text: 'grown', images: [shot] }, with_(procs, s.root)),
         /is over 20 MB\. Crop it or pick a smaller screenshot/,
       )
-      // The same file overwritten with text after the check.
       await fsp.writeFile(shot, PNG)
       procs.onList = async () => {
         procs.onList = undefined
@@ -346,7 +335,6 @@ describe('after the Message is kept', () => {
       )
       assert.equal(await fsp.stat(h.path('evil.json')).catch(() => null), null)
       assert.equal(await fsp.stat(h.path('evil.md')).catch(() => null), null)
-      // A messages folder that became a link is not read at all.
       const other = await h.mkdir('elsewhere')
       await fsp.symlink(other, join(h.path('.local/state/sideby/messages'), 'linked'))
       assert.deepEqual(

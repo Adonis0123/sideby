@@ -1,7 +1,3 @@
-// Grok Build's Session History (spec §3.33): one folder `sessions/<encodeURIComponent(cwd)>/<id>/` per Session (tried
-// with Grok Build 1.0.62 on 2026-10-20). `summary.json` gives the title, repository root, branch, model and times;
-// `chat_history.jsonl` the conversation. `session_kind` is empty for a Session a person started, and `headless` or
-// `subagent…` for a Script Session.
 import { statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
@@ -84,7 +80,6 @@ export const grokHistory: HistoryReader = {
     const root = join(account.dir, 'sessions')
     const cwdDirs = (await dirEntries(root)).filter((c) => c.isDirectory())
     const useCache = cwdDirs.length > SMALL_CWD_LIMIT
-    // WHY: parallelize nested cwd readdir and chat+summary stats with bounded concurrency instead of thousands of serial awaits.
     const sessionDirs = (
       await mapLimit(cwdDirs, 16, async (c) => {
         const cdir = join(root, c.name)

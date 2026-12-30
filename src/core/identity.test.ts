@@ -7,7 +7,6 @@ import { createPanelHandler } from '../panel/handler.ts'
 import { createRuntime } from '../runtime.ts'
 import { cleanEmail, identityMemoStats, identityOf, jwtEmail } from './identity.ts'
 
-// Fake secrets: none of these may ever show up in any output.
 const ACCESS = 'fake-access-token-AAAA1111'
 const REFRESH = 'fake-refresh-token-BBBB2222'
 const SIGNATURE = 'fake-signature-CCCC3333'
@@ -15,7 +14,6 @@ const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url')
 const fakeJwt = (claims: unknown) => `${b64({ alg: 'none', typ: 'JWT' })}.${b64(claims)}.${SIGNATURE}`
 
 async function seed(h: FakeHome) {
-  // Claude: main keeps .claude.json in HOME; a personal default organization is left out.
   await h.write('.claude/settings.json', '{}')
   await h.write(
     '.claude.json',
@@ -31,7 +29,6 @@ async function seed(h: FakeHome) {
   )
   await h.write('.claude-out/settings.json', '{}')
   await h.write('.claude-out/.claude.json', '{}')
-  // Codex: only the email claim of id_token.
   await h.write(
     '.codex/auth.json',
     JSON.stringify({
@@ -47,7 +44,6 @@ async function seed(h: FakeHome) {
     JSON.stringify({ tokens: { id_token: 'not.a-jwt', refresh_token: REFRESH } }),
   )
   await h.write('.codex-nojson/auth.json', 'garbage')
-  // Grok: the single entry's email.
   await h.write(
     '.grok/auth.json',
     JSON.stringify({
@@ -153,7 +149,6 @@ describe('account identity', () => {
       assert.equal((await rt.status(work)).identity?.email, 'work@example.com')
       const before = { ...identityMemoStats }
       assert.equal((await rt.status(work)).identity?.email, 'work@example.com')
-      // status() also reads the other Claude Accounts' identities for Same Login (spec §3.21): all from the cache.
       assert.equal(identityMemoStats.misses - before.misses, 0)
       assert.ok(identityMemoStats.hits - before.hits >= 1)
       await h.write(

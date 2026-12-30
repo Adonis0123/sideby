@@ -9,7 +9,6 @@ import { piPlugin } from './pi/index.ts'
 
 const VERSION = packageVersion()
 
-/** Built-in Plugins in load order. Families register here; `account-script` is off unless enabled. */
 export const BUILTIN_PLUGINS: BuiltinPlugin[] = [
   {
     plugin: claudePlugin,

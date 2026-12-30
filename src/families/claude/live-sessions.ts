@@ -1,6 +1,3 @@
-// Claude Code's Live Sessions (spec §3.32): one `<dir>/sessions/<pid>.json` per running session, written by Claude
-// Code itself (tried with Claude Code 2.1.304 on 2026-10-20). A file whose process is gone, or whose pid now belongs
-// to another process (`procStart` differs), is skipped and left in place.
 import type { Stats } from 'node:fs'
 import { readdir } from 'node:fs/promises'
 import { basename, join } from 'node:path'
@@ -29,7 +26,6 @@ import {
 
 const PID_FILE = /^(\d+)\.json$/
 
-/** Claude Code's `status`: `busy` and `shell` run, `idle` waits for a prompt, a blocked one waits for the user. */
 export function claudeStatus(s: unknown): LiveSessionStatus {
   if (typeof s !== 'string') return 'unknown'
   if (s === 'busy' || s === 'shell') return 'busy'
@@ -38,12 +34,6 @@ export function claudeStatus(s: unknown): LiveSessionStatus {
   return 'unknown'
 }
 
-/**
- * Where Claude Code says a session was started from (Started From, spec §3.32): its record's `entrypoint`, which the
- * launcher sets through `CLAUDE_CODE_ENTRYPOINT`, so it is any text (seen with Claude Code 2.1.325 on 2026-11-15:
- * `cli`, `orca`, `claude-desktop`, `sdk-cli`). A plain terminal (`cli`, or none) gives undefined; every `sdk-*` is a
- * script; anything else keeps only letters, digits and `._-`, at most 24 characters.
- */
 export function claudeStartedFrom(v: unknown): string | undefined {
   if (typeof v !== 'string') return undefined
   const raw = v.trim()
@@ -55,7 +45,6 @@ export function claudeStartedFrom(v: unknown): string | undefined {
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined)
 
-/** The transcript Claude Code writes for a session: `projects/<cwd with every other character as ->/<id>.jsonl`. */
 export const claudeTranscript = (dir: string, cwd: string, id: string): string =>
   join(dir, 'projects', claudeProjectDirName(cwd), `${id}.jsonl`)
 
@@ -91,9 +80,7 @@ export async function claudeTranscriptTitle(
       const rec = JSON.parse(lines[i]!) as Record<string, unknown>
       if (rec.type === 'custom-title') custom = str(rec.customTitle)?.trim() || undefined
       else if (!ai && rec.type === 'ai-title') ai = str(rec.aiTitle)?.trim() || undefined
-    } catch {
-      // a line still being written
-    }
+    } catch {}
   }
   const rawTitle = custom ?? ai
   const title = rawTitle ? titleFromText(rawTitle) || undefined : undefined
@@ -107,10 +94,6 @@ export async function claudeTranscriptTitle(
   return { ...(picked ? { title: picked } : {}), fromUser }
 }
 
-/**
- * The title Claude Code gave the session itself (the one it shows as the terminal tab title): the last `custom-title`
- * or `ai-title` record near the end of the transcript. Kept for callers that only need the title string.
- */
 export async function claudeAiTitle(transcript: string, preStat?: Stats | null): Promise<string | undefined> {
   return (await claudeTranscriptTitle(transcript, preStat)).title
 }
@@ -227,8 +210,6 @@ export const claudeLiveSessions: LiveSessionReader = {
         }
         const sessionId = str(rec.sessionId)
         if (!sessionId) return null
-        // The pid may have been reused since: `procStart` is when Claude Code's own process started (UTC). Without
-        // a start time to compare, the file cannot be tied to this process, so it is left out.
         if (Number.isNaN(recordStart(rec))) {
           problems.push(
             `${account.ref}: ${file} has no start time sideby can read, so it cannot tell whether process ${pid} still runs that session and leaves it out; an update of Claude Code writes it again`,

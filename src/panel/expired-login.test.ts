@@ -1,4 +1,3 @@
-// Expired Login (ADR-0071) in the Panel: the state field, the recommendation and the row's badge reason.
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { asBuiltin, demoFamily, demoPlugin } from '../../testing/demo.ts'

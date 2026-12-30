@@ -65,11 +65,9 @@ export async function pickTaskAccount(
     if (opts.family && a.family !== opts.family)
       throw new UserError('Choose an account of the requested family; run `sideby list`.')
     if (isAccountDisabled(a, dis)) throw disabledLaunchError(a, dis)
-    // A named Account runs unless known to be signed out: an `unknown` one (a Keychain sign-in) asks in its Host.
     if (a.kind === 'api' || (await rt.status(a)).login !== 'logged-out') return { account: a }
     return { reason: 'none-signed-in' }
   }
-  // A remembered choice may be an API Account or one of unknown sign-in; only the automatic pick below skips them.
   const preferred = all.find((a) => a.ref === rt.config.ask?.account)
   if (preferred && (preferred.kind === 'api' || (await rt.status(preferred)).login !== 'logged-out'))
     return { account: preferred }
@@ -112,11 +110,9 @@ export interface TaskFile {
   prompt?: string
   sessionId?: string
   cwd: string
-  /** The Panel's paths when it wrote the task; `ask --run` starts the Host with the same HOME, config and state. */
   home?: string
   configDir?: string
   stateDir?: string
-  /** Files attached to the task (spec §3.28 "附件"), saved under `ai/attachments/<task-id>/`; never their content. */
   attachments?: { path: string; kind: 'image' | 'video' }[]
   /**
    * The folder came from a Task Spec (ADR-0030): `cwd` is its real path, which must still be an existing folder inside
@@ -143,7 +139,6 @@ export async function realCwdInHome(cwd: string, home: string): Promise<{ real: 
   return { real }
 }
 
-/** A Portal's task folder that stopped being a folder inside the HOME after it was checked. */
 export function movedCwdError(why: string): UserError {
   return new UserError(
     `The task folder ${why} now; it changed after the task was prepared. Check the folder, then start the task again.`,
@@ -155,7 +150,6 @@ export async function taskWorkDir(paths: Paths = resolvePaths()): Promise<string
 }
 const TASK_TTL_MS = 3600000
 
-// Tasks nobody ran (the terminal did not open, the command was not pasted) still hold a prompt: drop them.
 async function removeStaleTasks(dir: string): Promise<void> {
   const names = await readdir(dir).catch(() => [] as string[])
   for (const name of names) {
@@ -165,9 +159,7 @@ async function removeStaleTasks(dir: string): Promise<void> {
       const s = await lstat(file)
       if (s.isFile() && s.uid === process.getuid?.() && Date.now() - s.mtimeMs > TASK_TTL_MS)
         await unlink(file)
-    } catch {
-      // Another process may have consumed it; a leftover is retried next time.
-    }
+    } catch {}
   }
 }
 export const newTaskId = () => randomBytes(8).toString('hex')
@@ -184,10 +176,6 @@ export async function writeTask(
   return id
 }
 
-/**
- * The state folder `ask --run --state-dir` names, accepted only when it and its `ask` folder are real directories the
- * user owns that nobody else can write (the `ask` folder private, as writeTask makes it). Anything else is refused.
- */
 export async function taskStateDir(dir: string): Promise<string> {
   const refuse = () =>
     new UserError('This task folder is not yours or not private; click again or rerun `sideby ask`.', {
@@ -224,13 +212,8 @@ function validAttachments(list: unknown): boolean {
   )
 }
 
-/**
- * The Host arguments `ask --run` adds for a prompt task: `<imageArg>=<path>` per attached image for a Family that
- * declares `imageArg` (spec §3.28 "附件"), then the prompt, always last. The `=` form keeps one value per option, so a
- * Host option that takes several values cannot swallow the prompt. An image that is gone, or whose path holds a comma
- * (a Host taking lists may split it), is left to the path in the prompt. A Family with `promptArg` gets the prompt as
- * `<promptArg>=<prompt>` instead, since its Host refuses a positional prompt.
- */
+// WHY: `<flag>=<path>` keeps an option that takes several values from swallowing the prompt; a Host that
+// takes lists would split a path with a comma.
 export async function taskHostArgs(rt: Runtime, task: TaskFile): Promise<string[]> {
   const family = rt.families.get((await rt.resolve(task.account)).family)
   const flag = family?.imageArg
@@ -250,18 +233,12 @@ export async function taskHostArgs(rt: Runtime, task: TaskFile): Promise<string[
   return [...images, family?.promptArg ? `${family.promptArg}=${prompt}` : prompt]
 }
 
-/**
- * `env` with the HOME and XDG folders the task was written under, so the Runtime sees what the Panel saw. A folder at
- * its default place under that HOME gets no variable (paths.ts reads an unset one as the default): the whole session
- * inherits this, and other tools change where they keep their files once an XDG variable is set. Only a value the
- * terminal already has for that same folder stays.
- */
+// WHY: a default folder gets no XDG variable: the session inherits it, and other tools move their files.
 export function taskEnv(task: TaskFile, env: Env): Env {
   if (!task.home || !task.configDir || !task.stateDir) return env
   const { XDG_CONFIG_HOME: config, XDG_STATE_HOME: state, ...rest } = env
   const configBase = dirname(task.configDir)
   const stateBase = dirname(task.stateDir)
-  // The same folder however the terminal spells it (`…/state/`, `…/./state`), not the same string.
   const sameDir = (a: string, b: string) => isAbsolute(a) && resolve(a) === resolve(b)
   const named = (dir: string, byDefault: string, had: string | undefined) =>
     !sameDir(byDefault, dir) || (had !== undefined && sameDir(had, dir))
@@ -301,8 +278,6 @@ export async function readTask(
       (task.kind === 'resume' && (typeof task.sessionId !== 'string' || !SAFE_ID.test(task.sessionId))) ||
       (task.attachments !== undefined && !validAttachments(task.attachments)) ||
       (task.cwdInHome !== undefined && task.cwdInHome !== true) ||
-      // Paths are all there or all absent (a task written before they were recorded), and the state folder is the
-      // one the task was read from.
       !(
         (task.home === undefined && task.configDir === undefined && task.stateDir === undefined) ||
         ([task.home, task.configDir, task.stateDir].every((p) => typeof p === 'string' && isAbsolute(p)) &&
@@ -319,7 +294,6 @@ export async function readTask(
 
 export async function terminals(rt: Runtime) {
   const deps = depsFor(rt)
-  // The Utilities folders are added only to the real defaults, so an injected appDirs stays the whole list.
   const appDirs = deps.appDirs.some((d) => d === '/Applications')
     ? [...deps.appDirs, '/System/Applications/Utilities', '/Applications/Utilities']
     : deps.appDirs
@@ -353,7 +327,6 @@ export async function setPreferredTerminal(rt: Runtime, id?: string) {
   const r = await editConfigTerminal(rt.paths.configFile, { preferred: id })
   rt.config.terminal = r.after
 }
-/** Saves `terminal.custom` after checking it names a program and both placeholders; selects it too. */
 export async function setCustomTerminal(rt: Runtime, template: string) {
   try {
     validateCustomTemplate(template)
@@ -371,20 +344,12 @@ export interface AiTaskInput {
   account?: string
   family?: string
   terminal?: string
-  /** Orca launch surface for `agy` AI Tasks (`chat` or `terminal`, ADR-0098). */
   surface?: OrcaSurface
-  /** With an explicit `account`: save it as `ask.account`, the next default. */
   remember?: boolean
-  /** Panel uploads (`/api/ask/attach` ids) to attach. */
   uploads?: string[]
-  /** The user's own files to attach (`sideby ask --attach`). */
   files?: string[]
 }
 
-/**
- * The `context` of an AI Task as a page or a Task Spec sends it (spec §3.28): only the strings and findings a Task
- * Prompt shows; anything else is refused through `fail`, which makes the caller's error (a 400, a Task Spec error).
- */
 export function taskContext(c: unknown, fail: (message: string) => Error): AiTaskInput['context'] {
   if (c === undefined || c === null) return undefined
   if (typeof c !== 'object' || Array.isArray(c)) throw fail('"context" must be an object')
@@ -440,7 +405,6 @@ function refuseFixedTaskExtras(input: AiTaskInput, attachments: readonly Attachm
     )
 }
 
-/** The attachments a prompt shown before the task exists lists: uploads still staged, the user's files in place. */
 export async function previewAttachments(rt: Runtime, input: AiTaskInput): Promise<Attachment[]> {
   refuseFixedTaskExtras(input)
   if (input.uploads?.length) return stagedAttachments(rt.paths, input.uploads)
@@ -453,7 +417,6 @@ async function takeAttachments(rt: Runtime, input: AiTaskInput, taskId: string):
   return []
 }
 
-/** The language a Task Prompt says to talk to the user in (ADR-0134): the one asked for, else the locale's. */
 export function taskLang(rt: Runtime, lang?: string): string {
   return lang ?? (/^zh/i.test(rt.env.LC_ALL || rt.env.LC_MESSAGES || rt.env.LANG || '') ? 'zh' : 'en')
 }
@@ -478,7 +441,6 @@ export function promptForTask(rt: Runtime, input: AiTaskInput, attachments: read
   )
   return { prompt, removedSecrets }
 }
-/** Machine-readable reasons an AI Task did not open; `detail` says what to do. */
 export type AiTaskReason =
   | 'no-accounts'
   | 'none-signed-in'
@@ -517,7 +479,6 @@ async function openTerminalTask(
     throw new UserError(
       `Unknown terminal; choose one of ${TERMINALS.map((t) => t.id).join(', ')}, or run \`sideby terminal\` to see which are installed.`,
     )
-  // A Portal's folder was checked before the Account and terminal were chosen; it may have been swapped since.
   if (task.cwdInHome) {
     const now = await realCwdInHome(task.cwd, rt.paths.home)
     if ('why' in now) throw movedCwdError(now.why)
@@ -525,7 +486,6 @@ async function openTerminalTask(
   }
   await writeTask(task, rt.paths, taskId)
   const problem = launcherProblem(launcher, rt.paths.stateDir)
-  // An unsafe path cannot go into the command; the user pastes it where sideby is on PATH.
   const command = askRunCommand(
     taskId,
     rt.paths.stateDir,
@@ -544,7 +504,6 @@ async function openTerminalTask(
         platform: deps.platform,
         ...(orcaWorktree ? { orcaWorktree } : {}),
         ...opening,
-        // Both open from WSL into this distribution (Orca picks its worktree from it).
         ...(id === 'windows-terminal' || (id === 'orca' && deps.platform === 'linux')
           ? { wslDistro: await wslDistro(rt.env, deps.exec), shell: userInfo().shell ?? undefined }
           : {}),
@@ -652,7 +611,6 @@ async function openTask(
   return openTerminalTask(rt, task, id, launcher, taskId, effectiveSurface)
 }
 export async function startAiTask(rt: Runtime, input: AiTaskInput) {
-  // Checks the task before any attachment is moved or copied.
   promptForTask(rt, input)
   const taskId = newTaskId()
   const attachments = await takeAttachments(rt, input, taskId)
@@ -660,10 +618,6 @@ export async function startAiTask(rt: Runtime, input: AiTaskInput) {
   return openPromptTask(rt, input, { taskId, prompt, removedSecrets, attachments })
 }
 
-/**
- * Picks the Account and opens the Preferred Terminal for a written Task Prompt, as every AI Task does (spec §3.28):
- * sideby's own, and one a Portal hands over in a Task Spec (ADR-0030), which names its own `cwd`.
- */
 export async function openPromptTask(
   rt: Runtime,
   input: Pick<AiTaskInput, 'account' | 'family' | 'terminal' | 'surface' | 'remember'>,
@@ -676,7 +630,6 @@ export async function openPromptTask(
   },
 ) {
   const { taskId, prompt, removedSecrets, attachments } = written
-  // Only an automatic pick writes a record; a named or remembered account has none to take back.
   let rec: PickRecord | undefined
   const pick = await pickTaskAccount(rt, {
     ...input,
@@ -685,7 +638,6 @@ export async function openPromptTask(
       rec = r
     },
   })
-  // Without an account the prompt is copied instead; the saved attachments stay where it says, until the cleanup.
   if ('reason' in pick)
     return {
       schemaVersion: 1 as const,
@@ -705,7 +657,6 @@ export async function openPromptTask(
       const saved = await editConfigAsk(rt.paths.configFile, pick.account.ref)
       rt.config.ask = saved.after
     }
-    // A terminal the person picked is kept as their preferred one, as `sideby terminal --set` would.
     if (input.remember && input.terminal && rt.config.terminal?.preferred !== input.terminal)
       await setPreferredTerminal(rt, input.terminal)
     if (
@@ -716,7 +667,6 @@ export async function openPromptTask(
     )
       await rt.orcaSurfaceApply(input.surface)
   } catch (err) {
-    // Nothing starts, so the pick's record is taken back (ADR-0083).
     if (rec) await rt.cancelPick(rec)
     throw err
   }
@@ -754,10 +704,6 @@ export async function openLoginInTerminal(rt: Runtime, ref: string, signal?: Abo
   )
 }
 
-/**
- * Starts an Account in the Preferred Terminal as `sideby run` would, in the HOME folder (spec §3.31), or in the folder,
- * terminal and Orca worktree given (ADR-0153).
- */
 export async function openRunInTerminal(
   rt: Runtime,
   ref: string,
@@ -781,7 +727,6 @@ export async function openRunInTerminal(
   )
 }
 
-/** Opens a historical session in a terminal via `sideby ask --run` (`kind: 'resume'`, ADR-0098). */
 export async function openResumeInTerminal(
   rt: Runtime,
   opts: { account: string; sessionId: string; cwd: string; terminal?: string; orcaWorktree?: string },
@@ -798,7 +743,6 @@ export async function openResumeInTerminal(
   )
 }
 
-/** The probe arguments for `model`, or the plain probe; refuses a model the Family cannot choose or a malformed name. */
 function probeArgs(family: FamilyDef, model: string | undefined): string[] {
   const probe = family.probe!
   if (model === undefined) return probe.args
@@ -813,11 +757,6 @@ function probeArgs(family: FamilyDef, model: string | undefined): string[] {
   return probe.model.args(model)
 }
 
-/**
- * With `--model`, the model options of the arguments before the probe's (the Account's and the short command's) are
- * taken out, so the Host gets one model. Arguments a hook added around them stay; if the probe's own arguments
- * cannot be found, nothing changes.
- */
 function oneModel(args: string[], probe: string[], family: FamilyDef, model: string | undefined): string[] {
   if (model === undefined || !family.probe?.model) return args
   for (let at = args.length - probe.length; at >= 0; at--)
@@ -826,11 +765,6 @@ function oneModel(args: string[], probe: string[], family: FamilyDef, model: str
   return args
 }
 
-/**
- * What `try` will run for an Account, computed as `sideby run` would (Family defaults, config arguments, a short
- * command's arguments) but without reading its Secret File or running `launch.before` hooks: nothing runs before the
- * user agrees. `model` replaces the model those arguments choose.
- */
 export async function tryPreview(rt: Runtime, ref: string, model?: string) {
   const account = await rt.resolve(ref)
   const family = rt.families.get(account.family)
@@ -843,13 +777,6 @@ export async function tryPreview(rt: Runtime, ref: string, model?: string) {
   return { account, family, probe, command: [bin, ...oneModel(args, probe, family, model)] }
 }
 
-/**
- * `sideby try` and the Panel (spec §3.28): runs the Family's probe once the way Launch starts the Host, in a temp
- * folder under the task directory that is removed afterwards. The caller has already said it spends a few tokens. The
- * launch is prepared once here, so `launch.before` hooks run once, and the command returned is what actually ran.
- * `spawn` replaces the process start (tests); by default the Host runs with stdin ignored and is killed at the timeout.
- * `ref` may be a short command, whose arguments apply as in `sideby run`; `model` replaces the model they choose.
- */
 export async function tryAccount(
   rt: Runtime,
   ref: string,

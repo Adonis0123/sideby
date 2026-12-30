@@ -51,13 +51,10 @@ import {
   type TrashResult,
 } from './trash.ts'
 
-/** The index Claude Code keeps in each memory folder. */
 export const MEMORY_INDEX = 'MEMORY.md'
 
-/** An index larger than this is not read or merged. */
 const MAX_INDEX_BYTES = 1024 * 1024
 
-/** Folders sideby looks into for the name check, at most; each is one small read. */
 const NAME_CHECK_FOLDERS = 40
 
 export async function mapConcurrent<T, R>(
@@ -82,7 +79,6 @@ export async function mapConcurrent<T, R>(
 }
 
 export type MemoryTarget =
-  /** `root` is the Project's key, `name` its folder under `projects/`, `dir` the Main Account's memory folder. */
   { status: 'ok'; root: string; name: string; dir: string } | { status: 'skip'; why: string }
 
 /**
@@ -108,7 +104,6 @@ export async function memoryTarget(mainDir: string, cwd: string): Promise<Memory
   return { status: 'ok', root: root.path, name, dir }
 }
 
-/** The session settings part that sends a Claude session's auto memory to `dir` (one file per folder, ADR-0081). */
 export function memoryHookPart(dir: string): SessionHookPart {
   return {
     id: 'memory',
@@ -119,32 +114,24 @@ export function memoryHookPart(dir: string): SessionHookPart {
   }
 }
 
-/** The line a Claude Launch prints when the user's own `--settings` leaves no room for the memory folder. */
 export function memorySettingsLine(env: Env): string {
   return prefersChinese(env)
     ? 'sideby：已经给了 `--settings`，这个会话不用共享记忆，用这个账号自己的记忆（`sideby doctor --fix` 之后会把它移进主账号）。'
     : "sideby: `--settings` is already given, so this session uses this account's own memory instead of the shared one (`sideby doctor --fix` moves it into the main account later)."
 }
 
-/** The line a Claude Launch prints when sideby cannot tell where the Project's memory belongs. */
 export function memorySkipLine(env: Env, why: string): string {
   return prefersChinese(env)
     ? `sideby：这个会话不用共享记忆（${why}），用这个账号自己的记忆。`
     : `sideby: this session uses this account's own memory instead of the shared one (${why}).`
 }
 
-/** One Project folder of an Account that holds memory files. */
 export interface AccountMemory {
-  /** The folder name under `projects/`. */
   project: string
   dir: string
   files: number
 }
 
-/**
- * An Account's own memory: every `projects/<project>/memory` folder with at least one entry. A link anywhere on the
- * way (`projects`, the Project folder, `memory`) is not followed: it is named in `links`.
- */
 export async function accountMemories(
   accountDir: string,
 ): Promise<{ list: AccountMemory[]; links: string[] }> {
@@ -184,7 +171,6 @@ export async function accountMemories(
   return { list, links }
 }
 
-/** How many entries a fold's stage still holds (a stage that is a link or not a folder counts as one, for Fix to report). */
 async function stagedFiles(stage: string): Promise<number> {
   const st = await lstatOrNull(stage)
   if (!st) return 0
@@ -202,26 +188,16 @@ export function keepInState(path: string, stateDir: string, at: Date): Promise<T
   return keepInTrashFolder(path, stateDir, at, ['memory', 'trash'])
 }
 
-/** One Live Session of an Account: where it works, and what sideby shows for it. */
 export interface LiveRun {
   cwd: string
   sessionId: string
-  /** The session's title as `sideby sessions` shows it (`claudeSessionTitle`). */
   title?: string
 }
 
-/** An Account's Live Sessions, or why sideby cannot tell which run. */
 export type LiveRuns = { runs: LiveRun[] } | { unknown: string }
 
 const PID_FILE = /^(\d+)\.json$/
 
-/**
- * A Claude Account's Live Sessions (working folder, session id, title), from Claude Code's `sessions/<pid>.json` files
- * and the process list. It fails closed: a record of a running process that cannot be read (one Claude Code is rewriting),
- * lacks its session id, working folder or start time, or a process list that cannot be read, means sideby cannot
- * tell which Projects are in use, so the Fix moves nothing of that Account. Only a record whose process is gone, or
- * whose pid now belongs to another process (its start time differs), counts as ended.
- */
 export async function claudeLiveRuns(account: Account, procs: ProcessView): Promise<LiveRuns> {
   const root = join(account.dir, 'sessions')
   let names: string[]
@@ -246,12 +222,10 @@ export async function claudeLiveRuns(account: Account, procs: ProcessView): Prom
       const rec = await readSessionRecord(file)
       if (!rec) return { unknown: `${file} cannot be read right now (Claude Code rewrites it as it runs)` }
       if (Number.isNaN(recordStart(rec))) return { unknown: `${file} has no start time sideby can read` }
-      // The pid belongs to another process now: that session ended.
       if (!recordRunsOn(rec, proc)) return null
       const cwd = typeof rec.cwd === 'string' && rec.cwd ? rec.cwd : undefined
       const id = typeof rec.sessionId === 'string' && rec.sessionId ? rec.sessionId : undefined
       if (!cwd || !id) return { unknown: `${file} does not say which ${cwd ? 'session' : 'folder'} it runs` }
-      // Only for showing which session holds a Project: a title that cannot be read is left out.
       const { title } = await claudeSessionTitle(account.dir, rec, id).catch(() => ({ title: undefined }))
       return { run: { cwd, sessionId: id, ...(title ? { title } : {}) } }
     }),
@@ -265,10 +239,6 @@ export async function claudeLiveRuns(account: Account, procs: ProcessView): Prom
   return { runs }
 }
 
-/**
- * The session folders each Live Session uses for memory (its Project, its own folder and that folder's real path),
- * each with the sessions that work there.
- */
 export async function liveProjects(runs: readonly LiveRun[]): Promise<Map<string, LiveRun[]>> {
   const out = new Map<string, LiveRun[]>()
   const add = (name: string, run: LiveRun) => {
@@ -289,29 +259,17 @@ export async function liveProjects(runs: readonly LiveRun[]): Promise<Map<string
   return out
 }
 
-/** What folding one Project did. */
 export interface FoldOutcome {
   project: string
-  /** `partial`: what was read is in the Main Account, but something written meanwhile stays in the Account. */
   status: 'moved' | 'merged' | 'partial' | 'skipped' | 'failed'
-  /** Files that reached the Main Account under their own name. */
   moved: string[]
-  /** Files kept beside a different file of the same name in the Main Account. */
   renamed: { from: string; to: string }[]
-  /** Files the Main Account already held with the same content. */
   same: string[]
-  /** Lines added to the Main Account's `MEMORY.md`. */
   indexLines: number
-  /** Where the emptied Account folder went. */
   trashed?: string
   why?: string
 }
 
-/**
- * The memory file a link in `MEMORY.md` points at, with its `#fragment`: the target resolved against the memory
- * folder (`a.md`, `./a.md`, `../memory/a.md` and `a.md#section` all name `a.md`). Null for a link with a scheme, an
- * absolute path, or a file outside the memory folder; also for one in a folder inside it, unless `nested`.
- */
 export function memoryLink(target: string, nested = false): { file: string; fragment: string } | null {
   const at = target.indexOf('#')
   const path = at < 0 ? target : target.slice(0, at)
@@ -331,7 +289,6 @@ export function memoryLink(target: string, nested = false): { file: string; frag
 const LINK =
   /\]\(\s*(<[^<>\n]*>|(?:\\.|[^\s()\\]|\((?:\\.|[^\s()\\])*\))+|[^\n()<>"']+\.md(?:#[^\s()]*)?)(\s+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?\s*\)/g
 
-/** ADR-0144: a link target as the file name it stands for: no angle brackets, no escapes. */
 function plainTarget(target: string): string {
   const bare = target.replace(/^<(.*)>$/, '$1').replace(/\\([!-/:-@[-`{-~])/g, '$1')
   const at = bare.indexOf('#')
@@ -348,10 +305,6 @@ const linkTarget = (file: string, fragment: string): string =>
     ? `<${file.replace(/[<>\\%#]/g, (c) => encodeURIComponent(c))}${fragment}>`
     : `${file}${fragment}`
 
-/**
- * An index with every link to a renamed file pointing at its new name (its `#fragment` kept), in one pass over the
- * links, each resolved against the memory folder, so one rename never feeds another.
- */
 export function rewriteLinks(text: string, renamed: ReadonlyMap<string, string>): string {
   if (!renamed.size) return text
   return text.replace(LINK, (all, target: string, title = '') => {
@@ -366,7 +319,6 @@ export function rewriteLinks(text: string, renamed: ReadonlyMap<string, string>)
   })
 }
 
-/** A memory file as read once: what a fold copies, and what it checks the folder against before it goes. */
 interface NoteRead {
   data: Buffer
   hash: string
@@ -374,10 +326,8 @@ interface NoteRead {
   mtime: Date
 }
 
-/** A memory note larger than this is not moved (Claude Code keeps them to a few KB). */
 const MAX_NOTE_BYTES = 4 * 1024 * 1024
 
-/** Every entry of a memory folder, read once without following a link; or why sideby leaves the folder alone. */
 async function readFolder(
   dir: string,
 ): Promise<{ names: string[]; files: Map<string, NoteRead> } | { why: string }> {
@@ -398,17 +348,11 @@ async function readFolder(
   return { names, files }
 }
 
-/** The bytes of a regular file, opened without following a link; null when that fails. */
 async function readNoFollow(p: string): Promise<Buffer | null> {
   const res = await readRegularFile(p, { maxBytes: MAX_NOTE_BYTES })
   return res.ok ? res.data : null
 }
 
-/**
- * Writes a new file at `path` and never over one: the bytes go to a temp file beside it (fsynced, times set), which is
- * then hard-linked to `path` (that fails when the name is taken) and removed. A write that fails partway leaves only
- * the temp file, which is removed, so a retry finds the name free.
- */
 async function writeNew(
   path: string,
   note: NoteRead,
@@ -424,6 +368,7 @@ async function writeNew(
       await fh.close()
     }
     await utimes(tmp, note.atime, note.mtime)
+    // WHY: a hard link fails when the name is taken; a rename would replace the file there.
     await link(tmp, path)
   } finally {
     await rm(tmp, { force: true })
@@ -435,7 +380,6 @@ const hashOf = async (p: string) => {
   return data ? sha256(data) : null
 }
 
-/** `into` with every line of `from` it does not hold yet (trailing spaces ignored), in order; and how many. */
 export function mergeIndex(into: string, from: string): { text: string; added: number } {
   const have = new Set(into.split('\n').map((l) => l.trimEnd()))
   const add: string[] = []
@@ -524,26 +468,17 @@ export async function addToIndex(
 }
 
 export interface FoldInput {
-  /** The Main Account's folder (`~/.claude`). */
   mainDir: string
   account: Account
   project: string
   trash: Trash
-  /** Internal, for tests: runs after every copy is checked and before the Account's files are taken out. */
   afterCopy?: () => Promise<void>
-  /** Internal, for tests: writes a copy's bytes into its temp file (default: all of them). */
   write?: (fh: FileHandle, data: Buffer) => Promise<void>
-  /** Internal, for tests: runs after a file is renamed into the stage and before it is hashed there. */
   staged?: (name: string) => Promise<void>
 }
 
-/** The folder beside an Account's `memory` that holds the files being taken out, until they go to the trash. */
 export const FOLD_STAGE = 'memory-folded-by-sideby'
 
-/**
- * A stage left by a fold that stopped halfway: each plain file goes back into the memory folder where its name is
- * free (never over a file there); the stage is removed once empty, else the Project is left for the user.
- */
 async function recoverStage(src: string, stage: string): Promise<string | null> {
   const st = await lstatOrNull(stage)
   if (!st) return null
@@ -585,7 +520,6 @@ export async function foldProject(input: FoldInput): Promise<FoldOutcome> {
   const srcParent = join(accountDir, 'projects', project)
   const src = join(srcParent, 'memory')
   const stage = join(srcParent, FOLD_STAGE)
-  // A fold that stopped after its last file left `memory/` gone or empty: recreate it so the stage can be put back.
   if ((await realFolder(srcParent)) === true && !(await lstatOrNull(src)) && (await lstatOrNull(stage)))
     await mkdir(src).catch(() => {})
   for (const p of [join(accountDir, 'projects'), srcParent, src])
@@ -611,7 +545,6 @@ export async function foldProject(input: FoldInput): Promise<FoldOutcome> {
   const { names, files } = read
   const accountName = account.name.replace(/[^A-Za-z0-9._-]/g, '-')
 
-  // The Main Account has no memory for this Project: the folder moves whole (one rename takes whatever it holds).
   if ((await realFolder(dst)) === null) {
     await mkdir(dstParent, { recursive: true, mode: 0o700 })
     if ((await realFolder(dstParent)) !== true) return fail(project, `${dstParent} is a link or not a folder`)
@@ -627,8 +560,6 @@ export async function foldProject(input: FoldInput): Promise<FoldOutcome> {
   }
 
   await assertInside(main, join(dst, MEMORY_INDEX))
-  // Where each file goes, decided before anything is written: a kept name is free in both folders and among the
-  // names this fold already gave out.
   const plan: { from: string; to: string; copy: boolean }[] = []
   const taken = new Set<string>()
   for (const n of names) {
@@ -683,8 +614,6 @@ export async function foldProject(input: FoldInput): Promise<FoldOutcome> {
       })
   await input.afterCopy?.()
 
-  // Each file read is taken out on its own: renamed into the stage (one atomic step, so a write by its name after it
-  // makes a new file in the memory folder), then kept out only when it still holds what was copied or merged.
   try {
     await mkdir(stage, { mode: 0o700 })
   } catch (err) {
@@ -703,8 +632,6 @@ export async function foldProject(input: FoldInput): Promise<FoldOutcome> {
     }
     await input.staged?.(n)
     if ((await hashOf(join(stage, n))) === files.get(n)!.hash) continue
-    // Changed after the read: back into the memory folder, never over a file there. When a new file took its name, it
-    // goes back as `<name>.changed.md` (the next free one), so the stage keeps only files that match their copies.
     let to: string | null = null
     for (let i = 0; i <= 50 && to === null; i++) {
       const name = i === 0 ? n : altName(n, 'changed', i)
@@ -716,7 +643,6 @@ export async function foldProject(input: FoldInput): Promise<FoldOutcome> {
     else back.push(to === n ? n : `${n} (as ${to})`)
   }
   if (stuck.length) {
-    // An unchecked file cannot go back: nothing goes to the trash, the verified files go back too.
     await recoverStage(src, stage)
     return fail(
       project,
@@ -756,11 +682,9 @@ export async function foldProject(input: FoldInput): Promise<FoldOutcome> {
   }
 }
 
-/** One fold sideby recorded (its state folder; names and counts only, never a file's text). */
 export interface FoldRecord {
   account: string
   project: string
-  /** Memory files that reached the Main Account, `MEMORY.md` not counted. */
   files: number
   at: string
 }
@@ -768,7 +692,6 @@ export interface FoldRecord {
 const RECORDS = 'folded.json'
 const MAX_RECORDS = 500
 
-/** Every fold sideby recorded, oldest first; a file that cannot be read gives none. */
 export async function readFolds(stateDir: string): Promise<FoldRecord[]> {
   const dir = await ownedFolder(stateDir, ['memory'], { create: false }).catch(() => null)
   if (!dir) return []
@@ -802,21 +725,16 @@ async function recordFolds(stateDir: string, add: readonly FoldRecord[]): Promis
 export interface MemoryDoctorContext {
   mainDir: string
   stateDir: string
-  /** The Account's Live Sessions, or why sideby cannot tell (`claudeLiveRuns`). Pass `{ fresh: true }` before destructive writes. */
   liveRuns: (account: Account, opts?: { fresh?: boolean }) => Promise<LiveRuns>
-  /** The Session Label of one of them (`cc002 · knip cleanup · 61230c3d`). */
   label: (account: Account, run: LiveRun) => string
   trash: Trash
   now: () => Date
-  /** Shortens a path for a message (`~/…`). */
   show: (p: string) => string
 }
 
 const count = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
-/** The first three of a list, then `…`. */
 const firstOf = (xs: readonly string[]) => `${xs.slice(0, 3).join(', ')}${xs.length > 3 ? ', …' : ''}`
 
-/** Which of `projects` wait for a Live Session of `account`, each as `<project> (<Session Label>, …)`; or why unknown. */
 async function waitingProjects(
   ctx: MemoryDoctorContext,
   account: Account,
@@ -836,11 +754,9 @@ async function waitingProjects(
   return { waiting }
 }
 
-/** Every Project of `account` with memory of its own, folded unless a Live Session of the Account works in it. */
 export async function foldAccount(ctx: MemoryDoctorContext, account: Account): Promise<FixResult> {
   const { list } = await accountMemories(account.dir)
   if (!list.length) return { ok: true, message: `${account.ref} keeps no memory of its own now` }
-  // Read again here, never taken from the check: a session may have started or ended since.
   const live = await waitingProjects(
     ctx,
     account,
@@ -914,17 +830,11 @@ export async function foldAccount(ctx: MemoryDoctorContext, account: Account): P
         ),
       },
     }
-  // Every Project waits for a session: nothing was fixed, and the Panel says which sessions to wait for.
   if (!done.length && waits.length)
     return { ok: false, message, params: { form: 'waiting', waiting: waits.join(', ') } }
   return { ok: true, message }
 }
 
-/**
- * Doctor's check of one Claude Account that is not the Main Account (only while config `claude.shareMemory` is on).
- * It reads the Account's Live Sessions to say which Projects wait for one, and offers no Fix when every Project waits
- * or when it cannot tell which sessions run: the Fix would move nothing then.
- */
 export async function memoryFindings(ctx: MemoryDoctorContext, account: Account): Promise<CheckResult[]> {
   if (account.family !== 'claude' || account.isMain) return []
   const { list, links } = await accountMemories(account.dir)
@@ -983,7 +893,6 @@ export async function memoryFindings(ctx: MemoryDoctorContext, account: Account)
   return out
 }
 
-/** The memory files an index links to (`memoryLink`); links to anything else are left out. */
 export function indexTargets(text: string): string[] {
   const out = new Set<string>()
   for (const m of text.matchAll(LINK)) {
@@ -993,12 +902,9 @@ export function indexTargets(text: string): string[] {
   return [...out]
 }
 
-/** One memory folder whose index does not match its files. */
 export interface IndexProblem {
   project: string
-  /** Files the index links to that are not there. */
   missing: string[]
-  /** Memory files the index does not list. */
   unlisted: string[]
 }
 
@@ -1026,7 +932,6 @@ async function indexProblemsFromList(list: readonly AccountMemory[]): Promise<In
   return results.filter((r): r is IndexProblem => r !== null)
 }
 
-/** Every memory folder of the Main Account whose `MEMORY.md` lists a missing file or misses a file that is there. */
 export async function indexProblems(mainDir: string): Promise<IndexProblem[]> {
   const { list } = await accountMemories(mainDir)
   return indexProblemsFromList(list)
@@ -1038,9 +943,7 @@ function extractLineCwds(lines: readonly string[], out: Set<string>): void {
     try {
       const v = JSON.parse(line) as { cwd?: unknown }
       if (typeof v.cwd === 'string' && v.cwd.startsWith('/')) out.add(v.cwd)
-    } catch {
-      // a line cut at the 64 KB edge
-    }
+    } catch {}
   }
 }
 
@@ -1135,7 +1038,6 @@ async function checkTranscriptForProject(
   }
 }
 
-/** A Project folder Claude Code named differently from the name sideby gives the same path. */
 export interface NameMismatch {
   account: string
   folder: string
@@ -1225,7 +1127,6 @@ export async function nameMismatches(accounts: readonly Account[]): Promise<Name
   return nameMismatchesFromMemories(accounts, new Map(entries))
 }
 
-/** Doctor's warnings about the Main Account's memory (only while config `claude.shareMemory` is on); never `fail`. */
 export async function mainMemoryFindings(
   ctx: Pick<MemoryDoctorContext, 'mainDir' | 'show'>,
   accounts: readonly Account[],
@@ -1281,34 +1182,23 @@ export async function mainMemoryFindings(
   return out
 }
 
-/** What `sideby memory` and the Panel show (spec §3.44). */
 export interface MemoryStatus {
-  /** Config `claude.shareMemory`. */
   on: boolean
-  /** The Main Account's folder that holds every Project's memory (`~/.claude/projects`). */
   main: string
-  /** Folds Doctor recorded, newest last. */
   folded: FoldRecord[]
-  /** The folder asked about and where its memory goes; only while on. */
   dir?: { path: string; name?: string; memory?: string; why?: string }
-  /** Each Project with memory in the Main Account or of an Account's own; only while on. */
   projects?: {
     name: string
-    /** Files in the Main Account's memory folder. */
     main: number
-    /** Accounts that keep memory of their own for it: files Doctor would fold. */
     pending: { account: string; files: number }[]
-    /** Files Doctor folded into the Main Account, per Account. */
     folded: { account: string; files: number }[]
   }[]
 }
 
-/** `sideby memory` (spec §3.44): reads no Account folder while the setting is off. */
 export async function memoryStatus(
   opts: {
     mainDir: string
     stateDir: string
-    /** Asked only while on: finding the Accounts reads the Host folders. */
     accounts: () => Promise<readonly Account[]>
   },
   on: boolean,

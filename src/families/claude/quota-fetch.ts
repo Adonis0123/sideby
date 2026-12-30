@@ -18,10 +18,7 @@ import { saysLoginExpired } from './login-text.ts'
 import { TAIL_BYTES, tailLinesWith } from './session-files.ts'
 import { claudeFileUsageTimestamps, listJsonl } from './usage.ts'
 
-/**
- * Hooks off and no MCP servers: a quota check is no session, so the user's hooks (notifications, loggers) must not
- * run for it and no MCP server needs starting. `/usage` itself needs neither.
- */
+// WHY: hooks and MCP servers off: a quota check is no session, so the user's hooks must not run for it.
 export const CLAUDE_QUOTA_ARGS = [
   '-p',
   '/usage',
@@ -32,7 +29,6 @@ export const CLAUDE_QUOTA_ARGS = [
   '{"disableAllHooks":true}',
   '--strict-mcp-config',
 ] as const
-/** Claude Code answers in about 4 s with a few KB; anything far larger is not its answer. */
 const MAX_OUTPUT = 512 * 1024
 export const QUOTA_FETCH_SOURCE = 'claude /usage'
 
@@ -62,10 +58,8 @@ const NO_NUMBERS = /^You are currently using your subscription[^\n]*$/i
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec']
 const SESSION = { label: '5h', minutes: 300 }
 const WEEK = { label: '7d', minutes: 7 * 24 * 60 }
-/** A reset a little in the past still counts: the answer is a few seconds old when read. */
 const PAST_SLACK_MS = 5 * 60_000
 
-/** The offset (ms) of `timeZone` from UTC at the instant `utc`. */
 function zoneOffset(utc: number, timeZone: string): number {
   const parts = new Intl.DateTimeFormat('en-US', {
     timeZone,
@@ -82,7 +76,6 @@ function zoneOffset(utc: number, timeZone: string): number {
   return wall - Math.floor(utc / 1000) * 1000
 }
 
-/** The instant a wall-clock time in `timeZone` names. */
 function zonedInstant(y: number, mo: number, d: number, h: number, mi: number, timeZone: string): number {
   const wall = Date.UTC(y, mo, d, h, mi)
   let utc = wall - zoneOffset(wall, timeZone)
@@ -90,7 +83,6 @@ function zonedInstant(y: number, mo: number, d: number, h: number, mi: number, t
   return utc
 }
 
-/** The calendar date of `now` in `timeZone`. */
 function zonedDate(now: number, timeZone: string): { y: number; mo: number; d: number } {
   const local = new Date(now + zoneOffset(now, timeZone))
   return { y: local.getUTCFullYear(), mo: local.getUTCMonth(), d: local.getUTCDate() }
@@ -99,11 +91,6 @@ function zonedDate(now: number, timeZone: string): { y: number; mo: number; d: n
 const RESET =
   /^resets (?:([A-Za-z]{3,9})\.? (\d{1,2})(?:,? (\d{4}))? at )?(\d{1,2})(?::(\d{2}))?\s?(am|pm) \(([A-Za-z0-9_+\-/]+)\)$/i
 
-/**
- * The instant "resets Nov 2 at 4am (Asia/Singapore)" names: the first such time after now (a few minutes of slack)
- * within `minutes`, since Claude Code writes no year. A time without a date is today's or a later day's. Null when the
- * text does not parse, the time zone is unknown, or no such time falls in the window.
- */
 export function resetInstant(text: string, now: number, minutes: number): number | null {
   const m = RESET.exec(text.trim())
   if (!m) return null
@@ -125,7 +112,6 @@ export function resetInstant(text: string, now: number, minutes: number): number
     const d = Number(day)
     if (mo < 0 || d < 1 || d > 31) return null
     for (const y of year ? [Number(year)] : [today.y - 1, today.y, today.y + 1]) {
-      // A day the month does not have (Feb 30) rolls over in Date.UTC; such a time is not the one named.
       if (new Date(Date.UTC(y, mo, d)).getUTCDate() !== d) continue
       candidates.push(zonedInstant(y, mo, d, h, mi, timeZone))
     }
@@ -139,11 +125,6 @@ export function resetInstant(text: string, now: number, minutes: number): number
 
 const LINE = /^Current (session|week \(([^)\n]{1,60})\)):\s*(\d{1,3}(?:\.\d+)?)% used(?:\s*·\s*(.+))?$/
 
-/**
- * The Quota in the text of Claude Code's `/usage` answer, or null when any `Current …` line does not parse (no
- * partial guess). `Current session` is the 5-hour window, `Current week (all models)` the weekly one, and a week for
- * one model (`Current week (Fable)`) a window named after it, which never counts toward Quota Pressure.
- */
 export function usageQuota(text: string, now: number): QuotaWindow[] | null {
   const windows: QuotaWindow[] = []
   for (const raw of text.split('\n')) {
@@ -152,7 +133,6 @@ export function usageQuota(text: string, now: number): QuotaWindow[] | null {
     const m = LINE.exec(line)
     if (!m) return null
     const [, kind, model = '', pct, rest] = m
-    // Claude Code 2.1.341 puts progress ("1h 55m of 5h", "day 7 of 7") before the reset; only the reset is read.
     const reset = rest
       ?.split('·')
       .map((s) => s.trim())
@@ -163,7 +143,6 @@ export function usageQuota(text: string, now: number): QuotaWindow[] | null {
     const w = kind === 'session' ? SESSION : WEEK
     if (!all && !/^[\w .\-+]+$/.test(model)) return null
     if (reset === undefined) {
-      // A window nothing has used yet has no reset; there is nothing to show for it.
       if (used === 0) continue
       return null
     }
@@ -200,7 +179,7 @@ export function claudeUsageAnswer(
   const windows = local && !SUMMARY_LINE.test(text) ? usageQuota(text, now) : null
   if (windows)
     return { status: 'ok', windows, observedAt: new Date(now).toISOString(), source: QUOTA_FETCH_SOURCE }
-  // A model turn is never read for sign-in words: its text may merely quote them (it is not a local /usage either).
+  // WHY: before any sign-in wording is matched: a model's turn may merely quote those words.
   if (typeof a.num_turns === 'number' && a.num_turns > 0)
     return failed(
       'this Claude Code version cannot report quota through /usage; update Claude Code, then refresh',
@@ -258,7 +237,6 @@ export function claudeUsageAnswer(
 export async function fetchClaudeQuota(account: Account, ctx: QuotaFetchContext): Promise<QuotaResult> {
   if (ctx.signal.aborted) return failed('the quota check was stopped; refresh to try again')
   if (account.kind === 'api') return failed('an API account has no subscription quota')
-  // A folder of sideby's own, so Claude Code never starts in (or records) one of the user's projects.
   let cwd: string | null
   try {
     cwd = await ownedFolder(ctx.stateDir, ['quota', 'claude-run'], { create: true })
@@ -272,10 +250,9 @@ export async function fetchClaudeQuota(account: Account, ctx: QuotaFetchContext)
   const child = spawn('claude', [...CLAUDE_QUOTA_ARGS], {
     cwd,
     env: ctx.hostEnv,
-    // stderr may name this computer's paths or settings: never read.
+    // WHY: stderr may name this computer's paths or settings, so it is never read.
     stdio: ['ignore', 'pipe', 'ignore'],
   })
-  // Only this short-lived query process is ended, never a running Claude Code session.
   const stop = () => {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM')
   }

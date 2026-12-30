@@ -19,11 +19,9 @@ import {
   refreshAutostart,
 } from './autostart.ts'
 
-// Paths that exist outside any temporary folder; only their existence is checked.
 const LAUNCHER = { node: '/bin/sh', entry: '/usr/bin/env' }
 const OTHER = { node: '/bin/sh', entry: '/bin/ls' }
 
-/** A fake launchctl that remembers what it holds: `print` exits 113 for a job it does not hold. */
 function recorder() {
   const calls: string[][] = []
   const held = new Set<string>()
@@ -43,7 +41,6 @@ function recorder() {
   }
   return { calls, exec, held }
 }
-/** The calls that change launchd; `print` only asks. */
 const changes = (calls: string[][]) => calls.filter((c) => c[1] !== 'print')
 
 const ctxFor = (home: string, extra: Partial<AutostartContext> = {}): AutostartContext => ({
@@ -138,7 +135,6 @@ describe('autostart', () => {
       const { calls, exec } = recorder()
       const gone = h.path('gone', 'main.js')
       const old = { node: '/bin/sh', entry: gone }
-      // Written as an older sideby would have, from a folder that no longer exists.
       await h.write(
         'Library/LaunchAgents/dev.sideby.panel.plist',
         plistContent(['/bin/sh', old.entry, 'ui', '--background', '--no-open']),

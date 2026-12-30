@@ -1,7 +1,5 @@
-// Orca Launch Links (spec §3.55, ADR-0114, ADR-0115): an action the user registered on this machine, opened later from
-// a link (a chat card's button). The link carries only a random id; what it does stays in sideby's state folder: start
-// an agent (folder, agent, prompt) or show an existing Orca terminal (its handle). Opening it shows a page; only the
-// page's POST runs `orca agent launch` or `orca terminal switch`.
+// WHY: ADR-0114, ADR-0115. A link carries only a random id; what it does stays in sideby's state folder. Opening it
+// only shows a page: nothing runs before that page's POST.
 import { randomBytes } from 'node:crypto'
 import { readdir, stat, unlink } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
@@ -53,7 +51,6 @@ export type OrcaLink = LaunchLink | SwitchLink
 
 export const TERMINAL_HANDLE = /^term_[A-Za-z0-9-]{1,80}$/
 
-/** Seconds after a launch during which opening the same link again does not start a second agent. */
 export const RELAUNCH_GUARD_SECONDS = 600
 
 export function launchedRecently(link: LaunchLink, nowMs: number = Date.now()): boolean {

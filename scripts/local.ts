@@ -1,7 +1,3 @@
-// `pnpm local` (ADR-0024): compiles this checkout's working tree aside and puts it behind the global `sideby`, so
-// the Panel in a Portal and the CLI run the code an agent just changed. A build that does not compile or start is
-// never switched in. `--back` swaps the previous build back; `--off` returns to the npm package, the newest one
-// published when the copy kept aside is older (after a release, that copy is the version before it).
 import { execFile, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import {
@@ -50,19 +46,15 @@ async function buildIdOf(dir: string): Promise<string> {
   try {
     const id = (JSON.parse(await readFile(join(dir, 'dist', 'build.json'), 'utf8')) as { id?: unknown }).id
     if (typeof id === 'string' && /^[\w.-]+$/.test(id)) return id
-  } catch {
-    // an unreadable build gets a name of its own below
-  }
+  } catch {}
   return `unknown-${randomBytes(3).toString('hex')}`
 }
 
-/** What a published package holds besides `dist`: package.json and its `files`, read from it so the two never drift. */
 export async function copiedFiles(root = ROOT): Promise<string[]> {
   const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')) as { files?: string[] }
   return ['package.json', ...(pkg.files ?? []).filter((f) => f !== 'dist')]
 }
 
-/** Moves the running build to `old/<id>` and `stage` into its place: two renames, never a half-written `pkg`. */
 export async function switchIn(d: LocalDirs, stage: string): Promise<void> {
   const pkg = pkgDir(d)
   await mkdir(join(d.dev, 'old'), { recursive: true })
@@ -73,10 +65,6 @@ export async function switchIn(d: LocalDirs, stage: string): Promise<void> {
     await rm(join(d.dev, 'old', name), { recursive: true, force: true })
 }
 
-/**
- * Swaps the running build with the newest old one; false when there is none. `check` looks at the old build first and
- * returns why it may not run (it cannot read the config, ADR-0080); then nothing moves and that reason is thrown.
- */
 export async function switchBack(
   d: LocalDirs,
   check?: (dir: string) => Promise<string | null>,
@@ -92,7 +80,6 @@ export async function switchBack(
   return true
 }
 
-/** `pnpm local --off`: the global sideby runs the npm package again, the newest published one. */
 export async function localOff(
   d: LocalDirs,
   opts: { env?: Env; onOutput?: (text: string) => void } = {},
@@ -105,7 +92,6 @@ export async function localOff(
   console.log(`${r.message[0]?.toUpperCase()}${r.message.slice(1)}.`)
   await restartPanel(['sideby'])
   await refreshLoginItem(join(globalPkg(d), BIN))
-  // switchLocal ran `sideby update --skill --yes` of the npm code, which brings the skill to its version (spec §3.23).
   if (r.orcaPluginUpdated) console.log('The Orca sideby-sessions plugin was updated too.')
   else if (r.orcaPluginUpdated === false) {
     const paths = resolvePaths()
@@ -123,10 +109,7 @@ export async function localOff(
     console.log('The sideby skill was not brought along; run `sideby update` to see why.')
 }
 
-/**
- * A login item (`sideby autostart on`, ADR-0029) records the sideby it starts; point an existing one at `entry`, the
- * sideby now in use. Never creates one; a failure only prints a note.
- */
+// WHY: a login item records the path of the sideby it starts and would go on starting the old one (ADR-0029).
 async function refreshLoginItem(entry: string): Promise<void> {
   const { refreshAutostart } = await import('../src/core/autostart.ts')
   const { resolvePaths } = await import('../src/core/paths.ts')
@@ -135,7 +118,6 @@ async function refreshLoginItem(entry: string): Promise<void> {
   const ctx = { home: resolvePaths().home, launcher: { node: process.execPath, entry: real } }
   const { MENUBAR_AGENT } = await import('../src/menubar/agent.ts')
   const m = await refreshAutostart(ctx, MENUBAR_AGENT)
-  // A rewrite whose load failed leaves the item on but not running; say so, with what to do.
   if (m.rewritten && !m.note) console.log('The menu bar item now runs it too.')
   else if (m.note && (m.state === 'on' || m.state === 'stale'))
     console.log(
@@ -152,10 +134,6 @@ function askNpmPrefix(env: Env): string {
   return r.status === 0 ? r.stdout.trim() : ''
 }
 
-/**
- * The Local Build's folder and npm's global prefix. A prefix inside this checkout is refused: the switch would write
- * `bin/sideby` and `lib/node_modules/sideby` into the repository instead of the global install.
- */
 export function dirs(env: Env = process.env, root = ROOT, npmPrefix = askNpmPrefix): LocalDirs {
   const prefix = npmPrefix(npmEnv(env))
   if (!prefix) throw new Error('`npm prefix -g` failed; is npm on PATH?')
@@ -168,7 +146,7 @@ export function dirs(env: Env = process.env, root = ROOT, npmPrefix = askNpmPref
   return { dev: devDir(env), prefix }
 }
 
-/** Only an npm global install is handled (ADR-0024); pnpm, bun and Volta keep their own records. */
+// WHY: pnpm, bun and Volta keep their own records of a global install, which a switch would break (ADR-0024).
 function refuseOtherManagers(d: LocalDirs): void {
   const p = d.prefix.split('\\').join('/')
   if (p.includes('/.volta/'))
@@ -197,13 +175,8 @@ async function resolvePackageDir(name: string, fromDir: string): Promise<string 
   }
 }
 
-/**
- * WHY: copy each resolved runtime package once into `stage/node_modules/.local/<n>/package` and wire its
- * exact dependencies with relative symlinks in `package/node_modules` (ADR-0024). Unlike linking
- * `root/node_modules`, deleting a worktree never breaks a Local Build; unlike flat hoisting, every caller
- * keeps the exact package versions, aliases (including an aliased package depending on its own manifest name)
- * and cycles Node resolved in the checkout, with devDependencies out.
- */
+// WHY: a link to the checkout's `node_modules` would break the build when its worktree is deleted, and flat
+// hoisting would lose the exact versions, aliases and cycles Node resolved there (ADR-0024).
 export async function stageRuntimeDeps(root: string, stage: string): Promise<void> {
   const stagedByReal = new Map<string, string>()
   const storeRoot = join(stage, 'node_modules', '.local')
@@ -332,7 +305,6 @@ async function build(d: LocalDirs): Promise<{ stage: string; id: string; commit:
   }
 }
 
-/** A background Panel of the old build is replaced: `ui --background` from the new code stops it first. */
 async function restartPanel(sideby: string[]): Promise<boolean> {
   const { resolvePaths } = await import('../src/core/paths.ts')
   const { backgroundPanelPort } = await import('../src/panel/background.ts')

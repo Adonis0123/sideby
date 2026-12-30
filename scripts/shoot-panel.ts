@@ -1,10 +1,3 @@
-// Retakes the README Panel screenshots in docs/assets: light and dark, each with the browser language English
-// and Chinese (the Panel follows navigator.language when no language was picked), 1280×860, from the `normal`
-// demo HOME. Needs Node 22.18+ and Chrome or Chromium (set CHROME to its binary if it is elsewhere).
-// Usage, from the repository root:
-//   node scripts/shoot-panel.ts            write all four PNGs
-//   node scripts/shoot-panel.ts --out <d>  write them to <d> instead, for a look before replacing
-// Do not point it at a real HOME: everything runs inside a throwaway demo HOME.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { demoHome, openChrome, panelLoaded, QUIET_PANEL, root, startPanel, workDir } from './chrome.ts'
@@ -16,7 +9,6 @@ mkdirSync(out, { recursive: true })
 const work = workDir('sideby-shoot-')
 const panelUrl = await startPanel(demoHome(join(work, 'demo')), 17422)
 const chrome = await openChrome(work)
-// Scripts added for new documents run only once the Page domain is on.
 await chrome.page('Page.enable')
 await chrome.page('Emulation.setDeviceMetricsOverride', {
   width: 1280,

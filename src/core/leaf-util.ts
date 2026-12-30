@@ -4,7 +4,6 @@ import type { Env } from '../types.ts'
 /** ADR-0134: text a model reads is English, so it ends by saying which language the user is answered in. */
 export const ANSWER_IN_USERS_LANGUAGE = 'Answer the user in the language they write in.'
 
-/** The same for a session that starts from a brief: one sideby put together names no language, but quotes the user. */
 export const ANSWER_IN_BRIEF_LANGUAGE = 'Answer the user in the language the brief names or quotes them in.'
 
 export function prefersChinese(env: Env): boolean {

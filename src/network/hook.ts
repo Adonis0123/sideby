@@ -33,7 +33,6 @@ import { HELD_CLOSE, HELD_OPEN, hookWakeUp, hostMade } from '../core/prompt-orig
 
 export const NETWORK_HOOK_COMMAND = 'sideby network-hook'
 
-/** The Host events this entry answers, and when each happens; `Refresh` is its own detached refresh. */
 const MOMENTS: Record<string, CheckMoment> = { UserPromptSubmit: 'prompt', PreToolUse: 'tool' }
 
 type Env = Record<string, string | undefined>
@@ -42,35 +41,21 @@ export interface NetworkHookDeps {
   fetcher?: TraceFetcher
   now?: () => Date
   print?: string
-  /** Waits between tries of a check that could not tell; tests replace it. */
   sleep?: Sleep
-  /** Starts the detached refresh; tests replace it. */
   background?: (family: string, env: Env) => void
-  /** What the Host hands the hook on stdin; without it the hook decides as if it were given nothing. */
   input?: AsyncIterable<string | Uint8Array> | string
-  /** Whether the Host that started the hook is gone (`ppid` 1 by default): nothing is left to wake. */
   parentGone?: () => boolean
   inputWaitMs?: number
 }
 
-/** A prompt larger than this is not read: the hook then decides as if it were given nothing. */
 const STDIN_MAX = 1024 * 1024
-/** Input that has not ended after this long is not waited for: the hook then decides as if it were given nothing. */
 const STDIN_WAIT_MS = 5000
-/** `Held` asks again after these waits, then every `HELD_EVERY_MS`: one request each time. */
 export const HELD_DELAYS_MS = [15_000, 30_000] as const
 export const HELD_EVERY_MS = 60_000
-/** `Held` ends by itself after this long, two minutes before the 5 hours Claude Code gives it (core/network.ts). */
 export const HELD_BUDGET_MS = 5 * 3600_000 - 120_000
-/**
- * How long `Held` waits for the decision of the hook that checks the same prompt: the 60 seconds Claude Code gives
- * that hook (`CLAUDE_NETWORK_HOOK_TIMEOUT_S`, core/network.ts) and a little more.
- */
 const DECISION_WAIT_MS = 65_000
 const DECISION_POLL_MS = 200
-/** A decision nobody read (a session started before `Held` existed) is removed after this long. */
 const DECISION_KEPT_MS = 3600_000
-/** The most of a held message that is handed over. */
 const HELD_MAX_CHARS = 8000
 
 type Decision = 'ok' | 'blocked'
@@ -79,7 +64,6 @@ function readInput(input: NetworkHookDeps['input'], waitMs = STDIN_WAIT_MS): Pro
   return readStreamText(input, { maxBytes: STDIN_MAX, onOverflow: 'empty', timeoutMs: waitMs })
 }
 
-/** The prompt and its id when the Host made the prompt itself; undefined for a typed prompt or unreadable input. */
 async function hostMadePrompt(
   input: NetworkHookDeps['input'],
   waitMs?: number,
@@ -94,13 +78,8 @@ async function hostMadePrompt(
   }
 }
 
-/** The file that tells `Held` what the checking hook decided for one prompt: named by a hash of the prompt's id. */
 const decisionName = (id: string) => sha256(id).slice(0, 32)
 
-/**
- * Keeps the decision for a prompt the Host made (`ok` or `blocked`, nothing of the prompt) where `Held` finds it, and
- * removes decisions nobody read. A failure changes nothing: `Held` then finds no decision and hands nothing over.
- */
 async function keepDecision(dir: string, id: string, decision: Decision, now: number): Promise<void> {
   try {
     const folder = (await ownedFolder(dir, ['held'], { create: true, private: true }))!
@@ -109,12 +88,9 @@ async function keepDecision(dir: string, id: string, decision: Decision, now: nu
       if (st && now - st.mtimeMs > DECISION_KEPT_MS) await unlink(join(folder, name)).catch(() => {})
     }
     await writeFileAtomic(join(folder, decisionName(id)), decision, 0o600)
-  } catch {
-    // no decision kept
-  }
+  } catch {}
 }
 
-/** Reads the decision for a prompt and removes it; undefined while there is none. */
 async function takeDecision(dir: string, id: string): Promise<Decision | undefined> {
   try {
     const folder = await ownedFolder(dir, ['held'], { create: false })
@@ -129,12 +105,9 @@ async function takeDecision(dir: string, id: string): Promise<Decision | undefin
   }
 }
 
-/** What the session is woken with: why the message is late, and the message between the two tags. */
 function heldMessage(prompt: string): string {
-  // A wake-up that was blocked again carries the first message inside the tags: hand over that one alone.
   const from = prompt.indexOf(HELD_OPEN)
   const to = prompt.lastIndexOf(HELD_CLOSE)
-  // Only a wake-up Claude Code made from a background hook's exit 2 carries a held message.
   const inner = hookWakeUp(prompt) && from !== -1 && to > from
   const whole = (inner ? prompt.slice(from + HELD_OPEN.length, to) : prompt).trim()
   const text = whole.slice(0, HELD_MAX_CHARS)
@@ -154,12 +127,9 @@ function startRefresh(family: string, env: Env): void {
     })
     child.on('error', () => {})
     child.unref()
-  } catch {
-    // the next call checks itself
-  }
+  } catch {}
 }
 
-/** Returns the exit code: 0 lets the Host go on, 2 blocks (the reason is written to `err`). */
 export async function runNetworkHook(
   argv: readonly string[],
   env: Env,
@@ -169,15 +139,12 @@ export async function runNetworkHook(
   const [family = '', event = ''] = argv
   const url = env[NETWORK_ENV.url]
   const dir = env[NETWORK_ENV.dir]
-  // Not a session sideby started with Network Guard (the hook was copied somewhere): nothing to guard.
   if (!url || !dir) return 0
-  // In CI Network Guard makes no request (AGENTS.md, spec §3.35), also when a session's variables reach it there.
   if (inCi(env)) return 0
   // The switch and the list as the shared settings file says now (ADR-0099), so turning the check off or allowing a
   // country in the Panel or with `sideby network` reaches sessions already running. ADR-0099 amendment: a file that
   // cannot be read, or has a newer format, blocks as "cannot tell"; a typo in it never opens the check.
   const current = await readNetworkGuard(env)
-  // `Held` goes on when the check is off: a prompt blocked a moment before the switch still has to be handed over.
   const off = current.state === 'off'
   if (off && event !== 'Held') return 0
   const allow = current.state === 'on' ? current.allow : []
@@ -199,7 +166,6 @@ export async function runNetworkHook(
     const made = await hostMadePrompt(deps.input, deps.inputWaitMs)
     if (!made) return 0
     const sleep = deps.sleep ?? delay
-    // The hook that checks this prompt says what it decided; no answer in time means it let the prompt through.
     const asked = clock()
     let decision: Decision | undefined
     while (true) {
@@ -219,13 +185,11 @@ export async function runNetworkHook(
       if (clock() - asked + wait > HELD_BUDGET_MS) return 0
       await sleep(wait)
       if (parentGone()) return 0
-      // As for every check: the settings as they are now.
       const now = await readNetworkGuard(env)
       if (now.state === 'off') return deliver()
       // ADR-0099 and its amendment: a newer format or a file that cannot be read cannot tell, so the message stays
       // held and nothing is asked.
       if (now.state !== 'on') continue
-      // Only a new answer that passes hands the message over; `refresh` never throws.
       if (judge((await refresh(common)).entry, now.allow, now.allowIp) === 'ok') return deliver()
     }
   }
@@ -235,7 +199,6 @@ export async function runNetworkHook(
   const zh = moment !== 'tool' && prefersChinese(env)
   const block = (why: string) =>
     err.write(moment === 'tool' ? `${why} Tell the user in the language they write in.\n` : `${why}\n`)
-  // A prompt the Host made itself is not sent again once blocked: tell `Held` what is decided for it.
   const made = event === 'UserPromptSubmit' ? await hostMadePrompt(deps.input, deps.inputWaitMs) : undefined
   const decided = async (d: Decision) => {
     if (made) await keepDecision(dir, made.id, d, clock())

@@ -24,14 +24,12 @@ export function resolvePaths(env: Env = process.env): Paths {
   }
 }
 
-/** Expands a leading `~` or `~/`; returns undefined for relative paths so callers can reject them. */
 export function expandUserPath(p: string, home: string): string | undefined {
   if (p === '~') return home
   if (p.startsWith('~/')) return join(home, p.slice(2))
   return isAbsolute(p) ? p : undefined
 }
 
-/** Replaces the HOME prefix with `~` for user-facing output. */
 export function tildify(p: string, home: string): string {
   if (p === home) return '~'
   return p.startsWith(`${home}/`) ? `~${p.slice(home.length)}` : p

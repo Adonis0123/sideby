@@ -1,5 +1,3 @@
-// The page of an Orca Launch Link (spec §3.55, ADR-0114, ADR-0115). The GET runs nothing: the page's script sends the
-// POST, with the Panel token and a one-time confirmation the server issued for this page.
 import { FAVICON_VERSION } from './page.ts'
 import { pageStyles } from './page-styles.ts'
 import type { ResolvedTheme } from './theme.ts'
@@ -12,7 +10,6 @@ export interface LaunchPageOptions {
   theme: ResolvedTheme
   lang: LaunchPageLang
   state: 'ok' | 'expired' | 'unknown'
-  /** ADR-0115: `switch` shows an Orca terminal that already runs; absent, the link starts an agent. */
   action?: 'switch'
   terminal?: string
   id?: string
@@ -75,7 +72,6 @@ const TEXT = {
   },
 } as const
 
-// ADR-0115: the words that differ when the link shows an existing terminal instead of starting an agent.
 const SWITCH_TEXT = {
   en: {
     page: 'Show in Orca',
@@ -240,7 +236,6 @@ ${prompt}</section>
     go.disabled = false;
   };
   go.addEventListener('click', () => start(true));
-  // Opening the link from the card is the request: act once without a second click.
   start(false);
 })();
 </script>

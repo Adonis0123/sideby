@@ -5,12 +5,9 @@
 import { deflateSync, inflateSync } from 'node:zlib'
 import { MARK_INSET, MARK_SIZES, MARK_TILE, type MarkSize, markDataUri, markPng } from '../core/brand-mark.ts'
 
-/** Text stored in every generated file, so `sideby app uninstall` deletes only what it wrote. */
 export const APP_MARKER = 'sideby-app-install'
 
-// The Panel's logo tile (page-styles.ts: .logo 40×40, radius 10).
 const TILE = { size: 40, radius: 10 }
-// The tile sits on the macOS icon grid: 824 of 1024 units, centred.
 const GRID = { canvas: 1024, tile: 824 }
 
 const TILE_RGB = [1, 3, 5].map((i) => Number.parseInt(MARK_TILE.slice(i, i + 2), 16)) as [
@@ -32,7 +29,6 @@ function markRect(size: number) {
   return { x: t.x + inset, y: t.y + inset, w: t.w - 2 * inset }
 }
 
-/** Coverage (0..1) of the tile's rounded rectangle at each pixel, from its signed distance. */
 function tileCoverage(size: number): Float32Array {
   const s = tileRect(size)
   const a = new Float32Array(size * size)
@@ -108,10 +104,6 @@ function decodePng(png: Buffer): { width: number; height: number; rgba: Uint8Arr
   return { width, height, rgba }
 }
 
-/**
- * For each of `n` output pixels, the source pixels it covers and how much of each, when a `src`-pixel line is laid
- * from `from` to `from + span` on the output line.
- */
 function areaWeights(n: number, src: number, from: number, span: number): { j: number; w: number }[][] {
   const k = src / span
   return Array.from({ length: n }, (_, i) => {
@@ -128,7 +120,6 @@ function areaWeights(n: number, src: number, from: number, span: number): { j: n
 
 const decoded = new Map<MarkSize, ReturnType<typeof decodePng>>()
 
-/** The smallest painting at least as large as `px`, decoded once. */
 function painting(px: number) {
   const size = MARK_SIZES.find((s) => s >= px) ?? MARK_SIZES[MARK_SIZES.length - 1]!
   let d = decoded.get(size)
@@ -139,11 +130,9 @@ function painting(px: number) {
   return d
 }
 
-/** RGBA pixels (straight alpha) of the icon at `size`×`size`. */
 export function renderIcon(size: number): Uint8Array {
   const r = markRect(size)
   const src = painting(r.w)
-  // Premultiplied source, then an area average across, then down.
   const sw = src.width
   const sh = src.height
   const pre = new Float32Array(sw * sh * 4)
@@ -167,7 +156,6 @@ export function renderIcon(size: number): Uint8Array {
     for (let x = 0; x < size; x++) {
       const m = [0, 0, 0, 0]
       for (const { j, w } of wy[y]!) for (let c = 0; c < 4; c++) m[c]! += across[(j * size + x) * 4 + c]! * w
-      // The painting over the tile, both premultiplied.
       const ta = tile[y * size + x]!
       const ma = Math.min(1, m[3]!)
       const a = ma + ta * (1 - ma)
@@ -205,7 +193,6 @@ function chunk(type: string, data: Uint8Array): Buffer {
   return Buffer.concat([head, data, crc])
 }
 
-/** Encodes straight-alpha RGBA pixels as a PNG with a `Software` text chunk holding APP_MARKER. */
 export function encodePng(width: number, height: number, rgba: Uint8Array): Buffer {
   const ihdr = Buffer.alloc(13)
   ihdr.writeUInt32BE(width, 0)
@@ -227,13 +214,11 @@ export function encodePng(width: number, height: number, rgba: Uint8Array): Buff
 
 export const iconPng = (size: number): Buffer => encodePng(size, size, renderIcon(size))
 
-/** The macOS `.iconset` file names and their pixel sizes, 16 to 1024. */
 export const ICONSET: readonly { name: string; size: number }[] = [16, 32, 128, 256, 512].flatMap((s) => [
   { name: `icon_${s}x${s}.png`, size: s },
   { name: `icon_${s}x${s}@2x.png`, size: s * 2 },
 ])
 
-// ICNS element types for PNG data, by pixel size (`@2x` variants have their own types).
 const ICNS_TYPES: Record<string, string> = {
   'icon_16x16.png': 'icp4',
   'icon_16x16@2x.png': 'ic11',
@@ -247,7 +232,6 @@ const ICNS_TYPES: Record<string, string> = {
   'icon_512x512@2x.png': 'ic10',
 }
 
-/** Builds an `.icns` file directly from PNGs; used when `iconutil` is not available. */
 export function encodeIcns(pngs: ReadonlyMap<string, Buffer>): Buffer {
   const parts: Buffer[] = []
   for (const { name } of ICONSET) {
@@ -265,7 +249,6 @@ export function encodeIcns(pngs: ReadonlyMap<string, Buffer>): Buffer {
   return Buffer.concat([head, body])
 }
 
-/** The same icon as an SVG (1024-unit canvas), for Linux icon themes: the tile, and the painting as a `data:` image. */
 export function iconSvg(): string {
   const tile = tileRect(GRID.canvas)
   const r = markRect(GRID.canvas)

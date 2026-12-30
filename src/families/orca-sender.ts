@@ -33,7 +33,6 @@ async function underCodexDaemon(req: DeliveryRequest): Promise<boolean> {
 
 export type OrcaSender = { from: string } | { from?: undefined; note: string }
 
-/** `tab` names where the user pastes instead: `its chat tab` for an Orca Chat, `its terminal tab` for a terminal. */
 export async function verifyOrcaSender(req: DeliveryRequest, tab: string): Promise<OrcaSender> {
   if (req.fromUser) {
     return { note: `Messages sent from the Panel cannot go through Orca yet; paste the line into ${tab}` }

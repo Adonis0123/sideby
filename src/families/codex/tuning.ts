@@ -1,6 +1,3 @@
-// Context tuning for a Codex Account (spec §3.18): observation only. The default Compaction Threshold and its
-// scope have no first-hand source, so this shows how large the context was when Codex compacted, never a
-// suggestion. The one Host config value read is `model_auto_compact_token_limit` from the Account's `config.toml`.
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { decodeVarints, encodeVarints, FileMemo, scanJsonlFile } from '../../core/file-memo.ts'
@@ -210,14 +207,12 @@ async function parseFile(file: string, since: number): Promise<PackedCodexTuning
   return packed
 }
 
-/** Per-rollout summaries per Account directory; a rollout is parsed again only after it changed. */
 export const codexTuningMemo = new FileMemo<PackedCodexTuning>({
   name: 'codex-tuning',
   version: 2,
   shard: true,
 })
 
-/** The Account's configured threshold, or null for the Host default. Takes one top-level key; nothing else is kept. */
 export async function readCompactLimit(dir: string): Promise<number | null> {
   try {
     const file = join(dir, 'config.toml')
@@ -232,9 +227,7 @@ export async function readCompactLimit(dir: string): Promise<number | null> {
         return Number.isFinite(n) && n > 0 ? n : null
       }
     }
-  } catch {
-    // unreadable config: the Host default
-  }
+  } catch {}
   return null
 }
 

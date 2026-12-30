@@ -23,7 +23,6 @@ const builtins = [{ plugin: agyPlugin, version: '0.1.0', description: '', defaul
 const MAIN = '.gemini/antigravity-cli'
 const RESET = '2026-10-25T10:47:45Z'
 
-/** agy's `/usage` answer, as agy 1.4.4 writes it (2026-10-21), with fake numbers. */
 const usage = {
   conversation_id: '',
   status: 'SUCCESS',
@@ -56,10 +55,6 @@ const usage = {
 }
 const signedOut = { conversation_id: '', status: 'ERROR', error: 'authentication failed or timed out' }
 
-/**
- * A fake `agy` that records how it was started and answers as `<bin>/agy.mode` says: `ok`, `turn` (a reply that spent
- * a model turn), `auth`, `odd`, `exit` or `badflag`; `--version` prints `<bin>/agy.version`.
- */
 async function fakeAgy(h: FakeHome, mode = 'ok', version = 'agy 1.5.25'): Promise<void> {
   await writeFile(join(h.bin, 'agy.mode'), mode)
   await writeFile(join(h.bin, 'agy.version'), version)
@@ -336,7 +331,6 @@ describe('Antigravity CLI family (ADR-0090)', () => {
           .findings.some((f) => f.code === 'credential.not-file'),
       )
 
-      // AGY-11 & AGY-12: intermediate symlink guard in nested layout, double-<name>/backslash check, and ctx.hostArgs.
       const nestedFam: FamilyDef = {
         ...agyFamily,
         id: 'nest',
@@ -524,11 +518,6 @@ describe('Antigravity CLI quota (ADR-0048)', () => {
   })
 })
 
-/**
- * A fake `agy` that, like agy 1.5.14 whose sign-in cannot be refreshed (2026-11-23), prints a sign-in link on stderr,
- * runs `open <link>` from PATH and waits for the sign-in; on SIGTERM it prints its JSON error and exits. `<bin>/open`
- * stands for the user's browser and records that it was asked.
- */
 async function signInAgy(h: FakeHome): Promise<string> {
   const opened = join(h.bin, 'browser-opened')
   await writeFile(join(h.bin, 'open'), `#!/bin/sh\necho "$@" >> ${JSON.stringify(opened)}\n`, { mode: 0o755 })
@@ -547,7 +536,6 @@ setTimeout(answer, 60000)
   return opened
 }
 
-/** A fake `agy` that does not answer and ignores SIGTERM; it writes its pid to `<bin>/agy.pid`. */
 async function stuckAgy(h: FakeHome): Promise<string> {
   const pidFile = join(h.bin, 'agy.pid')
   await writeFile(
@@ -556,7 +544,6 @@ async function stuckAgy(h: FakeHome): Promise<string> {
 if (process.argv[2] === '--version') { process.stdout.write('agy 1.5.25\\n'); process.exit(0) }
 process.on('SIGTERM', () => {})
 require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid))
-// Ends by itself after 30 s, so a check that never stops it fails the test instead of hanging the run.
 setTimeout(() => process.exit(0), 30000)
 `,
     { mode: 0o755 },
@@ -667,9 +654,7 @@ describe('Antigravity CLI quota never opens a browser (ADR-0082)', () => {
       if (q.status !== 'unavailable') return
       assert.match(q.detail ?? '', /needs a new sign-in; run `sideby login agy:main`/)
       assert.doesNotMatch(JSON.stringify(q), /secret-link|authentication failed/)
-      // The menu bar and the Panel show it as a sign-in to renew, although agy's login state is unknown.
       assert.equal((await rt.loginProblem(account))?.kind, 'expired')
-      // A later good answer clears it.
       await fakeAgy(h, 'ok')
       assert.equal((await rt.quota(account, { fetch: 'force' })).status, 'ok')
       assert.equal(await rt.loginProblem(account), undefined)
@@ -688,7 +673,6 @@ describe('Antigravity CLI quota never opens a browser (ADR-0082)', () => {
           stateDir: join(h.home, '.local', 'state', 'sideby'),
           env: h.env,
           hostEnv: h.env,
-          // Never aborts: the check must stop agy by itself.
           signal: new AbortController().signal,
         },
         { timeoutMs: 500, killAfterMs: 200 },
@@ -869,7 +853,6 @@ describe('Antigravity CLI pick commands, primary quota group, and Orca Chat rout
       assert.equal(runs1[2]?.env.SIDEBY_ACCOUNT, 'agy:002')
       assert.ok(runs1[2]?.argv.includes('--app_data_dir=antigravity-cli-002'))
 
-      // Flip quota so agy:main has far more room; waking the same Orca Chat must still return to agy:002.
       await seedQuota(h, {
         main: { gemini7d: 2, gemini5h: 0, claude7d: 5, claude5h: 0 },
         '002': { gemini7d: 90, gemini5h: 80, claude7d: 90, claude5h: 0 },
@@ -879,13 +862,11 @@ describe('Antigravity CLI pick commands, primary quota group, and Orca Chat rout
       assert.match(woken.err, new RegExp(`Orca chat ${SID} is in agy:002; starting it there`))
       assert.equal((await readHostLog(h, 'agy'))[3]?.env.SIDEBY_ACCOUNT, 'agy:002')
 
-      // A shell command inside that Orca Chat (no `acp`) still picks by current quota (agy:main).
       const insideShell = await sideby(h, ['run', 'ag', '--', '-p', 'hi'], orcaEnv)
       assert.equal(insideShell.code, 0, insideShell.err)
       assert.match(insideShell.err, /ag → agy:main/)
       assert.equal((await readHostLog(h, 'agy'))[4]?.env.SIDEBY_ACCOUNT, 'agy:main')
 
-      // Removing the bound account makes the next wake pick fresh and rebind cleanly.
       await rm(h.path('.gemini/antigravity-cli-002'), { recursive: true, force: true })
       const rebound = await sideby(h, ['run', 'ag', '--', 'acp', '--dangerously-skip-permissions'], orcaEnv)
       assert.equal(rebound.code, 0, rebound.err)

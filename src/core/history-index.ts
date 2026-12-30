@@ -11,7 +11,6 @@ import { openWriteNoFollow } from './fs-safe.ts'
 import { isHandoffBoilerplatePrompt, safeArgTitle } from './handoff-title.ts'
 import type { HandoffChain } from './session-handoffs.ts'
 
-/** Bumped whenever the tables or what a reader stores changes; an older database is dropped and rebuilt. */
 const SCHEMA = 5
 const OPEN_BUSY_RETRIES = 3
 
@@ -86,7 +85,6 @@ export function isSqliteBusy(err: unknown): boolean {
 type Sqlite = typeof import('node:sqlite')
 let sqlite: Promise<Sqlite | undefined> | undefined
 
-/** `node:sqlite` without its experimental warning (ADR-0042); undefined when this Node has none. */
 export function loadSqlite(): Promise<Sqlite | undefined> {
   sqlite ??= (async () => {
     const emit = process.emitWarning
@@ -148,11 +146,9 @@ export interface PutItem {
 
 export interface Filters {
   project?: string
-  /** Any of these Projects (a Project Category). */
   projects?: string[]
   family?: string
   account?: string
-  /** Last activity at or after this time, ms. */
   since?: number
   scripts?: boolean
 }
@@ -181,9 +177,7 @@ interface TopOutline extends Outline {
 }
 
 export interface Match extends Outline {
-  /** Higher is better; 1 for a match that has no FTS rank (short words only). */
   relevance: number
-  /** The title of the Session the match stands for (the parent's, for a match in a subagent Session). */
   title: string
 }
 
@@ -195,23 +189,15 @@ function toRow(r: Record<string, unknown>): SessionRow {
   return { ...(r as unknown as SessionRow), cwdGone: Boolean(r.cwdGone), script: Boolean(r.script) }
 }
 
-/** `"word"` for FTS5, with quotes doubled. */
 const phrase = (w: string) => `"${w.replaceAll('"', '""')}"`
-/** `%word%` for LIKE, with the escape character and wildcards escaped. */
 const like = (w: string) => `%${w.replace(/[\\%_]/g, (c) => `\\${c}`)}%`
-/** Words a trigram can hold: three characters or more. */
 const long = (w: string) => [...w].length >= 3
 
-/** The searchable place of a Session: its Project, folder, branch and Account. */
 const placeText = (project: string, cwd: string, branch: string, label: string, account: string) =>
   [project, cwd, branch, label, account].filter(Boolean).join('\n')
 
 const JOURNALS = ['', '-wal', '-shm', '-journal']
 
-/**
- * Why the index folder of `path` may not be used: it is a link, not a folder, or not the current user's. The
- * index never writes or deletes through a link (the folder or the files in it), so it cannot change someone's files.
- */
 async function unsafeFolder(path: string): Promise<string | undefined> {
   const dir = dirname(path)
   const st = await lstat(dir).catch(() => undefined)
@@ -221,7 +207,6 @@ async function unsafeFolder(path: string): Promise<string | undefined> {
   return undefined
 }
 
-/** Creates `path` at mode 600 if it is missing, refusing a link or anything but a plain file. */
 async function plainFile(path: string): Promise<void> {
   for (const suffix of JOURNALS) {
     const st = await lstat(path + suffix).catch(() => undefined)
@@ -274,7 +259,6 @@ export class HistoryIndex {
     }
   }
 
-  /** Goes up on every local or cross-process write, so callers can keep derived caches in sync. */
   get version(): number {
     this.#syncCache()
     return this.#version
@@ -359,10 +343,6 @@ export class HistoryIndex {
     }
   }
 
-  /**
-   * Opens (and creates or upgrades) the database at `path`, or one in memory for `':memory:'`. With `keepText`
-   * false the prompts and replies are not stored. Undefined when this Node has no `node:sqlite` with FTS5.
-   */
   static async open(path: string, keepText: boolean): Promise<HistoryIndex | undefined> {
     const mod = await loadSqlite()
     if (!mod) return undefined
@@ -371,7 +351,7 @@ export class HistoryIndex {
       const why = await unsafeFolder(path)
       if (why) throw new Error(why)
       await chmod(dirname(path), 0o700)
-      // Create the file at mode 600 before SQLite opens it: SQLite gives its journal files the same mode.
+      // WHY: made at mode 600 before SQLite opens it, because SQLite gives its journal files the same mode.
       await plainFile(path)
     }
     let db: DatabaseSync | undefined
@@ -384,7 +364,7 @@ export class HistoryIndex {
         db.exec('PRAGMA busy_timeout = 2000')
         let v = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
         if (v !== SCHEMA && v !== 0 && path !== ':memory:') {
-          // An older database is deleted, not emptied: dropped tables leave their old text in the file's free pages.
+          // WHY: deleted, not emptied: dropped tables leave their old text in the file's free pages.
           db.close()
           db = undefined
           await HistoryIndex.remove(path)
@@ -522,7 +502,6 @@ export class HistoryIndex {
     return new HistoryIndex(db!, path, keepText, hasShortTable, shortReady)
   }
 
-  /** Deletes the database file and its journal files (a link among them is removed, never what it points to). */
   static async remove(path: string): Promise<boolean> {
     const why = await unsafeFolder(path)
     if (why) throw new UserError(why)
@@ -531,9 +510,7 @@ export class HistoryIndex {
       try {
         await rm(p)
         removed = true
-      } catch {
-        // not there
-      }
+      } catch {}
     }
     return removed
   }
@@ -541,9 +518,7 @@ export class HistoryIndex {
   close(): void {
     try {
       this.db.close()
-    } catch {
-      // already closed
-    }
+    } catch {}
   }
 
   #q(sql: string): StatementSync {
@@ -555,7 +530,6 @@ export class HistoryIndex {
     return s
   }
 
-  /** True when the database already holds at least one indexed record file. */
   hasRows(): boolean {
     this.#syncCache()
     if (this.#hasRowsCache === undefined)
@@ -660,7 +634,6 @@ export class HistoryIndex {
     )
   }
 
-  /** The signature each known record file was read at, with its Account. */
   fileSigs(): Map<string, { sig: string; account: string }> {
     const out = new Map<string, { sig: string; account: string }>()
     for (const r of this.#q('SELECT path, sig, account FROM files').all() as {
@@ -734,12 +707,10 @@ export class HistoryIndex {
       )
   }
 
-  /** Stores one record file: its Session, or that it holds none (`session` undefined). */
   put(account: string, path: string, sig: string, input?: SessionInput): void {
     this.putBatch([{ account, path, sig, ...(input ? { input } : {}) }])
   }
 
-  /** WHY: commit multiple parsed record files in one SQLite transaction to avoid per-file WAL/FTS5 sync overhead. */
   putBatch(items: readonly PutItem[]): void {
     if (!items.length) return
     this.#withShortTx(() => {
@@ -748,7 +719,6 @@ export class HistoryIndex {
     this.#bumpVersion()
   }
 
-  /** Gives each Account's Sessions its current label, in the rows and in the searchable place, where it changed. */
   relabel(labels: ReadonlyMap<string, string>): void {
     const stale = (
       this.#q('SELECT DISTINCT account, account_label AS label FROM sessions').all() as {
@@ -799,7 +769,6 @@ export class HistoryIndex {
     )
   }
 
-  /** Every working directory Sessions were recorded in, with the Project and folder state stored for it. */
   places(): { cwd: string; project: string; gone: boolean }[] {
     return (
       this.#q("SELECT DISTINCT cwd, project, cwd_gone AS gone FROM sessions WHERE cwd != ''").all() as {
@@ -810,7 +779,6 @@ export class HistoryIndex {
     ).map((r) => ({ cwd: r.cwd, project: r.project, gone: r.gone === 1 }))
   }
 
-  /** Moves the Sessions recorded in `cwd` under `from` to Project `to`, with the folder state `gone`. */
   moveProject(cwd: string, from: string, to: string, gone: boolean): void {
     this.#withShortTx(() => {
       const rows = this.#q(
@@ -831,7 +799,6 @@ export class HistoryIndex {
     this.#bumpVersion()
   }
 
-  /** Stores that a record file could not be read, so it is tried again only once it changes. */
   putFailed(account: string, path: string, sig: string): void {
     this.#q('INSERT OR REPLACE INTO files(path, account, sig, state) VALUES (?, ?, ?, ?)').run(
       path,
@@ -842,7 +809,6 @@ export class HistoryIndex {
     this.#bumpVersion()
   }
 
-  /** Forgets record files that are gone. */
   remove(paths: Iterable<string>): void {
     const list = [...paths]
     if (!list.length) return
@@ -855,7 +821,6 @@ export class HistoryIndex {
     this.#bumpVersion()
   }
 
-  /** Sets the Host's own title of an Account's Sessions kept apart from the record (Codex), unless the user named one. */
   setHostTitles(account: string, titles: Map<string, string>, skipHandedOver?: ReadonlySet<string>): void {
     if (!titles.size) return
     const rows = this.#q(
@@ -958,7 +923,6 @@ export class HistoryIndex {
       if (!title || (from === 'prompt' && isHandoffBoilerplatePrompt(r.firstPrompt || title))) continue
       if (!hop0Title.has(r.sid) || from === 'user' || from === 'host') hop0Title.set(r.sid, title)
     }
-    // Memoized linear resolution for acyclic non-branching ancestor paths (O(N) for both long single and chained short chains).
     type AncestorInfo = {
       topAt: number
       bestChain?: { title: string; at: number }
@@ -1107,7 +1071,6 @@ export class HistoryIndex {
     if (applied > 0) this.#bumpVersion()
   }
 
-  /** SQL for the filters, over the columns `col` names (a table alias, or the parent-or-self of a match). */
   #where(
     f: Filters,
     col: (name: string) => string = (n) => `s.${n}`,
@@ -1138,7 +1101,6 @@ export class HistoryIndex {
     return { sql: parts.length ? parts.join(' AND ') : '1', args }
   }
 
-  /** The conditions on `text` that make a row match every word, and the expression that ranks it. */
   #textConds(words: string[]): { conds: string[]; args: string[]; rank: string } {
     const longs = words.filter(long)
     const args: string[] = []
@@ -1150,8 +1112,6 @@ export class HistoryIndex {
       rank = '-bm25(text, 6.0, 4.0, 2.0, 1.0)'
     }
     for (const w of words.filter((x) => !long(x))) {
-      // LIKE ignores case for ASCII letters only, so a word without one matches the same rows through instr(),
-      // which reads the text about twice as fast.
       if (/[a-z]/i.test(w)) {
         conds.push(
           "(text.title LIKE ? ESCAPE '\\' OR text.place LIKE ? ESCAPE '\\' OR text.prompts LIKE ? ESCAPE '\\' OR text.replies LIKE ? ESCAPE '\\')",
@@ -1168,14 +1128,8 @@ export class HistoryIndex {
     return { conds, args, rank }
   }
 
-  /**
-   * Sessions that match every word (in title, place, prompts or replies) and the filters. Words of three characters
-   * or more go through the trigram index and are ranked by bm25 (title and place before prompts before replies);
-   * shorter ones are matched with LIKE. Subagent Sessions count for their parent (filters then apply to the parent).
-   */
   match(words: string[], f: Filters): Match[] {
     this.#syncCache()
-    // Lift a matching subagent Session to its parent, and apply the filters to whichever row stands for it.
     const where = this.#where(f, (n) => `coalesce(p.${n}, s.${n})`)
     const lift = `LEFT JOIN sessions p ON s.parent != '' AND p.account = s.account AND p.session_id = s.parent AND p.parent = ''`
     const longs = words.filter(long)
@@ -1312,8 +1266,6 @@ export class HistoryIndex {
       }
       return [...byId.values()]
     }
-    // With short words only there is no index to ask, and LIKE reads every row's text: read only the rows the
-    // filters keep.
     const scoped = conds.length > 0 && !hasLong && !shortQuery && where.sql !== '1'
     const scope = scoped ? `text.rowid IN (SELECT s.id FROM sessions s ${lift} WHERE ${where.sql}) AND ` : ''
     return this.#q(
@@ -1348,12 +1300,11 @@ export class HistoryIndex {
       })
   }
 
-  /** The newest subagent Session of `parent` whose own text matches every word: where a snippet comes from then. */
   childMatch(parent: Pick<SessionRow, 'account' | 'sessionId'>, words: string[]): number | undefined {
     const { conds, args } = this.#textConds(words)
     if (!conds.length) return undefined
+    // WHY: CROSS JOIN fixes the order in SQLite: the few subagent Sessions first, then the text of each.
     const r = this.#q(
-      // CROSS JOIN keeps this order: the few subagent Sessions first, then the text of each.
       `SELECT c.id FROM sessions c CROSS JOIN text
        WHERE c.parent = ? AND c.account = ? AND c.parent != '' AND text.rowid = c.id AND ${conds.join(' AND ')}
        ORDER BY c.updated_at DESC LIMIT 1`,
@@ -1406,7 +1357,6 @@ export class HistoryIndex {
     return out
   }
 
-  /** Top-level Sessions matching the filters, newest first. */
   recent(f: Filters, limit: number, offset: number): { rows: SessionRow[]; total: number } {
     const matched = this.#filterTop(f)
     const ids = matched.slice(offset, offset + limit).map((o) => o.id)
@@ -1416,12 +1366,10 @@ export class HistoryIndex {
     return { rows, total: matched.length }
   }
 
-  /** What grouping needs of every top-level Session matching the filters, newest first. */
   outline(f: Filters): Outline[] {
     return this.#filterTop(f)
   }
 
-  /** The same for the given Session ids. */
   outlineOf(ids: number[]): Map<number, Outline> {
     const out = new Map<number, Outline>()
     if (!ids.length) return out
@@ -1450,7 +1398,6 @@ export class HistoryIndex {
     ).map(toRow)
   }
 
-  /** The stored prompts and replies of a Session, for a snippet. */
   text(id: number): { prompts: string; replies: string } {
     const r = this.#q('SELECT prompts, replies FROM text WHERE rowid = ?').get(id) as
       | { prompts: string; replies: string }
@@ -1458,7 +1405,6 @@ export class HistoryIndex {
     return r ?? { prompts: '', replies: '' }
   }
 
-  /** ADR-0136: a Session's prompts, and the first of them as far as it is stored. */
   called(id: number): { prompts: string; first: string } {
     const r = this.#q(
       'SELECT text.prompts AS prompts, sessions.first_prompt AS first FROM text JOIN sessions ON sessions.id = text.rowid WHERE text.rowid = ?',
@@ -1466,7 +1412,6 @@ export class HistoryIndex {
     return r ?? { prompts: '', first: '' }
   }
 
-  /** ADR-0135: the Sessions a person started, each with a mark that changes when its text does. */
   own(): { id: number; sig: string; at: number }[] {
     const rows = this.#q(
       "SELECT id, updated_at, messages FROM sessions WHERE script = 0 AND parent = ''",
@@ -1474,7 +1419,6 @@ export class HistoryIndex {
     return rows.map((r) => ({ id: r.id, sig: `${r.updated_at}:${r.messages}`, at: r.updated_at }))
   }
 
-  /** How many subagent Sessions each Session (by account and id) started. */
   children(rows: SessionRow[]): Map<number, number> {
     const out = new Map<number, number>()
     if (!rows.length) return out
@@ -1489,7 +1433,6 @@ export class HistoryIndex {
       if (n) out.set(r.id, n)
       return out
     }
-    // WHY: batch all page rows into one grouped index query instead of N per-row count queries.
     const byKey = new Map<string, number[]>()
     const sids = new Set<string>()
     for (const r of rows) {
@@ -1510,7 +1453,6 @@ export class HistoryIndex {
     return out
   }
 
-  /** Sessions whose id is `id` or starts with it (eight characters or more). */
   find(id: string): SessionRow[] {
     const exact = this.#q(`SELECT ${COLS} FROM sessions WHERE session_id = ?`).all(id) as Record<
       string,
@@ -1524,7 +1466,6 @@ export class HistoryIndex {
     ).map(toRow)
   }
 
-  /** Record paths of Sessions matching the filters (subagents included), newest first: what a tool-output scan reads. */
   paths(f: Filters): RecordPath[] {
     const w = this.#where({ ...f, scripts: true })
     return this.#q(
@@ -1534,12 +1475,10 @@ export class HistoryIndex {
     ).all(...w.args) as unknown as RecordPath[]
   }
 
-  /** The row of the Session read from `path`, which stays the same while the row is written again. */
   idOf(path: string): number | undefined {
     return (this.#q('SELECT id FROM sessions WHERE path = ?').get(path) as { id: number } | undefined)?.id
   }
 
-  /** The Session that started `child`, by Account and id. */
   parentOf(account: string, sessionId: string): number | undefined {
     return (
       this.#q('SELECT id FROM sessions WHERE account = ? AND session_id = ?').get(account, sessionId) as
@@ -1548,7 +1487,6 @@ export class HistoryIndex {
     )?.id
   }
 
-  /** WHY: distinct top-level projects for short-name resolution without projects()'s GROUP BY + ORDER BY sort. */
   distinctProjects(): string[] {
     this.#syncCache()
     if (!this.#distinctProjects) {
@@ -1559,7 +1497,6 @@ export class HistoryIndex {
     return this.#distinctProjects
   }
 
-  /** Every Project with how many top-level Sessions it has and their last activity. */
   projects(f: Filters): { project: string; sessions: number; updatedAt: number; gone: boolean }[] {
     const matched = this.#filterTop({ ...f, project: undefined })
     const byProj = new Map<string, { project: string; sessions: number; updatedAt: number; gone: boolean }>()
@@ -1582,7 +1519,6 @@ export class HistoryIndex {
     return [...byProj.values()].sort((a, b) => b.updatedAt - a.updatedAt)
   }
 
-  /** Per Account: record files known, Sessions stored, files that could not be read. */
   counts(): Map<string, { files: number; sessions: number; failed: number }> {
     this.#syncCache()
     if (!this.#counts) {

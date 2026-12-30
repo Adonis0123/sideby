@@ -38,7 +38,6 @@ export interface FixOutcome {
 export interface DoctorReport {
   status: 'ok' | 'issues'
   accounts: AccountReport[]
-  /** Findings that are not about one Account (for example a missing Main Account). */
   general: Finding[]
   fixes: FixOutcome[]
 }
@@ -49,14 +48,8 @@ export interface DoctorInput {
   accounts: readonly Account[]
   bus: HookBus
   force?: boolean
-  /** This sideby's version: when set, installed sideby skills of the checked Families are compared with it. */
   skillVersion?: string
-  /**
-   * More core checks for an Account that is not the Main Account, merged after its Shared Items. They are not
-   * counted in `shared`; a result's `fix` runs with the others under `--fix` and must stay within what it checked.
-   */
   extraChecks?: (account: Account) => Promise<CheckResult[]>
-  /** An Account's Expired Login (ADR-0071), for every Account, the Main Account too; a throw counts as none. */
   loginProblem?: (account: Account) => Promise<LoginProblem | undefined>
 }
 
@@ -96,7 +89,6 @@ async function checkAccount(input: DoctorInput, family: FamilyDef, account: Acco
   const mainDir = mainDirOf(family, input.home)
   const items = [...family.sharedItems]
 
-  // WHY: run per-item filesystem checks, extra checks, login status, secret mode, plugin hooks, and backup count concurrently while preserving finding order.
   const [primaryFindings, extraFindings, expired, secretState, pluginResults, backups] = await Promise.all([
     !account.isMain
       ? Promise.all(
@@ -172,7 +164,6 @@ async function checkAccount(input: DoctorInput, family: FamilyDef, account: Acco
         fixable: false,
       })
   } else {
-    // The Main Account is the source of sharing; only its credential files are checked.
     for (const { item, credName, mainPath, st } of primaryFindings as {
       item: (typeof items)[number]
       credName: string
@@ -281,7 +272,6 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
     .map((family) => ({ family, list: input.accounts.filter((a) => a.family === family.id) }))
     .filter((entry) => entry.list.length > 0)
 
-  // WHY: check every family's missing-main state, accounts, and installed skills in parallel while preserving deterministic output order.
   const [familyResults, skillFindings] = await Promise.all([
     Promise.all(
       active.map(async ({ family, list }) => {
@@ -327,7 +317,6 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
   return { status: failed ? 'issues' : 'ok', accounts, general, fixes: [] }
 }
 
-/** Applies every fixable Finding once, in order; one failing fix never stops the others. */
 export async function applyFixes(report: DoctorReport): Promise<FixOutcome[]> {
   const out: FixOutcome[] = []
   for (const f of report.accounts.flatMap((a) => a.findings)) {

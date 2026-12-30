@@ -20,7 +20,6 @@ const builtins = [claudePlugin, codexPlugin, grokPlugin, piPlugin, agyPlugin].ma
   defaultEnabled: true,
 }))
 
-/** A Claude Account holding session `ID` (the `projects` directory also marks it as an Account). */
 async function claudeSession(h: FakeHome, dir: string, mtime?: Date) {
   const p = await h.write(`${dir}/projects/-work-app/${ID}.jsonl`, '{}\n')
   if (mtime) await utimes(p, mtime, mtime)
@@ -43,7 +42,6 @@ describe('resumedSession', () => {
           assert.equal(f.resumedSession!(['--dangerously-skip-permissions', '--resume', ID]), ID)
           assert.equal(f.resumedSession!([`--resume=${ID}`]), ID)
           assert.equal(f.resumedSession!(['-r', ID]), ID)
-          // Titles, a bare --resume and --continue stay with the Host.
           assert.equal(f.resumedSession!(['--resume', 'fix login']), undefined)
           assert.equal(f.resumedSession!(['--resume']), undefined)
           assert.equal(f.resumedSession!(['--continue']), undefined)
@@ -175,7 +173,6 @@ describe('resumeLaunch', () => {
       assert.equal(explicitClaude.launch.account?.ref, 'claude:work')
       assert.equal(explicitClaude.launch.args.includes('--settings'), false)
 
-      // Unknown explicit select dir must not be tagged as Main Account.
       const unknownRt = await createRuntime({
         env: { ...env, CLAUDE_CONFIG_DIR: h.path('.claude-unregistered') },
         builtins,

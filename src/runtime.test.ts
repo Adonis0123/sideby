@@ -1,4 +1,3 @@
-// The Runtime is the one seam the CLI and the Panel cross: Doctor history and quota setup rules live here.
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { asBuiltin, demoPlugin, seedDemoMain } from '../testing/demo.ts'
@@ -27,7 +26,6 @@ describe('Runtime doctor history', () => {
           assert.deepEqual(Object.keys(all!.accounts).sort(), ['demo:main', 'demo:side', 'demo:work'])
           assert.equal(all!.accounts['demo:work']!.at, '2026-10-05T08:00:00.000Z')
 
-          // Break one account, then check only that one: the others keep their earlier (healthy) result.
           const { rm: remove } = await import('node:fs/promises')
           await remove(h.path('.demo-work/rules.md'))
           await h.write('.demo-work/rules.md', 'own rules')
@@ -39,7 +37,6 @@ describe('Runtime doctor history', () => {
           assert.ok(one!.accounts['demo:work']!.findings.some((f) => f.code === 'link.real-file'))
           assert.equal(one!.accounts['demo:side']!.at, '2026-10-05T08:00:00.000Z')
 
-          // A whole-family run drops Accounts that no longer exist.
           const { rm } = await import('node:fs/promises')
           await rm(h.path('.demo-side'), { recursive: true })
           await rt2.doctor({ target: 'demo' })

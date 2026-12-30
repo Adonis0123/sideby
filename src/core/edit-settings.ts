@@ -1,6 +1,4 @@
-// Opens an Account's Host settings file in the user's editor (spec §3.30, ADR-0033). sideby reads none of the file:
-// it checks that the file is there and, for a link, where it really is and which Accounts share it. Every program
-// it runs goes through `DesktopDeps.exec`, so tests start nothing.
+// WHY: ADR-0033. Never read the settings file. Programs run through `DesktopDeps.exec`, so tests start none.
 import { access, constants, realpath } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
 import type { Runtime } from '../runtime.ts'
@@ -15,26 +13,15 @@ export interface EditSettingsResult {
   schemaVersion: 1
   ref: string
   family: string
-  /** The file as the Family names it, such as `settings.json`. */
   file: string
-  /** The file inside the account directory. */
   path: string
-  /** Where the file really is, only when `path` is a link. */
   target?: string
-  /** Other Accounts of the Family whose settings file is this same file. */
   sharedWith: string[]
-  /** False with `--path`, which only says where the file is. */
   opened: boolean
-  /** The program and arguments that opened it. */
   command?: string[]
-  /** What opened it: `system` (the default program) or the editor from config `editor` or `--with`. */
   editor?: EditorChoice
 }
 
-/**
- * How sideby starts each editor (ADR-0033 amendment): on macOS the command line inside its app bundle, then the
- * command on PATH, then `open -a <app>`; elsewhere the command on PATH, then the system's default program.
- */
 export const EDITOR_APPS: Record<
   Exclude<EditorChoice, 'system'>,
   {
@@ -42,17 +29,15 @@ export const EDITOR_APPS: Record<
     app: string
     command: string
     bundled: string
-    /** The command line's arguments; without it just the file. */
     args?: (file: string) => string[]
   }
 > = {
-  // Cursor 3.x opens a lone file in its Agent Window and shows nothing of it; `--classic` with the file's folder
-  // opens a classic editor window on that file.
   cursor: {
     title: 'Cursor',
     app: 'Cursor',
     command: 'cursor',
     bundled: 'Contents/Resources/app/bin/cursor',
+    // WHY: Cursor 3.x opens a lone file in its Agent Window and shows nothing of it.
     args: (file) => ['--classic', dirname(file), file],
   },
   vscode: {
@@ -73,7 +58,6 @@ export const EDITOR_APPS: Record<
 export const isEditor = (v: unknown): v is EditorChoice =>
   typeof v === 'string' && (EDITORS as readonly string[]).includes(v)
 
-/** The Family's settings file when it names a relative path that stays inside the account directory. */
 export function hostSettingsFile(def: Pick<FamilyDef, 'settingsFile'> | undefined): string | undefined {
   const f = def?.settingsFile
   if (typeof f !== 'string' || !f || isAbsolute(f) || f.split(/[\\/]/).includes('..')) return undefined
@@ -91,7 +75,6 @@ async function realOrNull(path: string): Promise<string | null> {
 export async function editSettings(
   rt: Runtime,
   ref: string,
-  /** `editor` is a one-off choice (`--with`); without it config `editor`, else `system`. */
   opts: { open?: boolean; editor?: EditorChoice } = {},
 ): Promise<EditSettingsResult> {
   if (opts.editor !== undefined && !isEditor(opts.editor))
@@ -133,7 +116,6 @@ export async function editSettings(
   const configured = rt.config.editor
   const editor = opts.editor ?? (isEditor(configured) ? configured : 'system')
   const command = await openWithEditor(rt, real, editor)
-  // On Linux and WSL an editor that is not on PATH falls back to the default program: say so.
   const fellBack = command[0] === 'xdg-open' || command[0]?.endsWith('/cmd.exe')
   return { ...base, opened: true, command, editor: fellBack ? 'system' : editor }
 }
@@ -144,12 +126,6 @@ const executable = (path: string) =>
     () => false,
   )
 
-/**
- * Opens `file` with `editor` (ADR-0033 amendment); `system` is `openWithDefault`. Each way is tried in turn until one
- * exits 0: on macOS the editor's own command line in its app bundle (in `DesktopDeps.appDirs`), then the command on
- * PATH, then `open -a <app> <file>`; elsewhere the command on PATH, then the system's default program. Returns the
- * command that opened it, or throws what to do instead.
- */
 export async function openWithEditor(rt: Runtime, file: string, editor: EditorChoice): Promise<string[]> {
   if (editor === 'system') return openWithDefault(rt, file)
   const e = EDITOR_APPS[editor]
@@ -175,10 +151,6 @@ export async function openWithEditor(rt: Runtime, file: string, editor: EditorCh
   return openWithDefault(rt, file)
 }
 
-/**
- * Opens `file` with the system's default program (on macOS its default text editor, unless `text` is false);
- * returns the command, or throws what to do instead.
- */
 export async function openWithDefault(
   rt: Runtime,
   file: string,
@@ -199,8 +171,6 @@ export async function openWithDefault(
     const win = w.stdout.trim()
     if (w.code !== 0 || !win)
       throw new UserError(`wslpath could not name the file for Windows; ${yourself}`, { code: 'open-failed' })
-    // `start` hands the file to its Windows default program; explorer.exe opens one only now and then. cmd reads
-    // these characters itself, so a path with one is left to the user.
     if (/[&|<>^%"]/.test(win))
       throw new UserError(`the path has a character cmd.exe reads itself; ${yourself}`, {
         code: 'open-failed',

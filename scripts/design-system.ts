@@ -1,8 +1,3 @@
-// Builds the files of the sideby Design System (tokens.json, components/bundle.css, the logos, the README and the
-// component guides) from the code, so the system on claude.ai never drifts from the Panel. Values come from
-// src/panel/themes.ts, theme.ts and page-styles.ts, the logos from src/core/brand-mark.ts; the prose (README, guides,
-// previews and each token's usage note) lives in design-system/. `node scripts/design-system.ts` writes
-// design-system/dist/; publish that folder with /design-sync in Claude Code.
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -28,7 +23,6 @@ export interface Notes {
   shadow: Record<string, string>
 }
 
-/** `--name: value` declarations of a CSS block body. */
 function declarations(body: string): Map<string, string> {
   const out = new Map<string, string>()
   for (const part of body.split(';')) {
@@ -64,7 +58,6 @@ const RADII = ['radius', 'ctl-radius', 'chip-radius']
 const SIZES = ['ctl-h', 'ctl-h-sm', 'field-h', 'content-width']
 const SHADOWS = ['shadow', 'float-shadow']
 
-/** The color tokens' THEME_TOKENS keys: every token from `bg` to `logoBorder`. */
 function colorKeys(): (keyof PanelThemeTokens)[] {
   const keys = Object.keys(THEME_TOKENS) as (keyof PanelThemeTokens)[]
   return keys.slice(keys.indexOf('bg'), keys.indexOf('shadow'))
@@ -99,13 +92,11 @@ function bundleCss(): string {
   return `:root { ${support.map(([n, v]) => `${n}: ${v};`).join(' ')} }\n${rules}`
 }
 
-/** One value when all themes agree, else a value per theme. */
 function perTheme(values: Record<string, string>): Value {
   const all = Object.values(values)
   return all.every((v) => v === all[0]) ? all[0]! : values
 }
 
-/** A color as the system stores it: lowercase hex, `{alias}` for `var(--alias)`, `#00000000` for transparent. */
 function colorValue(v: string): string {
   if (v === 'transparent') return '#00000000'
   const alias = /^var\(--([a-z0-9-]+)\)$/.exec(v)
@@ -113,7 +104,6 @@ function colorValue(v: string): string {
   return /^#[0-9a-fA-F]{3,8}$/.test(v) ? v.toLowerCase() : v
 }
 
-/** The color tokens: every token from `bg` to `logoBorder` in theme.ts, each Theme's value or the Panel's default. */
 function colorTokens(notes: Notes, root: Map<string, string>) {
   return colorKeys().map((key) => {
     const name = THEME_TOKENS[key].slice(2)
@@ -139,13 +129,10 @@ function note(map: Record<string, string>, name: string, family: string): string
 
 interface TypeStyle {
   name: string
-  /** Rules that set the style, in cascade order, read from page-styles.ts. */
   rules: string[]
-  /** Values not set by a rule, such as a token used where no single rule holds it. */
   set?: Partial<Record<'font-size' | 'font-weight' | 'line-height' | 'letter-spacing', string>>
 }
 
-// Each text style, the rules of page-styles.ts it comes from, and its group. Body text (`body`) is the base of all.
 const TYPE_STYLES: { name: string; family: 'sans' | 'mono'; styles: TypeStyle[] }[] = [
   {
     name: 'Panel',
@@ -177,7 +164,6 @@ const TYPE_STYLES: { name: string; family: 'sans' | 'mono'; styles: TypeStyle[] 
   },
 ]
 
-/** `[weight] size[/line-height] family` of a `font` shorthand; the forms page-styles.ts uses. */
 function fontShorthand(v: string): Record<string, string> {
   const m = /^(?:(\d{3}|bold|normal) )?([^\s/]+)(?:\/([^\s]+))? /.exec(v)
   if (!m || v === 'inherit') return {}
@@ -229,7 +215,6 @@ function literalTokens(
   })
 }
 
-/** Where the commit stands: `main@95815a3` and its date, so the same commit always gives the same files. */
 function gitRef(): { ref: string; date: string } {
   const git = (...args: string[]) => execFileSync('git', args, { cwd: ROOT, encoding: 'utf8' }).trim()
   try {
@@ -240,7 +225,6 @@ function gitRef(): { ref: string; date: string } {
   }
 }
 
-/** tokens.json, in the Design System's format. */
 export function buildTokens(notes: Notes, ref = gitRef()) {
   const css = bundleCss()
   const { light, dark } = rootTokens()
@@ -308,7 +292,6 @@ export function buildTokens(notes: Notes, ref = gitRef()) {
   }
 }
 
-/** Writes every file of the system into `out`, replacing what was there. */
 export function build(out = OUT_DIR): void {
   const notes = JSON.parse(readFileSync(join(SOURCE_DIR, 'notes.json'), 'utf8')) as Notes
   rmSync(out, { recursive: true, force: true })

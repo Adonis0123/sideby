@@ -5,14 +5,9 @@ export interface ParsedArgs {
   flags: Map<string, string | true>
   /** WHY: `flags` holds only the last value of a flag given more than once; this holds all of them, in order. */
   every?: Map<string, string[]>
-  /** Everything after the first `--`, untouched. */
   rest: string[]
 }
 
-/**
- * Parses `--flag`, `--flag=value` and `--flag value` (for flags listed in `valued`).
- * Unknown flags are usage errors so typos never silently change behaviour.
- */
 export function parseArgs(
   argv: readonly string[],
   known: readonly string[],

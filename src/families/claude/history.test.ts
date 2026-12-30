@@ -1,5 +1,3 @@
-// Claude Code's Session History reader (spec §3.33): titles, prompts, replies, place and time from the records;
-// subagents and SDK Sessions; tool output, injected context and reasoning never reach the prompts or replies.
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { type FakeHome, withFakeHome } from '../../../testing/index.ts'
@@ -135,7 +133,6 @@ async function seed(h: FakeHome) {
       },
     ]),
   )
-  // Nothing said: not a Session.
   await h.write(
     '.claude-work/projects/-work-tool/83450e5f-0000-4000-8000-000000000003.jsonl',
     jsonl([{ type: 'summary', summary: 'only a summary' }]),

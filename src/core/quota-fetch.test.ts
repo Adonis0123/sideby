@@ -81,7 +81,6 @@ test('a local reading shows per window over the kept answer when newer, unless t
   await inCase(
     'a newer local window lower than the kept one of the same window shows the kept one, with its own time',
     async () => {
-      // `/usage` gives the reset to the minute, the status line to the second.
       const at = (label: string, usedPercent: number, resetsAt: string): QuotaWindow => ({
         ...win(label, usedPercent),
         resetsAt,
@@ -105,25 +104,21 @@ test('a local reading shows per window over the kept answer when newer, unless t
       assert.equal(five.usedPercent, 80)
       assert.equal(five.observedAt, '2026-11-24T13:00:00Z')
       assert.equal(five.source, 'claude /usage')
-      // The higher local window keeps its own numbers and the reading's time.
       const week = q.windows.find((w) => w.label === '7d')!
       assert.equal(week.usedPercent, 31)
       assert.equal(week.observedAt, undefined)
-      // Another reset time is another window: the newer reading shows.
       const next = shownQuota(
         local('2026-11-24T13:45:00Z', [at('5h', 2, '2026-11-24T18:40:00.000Z')]),
         answer,
         null,
       )
       assert.equal(next.status === 'ok' && next.windows.find((w) => w.label === '5h')?.usedPercent, 2)
-      // Only that way round: a newer kept answer that fell (after a Limit Reset, say) shows as it is.
       const fell = shownQuota(
         local('2026-11-24T12:55:00Z', [at('5h', 90, '2026-11-24T13:40:00.000Z')]),
         answer,
         null,
       )
       assert.equal(fell.status === 'ok' && fell.windows.find((w) => w.label === '5h')?.usedPercent, 80)
-      // `/usage` rounds to whole percents: 79.6 against 80 is the same reading, and the newer one shows.
       const close = shownQuota(
         local('2026-11-24T13:05:00Z', [at('5h', 79.6, '2026-11-24T13:40:00.000Z')]),
         answer,
@@ -227,7 +222,6 @@ test('asks once more for each reset instant a window passed, never twice for the
       await withFakeHome(async (h) => {
         const a = acct(h, 'work')
         const file = quotaStoreFile(ctxAt(h, 0).stateDir, 'claude', 'work')
-        // Taken at 10:00; the 5-hour window and a model group reset together at 10:05, the week at 10:09.
         await writeQuotaStore(file, {
           version: 1,
           attemptedAt: iso(0),
@@ -249,10 +243,8 @@ test('asks once more for each reset instant a window passed, never twice for the
             throw new Error('no answer')
           },
         }
-        // Inside `everyMinutes` and before any reset: the kept answer, no ask.
         await fetchedQuota(fq, a, ctxAt(h, 3), {}, 'wait')
         assert.equal(asks, 0)
-        // 10:06: two windows reset at the same instant, so one ask; the attempt is on disk before the Host is asked.
         const failed = await fetchedQuota(fq, a, ctxAt(h, 6), {}, 'wait')
         assert.equal(asks, 1)
         assert.deepEqual(markedBeforeAsking, [iso(5)])
@@ -289,21 +281,17 @@ test('asks once more for each reset instant a window passed, never twice for the
             return { status: 'unavailable', reason: 'fetch-failed', detail: 'no answer' }
           },
         }
-        // The 10:05 reset was asked for and failed (the mark stays): reading again at 10:07 asks nobody.
         await seed(iso(6), [iso(5)])
         await fetchedQuota(fq, a, ctxAt(h, 7), {}, 'wait')
         await fetchedQuota(fq, a, ctxAt(h, 8), {}, 'background')
         assert.equal(asks, 0)
-        // 10:10: the week's reset (10:09) is another instant, asked once; both marks are kept while the answer stands.
         await seed(iso(6), [iso(5)])
         await fetchedQuota(fq, a, ctxAt(h, 10), {}, 'wait')
         assert.equal(asks, 1)
         assert.deepEqual((await readQuotaStore(file))?.resetAsked, [iso(5), iso(9)])
-        // (The attempt is stamped with the real clock; put it on this test's clock to read on.)
         await seed(iso(10), [iso(5), iso(9)])
         await fetchedQuota(fq, a, ctxAt(h, 11), {}, 'wait')
         assert.equal(asks, 1)
-        // `never` (a hook's read, a check turned off, CI, an API or signed-out Account) reads what is kept.
         await seed(iso(0))
         await fetchedQuota(fq, a, ctxAt(h, 12), {}, 'never')
         assert.equal(asks, 1)
@@ -342,7 +330,6 @@ test('readers of one Account share one ask, and an ask another process finished 
     assert.equal(asks, 1)
     assert.ok(entries.every((e) => e?.quota?.windows[0]?.usedPercent === 7))
 
-    // Another process holds the Account's lock and keeps its answer while this one waits: no second ask.
     await mkdir(dirname(file), { recursive: true })
     const held = await takeFileLock(`${file}.lock`, { staleMs: 30_000, beatMs: 5_000 })
     assert.ok(held)
@@ -363,7 +350,6 @@ test('at most four Hosts are asked at once, the pinned and the tight Accounts fi
   await withFakeHome(async (h) => {
     const ctx = ctxAt(h, 0)
     const names = ['hidden', 'idle', 'recent', 'tight', 'pinned', 'older']
-    // A kept answer over its warning level makes `tight` tight; every answer is old, so each Account is due.
     for (const n of names)
       await writeQuotaStore(quotaStoreFile(ctx.stateDir, 'claude', n), {
         version: 1,
@@ -399,7 +385,6 @@ test('at most four Hosts are asked at once, the pinned and the tight Accounts fi
       older: { usedAt: T0 - 9000 },
     }
     const all = names.map((n) => fetchedQuota(fq, acct(h, n), ctx, {}, 'background', hints[n]))
-    // Every read shows its kept answer at once; the asks run behind it.
     assert.ok((await Promise.all(all)).every((e) => e?.quota?.windows[1]?.resetsAt === iso(900)))
     const until = async (ok: () => boolean) => {
       for (let i = 0; i < 400 && !ok(); i++) await new Promise((r) => setTimeout(r, 10))
@@ -419,7 +404,6 @@ test('at most four Hosts are asked at once, the pinned and the tight Accounts fi
 })
 
 test('a local reading stands in for a due ask only when it is fresh, complete and not lower than the kept answer', async () => {
-  // A local reading that spares a due ask (spec §3.26).
   await inCase(
     'a local reading newer than the Family asks, showing every kept window, stands in for a due ask',
     async () => {
@@ -445,18 +429,14 @@ test('a local reading stands in for a due ask only when it is fresh, complete an
         const reading = (minutes: number, windows: QuotaWindow[]) =>
           ({ status: 'ok', windows, observedAt: iso(minutes), source: 'claude statusline' }) as const
         const plan = [far('5h'), far('7d')]
-        // 10:20, the kept answer is 20 minutes old: due. A status-line reading from 10:18 shows both windows.
         await write(plan)
         await fetchedQuota(fq, a, ctxAt(h, 20), {}, 'wait', { local: reading(18, plan) })
         assert.equal(asks, 0, 'the local reading is enough')
-        // The same reading no longer is once it is older than the Family asks.
         await fetchedQuota(fq, a, ctxAt(h, 34), {}, 'wait', { local: reading(18, plan) })
         assert.equal(asks, 1)
-        // A kept model-group window the status line cannot see still needs the Host.
         await write([...plan, far('7d', 'Fable')])
         await fetchedQuota(fq, a, ctxAt(h, 20), {}, 'wait', { local: reading(18, plan) })
         assert.equal(asks, 2)
-        // A manual refresh always asks.
         await write(plan)
         await fetchedQuota(fq, a, ctxAt(h, 20), {}, 'force', { local: reading(18, plan) })
         assert.equal(asks, 3)
@@ -477,25 +457,20 @@ test('a local reading stands in for a due ask only when it is fresh, complete an
         ({ status: 'ok', windows: w, observedAt: iso(minutes), source: 'local' }) as const
       const fq = { everyMinutes: 15 }
       assert.equal(localCovers(fq, read(18), store, at(20)), true)
-      // Codex: its rollout files can hold numbers from before a reset.
       assert.equal(localCovers({ ...fq, localFallbackOnly: true }, read(18), store, at(20)), false)
       assert.equal(localCovers(fq, read(18), null, at(20)), false, 'nothing kept yet')
       assert.equal(localCovers(fq, null, store, at(20)), false)
       assert.equal(localCovers(fq, { status: 'unavailable', reason: 'no-session' }, store, at(20)), false)
       assert.equal(localCovers(fq, read(18, [windows[0]!]), store, at(20)), false, 'a window is missing')
-      // A count of Limit Resets comes only from the Host.
       const withStock = {
         ...store,
         quota: { ...store.quota!, limitResets: { available: 1, observedAt: iso(0) } },
       }
       assert.equal(localCovers(fq, read(18), withStock, at(20)), false)
-      // A window that reset after the local reading was taken: the reading shows the old window.
       const resetAt19 = { ...store, quota: { ...store.quota!, windows: [resetting('5h', 19), windows[1]!] } }
       assert.equal(localCovers(fq, read(18, resetAt19.quota.windows), resetAt19, at(20)), false)
       assert.equal(localCovers(fq, read(19.5, resetAt19.quota.windows), resetAt19, at(20)), true)
-      // A reading dated ahead of the clock is not trusted.
       assert.equal(localCovers(fq, read(25), store, at(20)), false)
-      // Each window counts by its own time: a new reading that carries an old window does not cover that window.
       const oldWindow = (minutes: number) => [windows[0]!, { ...windows[1]!, observedAt: iso(minutes) }]
       assert.equal(localCovers(fq, read(18, oldWindow(-120)), store, at(20)), false, 'a window read long ago')
       assert.equal(localCovers(fq, read(18, oldWindow(17)), store, at(20)), true)
@@ -503,7 +478,6 @@ test('a local reading stands in for a due ask only when it is fresh, complete an
         localCovers(fq, read(18, [windows[0]!, { ...windows[1]!, observedAt: 'nope' }]), store, at(20)),
         false,
       )
-      // Read before the kept window was, or before that window's reset time that has passed.
       const keptLater = {
         ...store,
         quota: { ...store.quota!, windows: [windows[0]!, { ...windows[1]!, observedAt: iso(12) }] },
@@ -566,13 +540,11 @@ test('an answer whose ask began before a change is not used after it', async () 
           summary: 'test',
           fetch: async () => {
             asks++
-            // The Host takes its numbers when it is asked, and answers when the gate opens.
             const seen = used
             await gate
             return { status: 'ok', windows: [win('5h', seen)], observedAt: iso(0), source: 'claude /usage' }
           },
         }
-        // In this process: a reader is asking; the change happens; its answer lands afterwards.
         const early = fetchedQuota(fq, a, ctx, {}, 'force')
         for (let i = 0; i < 200 && asks < 1; i++) await tick()
         assert.equal(asks, 1)
@@ -590,7 +562,6 @@ test('an answer whose ask began before a change is not used after it', async () 
         assert.ok(Date.parse(fresh!.startedAt!) <= Date.parse(fresh!.attemptedAt))
         assert.equal((await readQuotaStore(file))?.quota?.windows[0]?.usedPercent, 0)
 
-        // Another process holds the Account's lock and keeps, after the change, an answer whose ask began before it.
         gate = Promise.resolve()
         const other = async (startedAt: string | undefined, percent: number) => {
           const held = await takeFileLock(`${file}.lock`, { staleMs: 30_000, beatMs: 5_000 })
@@ -621,11 +592,9 @@ test('an answer whose ask began before a change is not used after it', async () 
         used = 5
         assert.equal((await other('before', 72))?.quota?.windows[0]?.usedPercent, 5)
         assert.equal(asks, 3, 'kept after the change, begun before it: asked anew')
-        // An answer from a sideby that did not write when it began cannot be shown to have begun after.
         used = 6
         assert.equal((await other(undefined, 72))?.quota?.windows[0]?.usedPercent, 6)
         assert.equal(asks, 4)
-        // One that began after the change is the answer this read wanted: no second ask.
         assert.equal((await other('after', 9))?.quota?.windows[0]?.usedPercent, 9)
         assert.equal(asks, 4)
       })
@@ -649,7 +618,6 @@ test('an answer whose ask began before a change is not used after it', async () 
             source: 'claude /usage',
           }),
         }
-        // The reset was used while the Host was answering: what arrives may be from before it.
         const late = await fetchedQuota(fq, a, ctxAt(h, 20), {}, 'wait', {
           changedAt: async () => Date.now() + 60_000,
         })
@@ -659,12 +627,10 @@ test('an answer whose ask began before a change is not used after it', async () 
           before,
           'nothing was written, so the next read asks again',
         )
-        // An ask that began after it is kept as usual; so is one when the time cannot be read.
         const after = await fetchedQuota(fq, a, ctxAt(h, 20), {}, 'wait', {
           changedAt: async () => Date.now() - 60_000,
         })
         assert.equal(after?.quota?.windows[0]?.usedPercent, 71)
-        // A first ask, with nothing kept yet, is held to the same rule: nothing is written.
         await rm(file)
         const first = await fetchedQuota(fq, a, ctxAt(h, 20), {}, 'wait', {
           changedAt: async () => Date.now() + 60_000,
@@ -711,20 +677,16 @@ test('a reset mark that cannot be saved holds back only the extra ask after a pa
           return { status: 'unavailable', reason: 'fetch-failed', detail: 'no answer' }
         },
       }
-      // The kept answer can be read but not written: sideby's writer refuses to write through a link.
       const real = h.path('kept-elsewhere.json')
       await writeQuotaStore(real, entry(iso(0)))
       await mkdir(dirname(file), { recursive: true })
       await symlink(real, file)
-      // 10:06, inside `everyMinutes`, the 5-hour window passed its reset at 10:05: the mark cannot be saved.
       const first = await fetchedQuota(fq, a, ctxAt(h, 6), {}, 'wait')
       assert.equal(asks, 0, 'no mark on disk, no ask')
       assert.equal(first?.quota?.windows.length, 2, 'the kept answer goes on showing')
       assert.match(first?.error ?? '', /could not write .*work\.fetched\.json.*so it did not ask/)
-      // What the CLI and the Panel show with the numbers.
       const shown = shownQuota(null, first, null)
       assert.match((shown.status === 'ok' && shown.fetchError) || '', /did not ask/)
-      // Read after read, the Host is still not asked, and the Panel's read carries the reason too.
       assert.match((await fetchedQuota(fq, a, ctxAt(h, 7), {}, 'wait'))?.error ?? '', /did not ask/)
       const panel = await fetchedQuota(fq, a, ctxAt(h, 7), {}, 'background')
       await new Promise((r) => setTimeout(r, 200))
@@ -732,17 +694,13 @@ test('a reset mark that cannot be saved holds back only the extra ask after a pa
       assert.equal((await readQuotaStore(file))?.resetAsked, undefined)
       assert.match((await fetchedQuota(fq, a, ctxAt(h, 8), {}, 'background'))?.error ?? '', /did not ask/)
       assert.equal(panel?.quota?.windows.length, 2)
-      // Let that background read finish first: one still at work would mark and ask around the two writes below.
       await new Promise((r) => setTimeout(r, 200))
-      // Writes work again: the instant is marked, then asked, once.
       await rm(file)
       await writeQuotaStore(file, entry(iso(0)))
       const asked = await fetchedQuota(fq, a, ctxAt(h, 9), {}, 'wait')
       assert.equal(asks, 1)
       assert.deepEqual(markedBeforeAsking, [iso(5)], 'the mark was on disk before the Host was asked')
       assert.match(asked?.error ?? '', /no answer/)
-      // The Host's ask failed: it is not sent again for that instant, and the waiting note is gone.
-      // (The attempt is stamped with the real clock; put it on this test's clock to read on.)
       await writeQuotaStore(file, entry(iso(9), [iso(5)]))
       const again = await fetchedQuota(fq, a, ctxAt(h, 10), {}, 'wait')
       await fetchedQuota(fq, a, ctxAt(h, 11), {}, 'background')
@@ -774,7 +732,6 @@ test('a reset mark that cannot be saved holds back only the extra ask after a pa
         })
         await mkdir(dirname(file), { recursive: true })
         await symlink(real, file)
-        // 10:20: the kept answer is older than `everyMinutes`, so this is the regular ask; a refresh always asks.
         await fetchedQuota(fq, a, ctxAt(h, 20), {}, 'wait')
         assert.equal(asks, 1)
         await fetchedQuota(fq, a, ctxAt(h, 6), {}, 'force')
@@ -806,8 +763,6 @@ test('a reset instant asked for by another process or another Account of the Sam
           ...(resetAsked ? { resetAsked } : {}),
         })
         await writeQuotaStore(file, entry())
-        // The same state folder under a second path: a reader through it shares the lock files and the kept answer, but
-        // not this process's table of running asks, as another sideby process would.
         const alias = h.path('state-of-another-process')
         await symlink(stateDir, alias)
         const elsewhere = h.path('kept-elsewhere.json')
@@ -819,8 +774,6 @@ test('a reset instant asked for by another process or another Account of the Sam
           fetch: async () => {
             asks++
             markedBeforeAsking = (await readQuotaStore(file))?.resetAsked
-            // From here on the kept answer can be read but not written (sideby's writer never writes through a link):
-            // the mark is on disk, what this ask brings cannot be kept, so `attemptedAt` stays as it was.
             if (asks === 1) {
               await rename(file, elsewhere)
               await symlink(elsewhere, file)
@@ -828,7 +781,6 @@ test('a reset instant asked for by another process or another Account of the Sam
             return { status: 'unavailable', reason: 'fetch-failed', detail: 'no answer' }
           },
         }
-        // 10:06, inside `everyMinutes`: the 5-hour window passed its reset at 10:05, and both judge the extra ask due.
         const both = await Promise.all([
           fetchedQuota(fq, a, ctxAt(h, 6), {}, 'wait'),
           fetchedQuota(fq, a, { ...ctxAt(h, 6), stateDir: alias }, {}, 'wait'),
@@ -843,11 +795,9 @@ test('a reset instant asked for by another process or another Account of the Sam
           'one ask for the instant: the second reader finds it marked and shows the kept answer',
         )
         assert.ok(both.every((e) => e?.quota?.windows.length === 2))
-        // Reading on inside the interval asks nobody, from either side.
         await fetchedQuota(fq, a, ctxAt(h, 7), {}, 'wait')
         await fetchedQuota(fq, a, { ...ctxAt(h, 8), stateDir: alias }, {}, 'wait')
         assert.equal(asks, 1)
-        // 10:16: the regular ask of `everyMinutes` is due, and is sent as always.
         await rm(file)
         await writeQuotaStore(file, entry([iso(5)]))
         await fetchedQuota(fq, a, ctxAt(h, 16), {}, 'wait')
@@ -886,11 +836,9 @@ test('a reset instant asked for by another process or another Account of the Sam
           },
         }
         const peers = (file: string) => ({ peers: async () => [await readQuotaStore(file)] })
-        // 10:06: `work` asks for the login once the 10:05 reset has passed; the ask fails and its mark stays.
         await fetchedQuota(fq, acct(h, 'work'), ctxAt(h, 6), {}, 'wait', peers(alt))
         assert.equal(asks, 1)
         assert.deepEqual((await readQuotaStore(work))?.resetAsked, [iso(5)])
-        // The other Account asks for the login from now on (the order changed, or `work` signed out): same instant, no ask.
         await fetchedQuota(fq, acct(h, 'alt'), ctxAt(h, 7), {}, 'wait', peers(work))
         await fetchedQuota(fq, acct(h, 'alt'), ctxAt(h, 8), {}, 'background', peers(work))
         assert.equal(asks, 1)
@@ -899,11 +847,9 @@ test('a reset instant asked for by another process or another Account of the Sam
           [iso(5)],
           'by itself it would ask',
         )
-        // An answer `work` took after the instant counts the same, though a good answer drops the mark.
         await seed(work, { attemptedAt: iso(6), startedAt: iso(6) })
         await fetchedQuota(fq, acct(h, 'alt'), ctxAt(h, 9), {}, 'wait', peers(work))
         assert.equal(asks, 1)
-        // One taken before the instant, or a failed one, does not.
         assert.deepEqual(
           passedResets(await readQuotaStore(alt), ctxAt(h, 9).now, [
             { ...(await readQuotaStore(work))!, startedAt: iso(4) },
@@ -912,7 +858,6 @@ test('a reset instant asked for by another process or another Account of the Sam
           ]),
           [iso(5)],
         )
-        // A later ask of `work` that failed does not undo its good answer from after the instant (taken at 10:06).
         await seed(work, {
           attemptedAt: iso(7),
           startedAt: iso(7),
@@ -926,7 +871,6 @@ test('a reset instant asked for by another process or another Account of the Sam
         })
         await fetchedQuota(fq, acct(h, 'alt'), ctxAt(h, 9), {}, 'wait', peers(work))
         assert.equal(asks, 1)
-        // The regular ask and a refresh are not held back.
         await fetchedQuota(fq, acct(h, 'alt'), ctxAt(h, 20), {}, 'wait', peers(work))
         assert.equal(asks, 2)
         await seed(alt)
@@ -956,20 +900,16 @@ test('the interval is activeEveryMinutes while the login was used in the last 5 
           return minutes === undefined ? undefined : T0 + minutes * 60_000
         },
       })
-      // Asked 8 minutes ago, used 2 minutes ago: 5 minutes. Used 7 minutes ago, or never: 15.
       assert.equal((await pacedFetch(fq, store(12), null, usedAt(18), now)).everyMinutes, 5)
       assert.equal((await pacedFetch(fq, store(12), null, usedAt(13), now)).everyMinutes, 15)
       assert.equal((await pacedFetch(fq, store(12), null, usedAt(undefined), now)).everyMinutes, 15)
       assert.equal(reads, 3)
-      // Asked 2 or 30 minutes ago, with no local reading in between: both intervals agree, so Usage is not read.
       assert.equal((await pacedFetch(fq, store(18), null, usedAt(19), now)).everyMinutes, 15)
       assert.equal((await pacedFetch(fq, store(-10), null, usedAt(19), now)).everyMinutes, 15)
       assert.equal(reads, 3)
-      // A local reading 8 minutes old decides whether it may stand in, so it is read then.
       const reading = local(iso(12), [win('5h', 40)])
       assert.equal((await pacedFetch(fq, store(-10), reading, usedAt(19), now)).everyMinutes, 5)
       assert.equal(reads, 4)
-      // A Family without the field keeps its interval; the view still fetches through the Family.
       const plain: QuotaFetch = { everyMinutes: 15, summary: 'test', fetch: fq.fetch }
       assert.equal(await pacedFetch(plain, store(12), null, usedAt(18), now), plain)
       const paced = await pacedFetch(fq, store(12), null, usedAt(18), now)

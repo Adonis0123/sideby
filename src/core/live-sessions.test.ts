@@ -1,5 +1,3 @@
-// Live Sessions (spec §3.32): every Family reader against a fake HOME and fake processes, the order, the `only`
-// filter, the copy texts, and the tab title. No test looks at the machine's real processes.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
@@ -46,7 +44,6 @@ function fakeDeps(
   }
 }
 
-/** Every Family with a Main Account and one more, credential files filled with a value that must never show. */
 async function homeWithAccounts(h: FakeHome) {
   await h.write('.claude/settings.json', '{}')
   await h.write('.claude-002/settings.json', '{}')
@@ -74,7 +71,6 @@ describe('Live Sessions of every Family (spec §3.32)', () => {
   it('reads each Family, skips dead and reused pids, reports malformed files and never reads a credential', async () => {
     await withFakeHome(async (h) => {
       await homeWithAccounts(h)
-      // Claude: alive and waiting for a permission; dead pid; reused pid; malformed; the main account has none.
       await claudeSession(h, '.claude-002', 111, {
         sessionId: ID1,
         name: 'knip cleanup',
@@ -92,7 +88,6 @@ describe('Live Sessions of every Family (spec §3.32)', () => {
         procStart: 'Tue Oct 20 01:00:00 2026',
       })
       await h.write('.claude-002/sessions/444.json', '{not json')
-      // Grok: one live entry with its own title.
       await h.write(
         '.grok/active_sessions.json',
         JSON.stringify([
@@ -112,7 +107,6 @@ describe('Live Sessions of every Family (spec §3.32)', () => {
         JSON.stringify({ generated_title: 'Name the bot', updated_at: '2026-10-20T06:34:44Z' }),
       )
       await h.write(`.grok/sessions/${encodeURIComponent('/work/g')}/${ID3}/chat_history.jsonl`, '')
-      // Codex main: the rollout its process holds open; codex:team: only a guess. A server process is ignored.
       const open = await h.write(
         `.codex/sessions/2026/10/20/rollout-2026-10-20T14-11-32-${ID4}.jsonl`,
         rollout(ID4, '/work/c'),
@@ -134,7 +128,6 @@ describe('Live Sessions of every Family (spec §3.32)', () => {
         1,
         1,
       )
-      // pi: started through node; newest session file is a guess.
       await h.write(
         `.pi/agent/sessions/--work-p--/2026-10-09T08-31-17-282Z_${ID6}.jsonl`,
         `${JSON.stringify({ type: 'session', version: 3, id: ID6, timestamp: '2026-10-09T08:31:17.282Z', cwd: '/work/p' })}\n`,
@@ -199,7 +192,6 @@ describe('Live Sessions of every Family (spec §3.32)', () => {
         'the spy saw no reads at all',
       )
       assert.ok(!JSON.stringify(r).includes(SECRET))
-      // Only the two variables that tie a process to an Account were asked for.
       assert.deepEqual([...new Set(deps.envAsked)].sort(), ['CODEX_HOME', 'PI_CODING_AGENT_DIR'])
 
       const by = (id: string) => r.sessions.find((s) => s.sessionId === id)
@@ -233,7 +225,6 @@ describe('Live Sessions of every Family (spec §3.32)', () => {
       assert.equal(by(ID6)!.resumeCommand, `sideby run pi:main -- --session ${ID6}`)
       assert.equal(r.problems.length, 1)
       assert.match(r.problems[0]!, /claude:002: could not read .*444\.json/)
-      // Nothing is deleted: dead and reused records stay.
       await fsp.access(h.path('.claude-002/sessions/222.json'))
       await fsp.access(h.path('.claude-002/sessions/333.json'))
     })

@@ -1,4 +1,3 @@
-// Reading which session a Host command resumes, and whether an Account holds it (ADR-0007).
 import { type Dirent, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -6,13 +5,11 @@ const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 
 export const isSessionId = (s: string | undefined): s is string => s !== undefined && SESSION_ID.test(s)
 
-/** Arguments before the first `--`, the ones the Host reads as its own options. */
 const options = (args: readonly string[]) => {
   const end = args.indexOf('--')
   return end === -1 ? args : args.slice(0, end)
 }
 
-/** The id after `--resume <id>`, `--resume=<id>` or `-r <id>`; Claude Code and Grok Build share this form. */
 export function resumeFlagSession(
   args: readonly string[],
   flags: readonly string[] = ['--resume', '-r'],
@@ -36,7 +33,6 @@ export function resumeFlagSession(
   return undefined
 }
 
-/** The arguments without the by-id resume `resumeFlagSession` reads; the rest keep their order (ADR-0009). */
 export function withoutResumeFlag(
   args: readonly string[],
   flags: readonly string[] = ['--resume', '-r'],
@@ -68,7 +64,6 @@ export function withoutResumeFlag(
   return end === -1 ? kept : [...kept, ...args.slice(end)]
 }
 
-/** The first UUID after the `resume` subcommand (`codex resume [options] <id>`). */
 export function resumeSubcommandSession(args: readonly string[]): string | undefined {
   const opts = options(args)
   const at = opts.indexOf('resume')
@@ -85,10 +80,8 @@ function statTypeMtime(p: string, type: 'file' | 'dir'): number | undefined {
   }
 }
 
-/** Modification time in ms of `path` when it is a directory (Claude `session-env/<id>`, ADR-0009). */
 export const dirWrittenAt = async (path: string): Promise<number | undefined> => statTypeMtime(path, 'dir')
 
-/** `<dir>/*` + `/<entry>`: one level of grouping directories (Claude projects, Grok working directories). */
 export async function groupedEntryWrittenAt(
   dir: string,
   entry: string,
@@ -100,7 +93,7 @@ export async function groupedEntryWrittenAt(
   } catch {
     return undefined
   }
-  // WHY: direct sync stat avoids hundreds of sequential libuv threadpool round-trips across project directories.
+  // WHY: synchronous on purpose: hundreds of awaited stats in a row are slower.
   for (const e of entries) {
     if (!e.isDirectory()) continue
     const at = statTypeMtime(join(dir, e.name, entry), type)
@@ -109,9 +102,8 @@ export async function groupedEntryWrittenAt(
   return undefined
 }
 
-/** A file anywhere under `dir` whose name ends with `suffix` (Codex `sessions/YYYY/MM/DD/rollout-…-<id>.jsonl`). */
 export async function nestedFileWrittenAt(dir: string, suffix: string): Promise<number | undefined> {
-  // WHY: walking date folders newest-first with readdirSync avoids slow recursive readdir and hits recent sessions immediately.
+  // WHY: newest date folder first, since the session asked about is nearly always a recent one.
   const walk = (atDir: string): number | undefined => {
     let entries: Dirent[]
     try {

@@ -6,7 +6,6 @@ import { checkSchema, sideby } from './cli-test-helpers.ts'
 describe('sideby update (spec §3.23)', () => {
   it('--skill updates only the installed skill, even with a newer sideby out, and asks no registry', async () => {
     await withFakeHome(async (h) => {
-      // Checked just now, so no Update Check starts: the last check knows of a newer sideby.
       const now = new Date().toISOString()
       await h.write(
         '.local/state/sideby/update.json',
@@ -15,7 +14,6 @@ describe('sideby update (spec §3.23)', () => {
       await h.write('.agents/skills/sideby/SKILL.md', '---\nname: sideby\nmetadata:\n  version: 0.0.1\n---\n')
       await fakeHost(h, 'npx')
       await fakeHost(h, 'npm')
-      // A registry that cannot be reached: --skill never asks it.
       const env = { SIDEBY_UPDATE_REGISTRY: 'http://127.0.0.1:9' }
       const preview = await sideby(h, ['update', '--skill', '--json'], env)
       assert.equal(preview.code, 10, preview.err)

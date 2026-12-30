@@ -164,10 +164,8 @@ export function historyEmpty(v
                
                 
                  
-                                                                                     
                   
                 
-                                                               
                       
  )                                                                                                   {
   if (v.total > 0) return null

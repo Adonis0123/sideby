@@ -35,7 +35,6 @@ const box = (brand: string) =>
   Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from(`ftyp${brand}`, 'latin1')])
 const MP4 = box('isom')
 const MOV = box('qt  ')
-/** An EBML header holding `children`, as raw bytes. */
 const ebmlHeader = (children: Buffer) =>
   Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x80 | children.length]), children])
 const element = (id: number[], data: Buffer) =>
@@ -51,7 +50,6 @@ const DAY = 24 * 3600000
 async function* chunks(...parts: Buffer[]) {
   for (const p of parts) yield p
 }
-/** A file of `size` bytes that starts with `head`; sparse, so a large one costs nothing. */
 async function file(h: FakeHome, name: string, head: Buffer, size = head.length): Promise<string> {
   const path = h.path(name)
   const fh = await open(path, 'w', 0o644)
@@ -89,7 +87,6 @@ describe('attachment files', () => {
       const paths = resolvePaths(h.env)
       const big = await file(h, 'big.png', PNG, ATTACHMENT_LIMITS.image + 1)
       await assert.rejects(copyAttachments(paths, [big], TASK), { code: 'attachment-too-large' })
-      // The same size is fine for a video.
       const video = await file(h, 'v.mp4', MP4, ATTACHMENT_LIMITS.image + 1)
       assert.equal((await checkAttachmentFiles([video]))[0]!.kind, 'video')
       const bigVideo = await file(h, 'big.webm', WEBM, ATTACHMENT_LIMITS.video + 1)
@@ -103,7 +100,6 @@ describe('attachment files', () => {
       await symlink(small, link)
       await assert.rejects(copyAttachments(paths, [link], TASK), { code: 'attachment-link' })
       await assert.rejects(checkAttachmentFiles([h.path('missing.png')]), { code: 'attachment-missing' })
-      // Nothing was saved for a refused task.
       assert.deepEqual(await readdir(join(paths.stateDir, 'ai', 'attachments', TASK)).catch(() => []), [])
     })
   })
@@ -119,7 +115,6 @@ describe('attachment files', () => {
       assert.equal(await mode(join(staging, `${one.id}.webp`)), 0o600)
 
       await assert.rejects(stageUpload(paths, chunks(Buffer.from('plain text'))), { code: 'attachment-type' })
-      // An image stops at its limit without reading the rest.
       const mb = Buffer.alloc(1024 * 1024)
       let read = 0
       async function* endless() {
@@ -165,7 +160,6 @@ describe('attachment files', () => {
       await withFakeHome(async (h) => {
         const paths = resolvePaths(h.env)
         const target = h.path('elsewhere')
-        // The target looks like an attachments folder with old uploads and an old task folder in it.
         const inner = parent === 'ai' ? join(target, 'attachments') : target
         await mkdir(join(inner, 'staging'), { recursive: true })
         await mkdir(join(inner, TASK), { recursive: true })
@@ -219,7 +213,6 @@ describe('attachment files', () => {
       const refused = both.find((r) => r.status === 'rejected') as PromiseRejectedResult
       assert.equal((refused.reason as { code?: string }).code, 'attachment-quota')
       assert.equal((await readdir(staging)).length, MAX_STAGED_FILES)
-      // A failed upload releases the folder for the next one.
       await assert.rejects(stageUpload(paths, chunks(Buffer.from('not a picture'))))
     })
     await withFakeHome(async (h) => {
@@ -233,13 +226,11 @@ describe('attachment files', () => {
         return true
       })
       assert.equal((await readdir(staging)).length, MAX_STAGED_FILES)
-      // A day later the old uploads are cleared by the next upload itself, without a task being written.
       const old = new Date(Date.now() - 2 * DAY)
       for (const id of ids.slice(0, 5)) await utimes(join(staging, `${id}.png`), old, old)
       await stageUpload(paths, chunks(PNG))
       assert.equal((await readdir(staging)).length, MAX_STAGED_FILES - 4)
 
-      // The byte limit counts what is already staged and stops a new upload as it passes it.
       for (const name of await readdir(staging)) await utimes(join(staging, name), old, old)
       const pending = join(staging, 'bbbbbbbbbbbbbbbb.mp4')
       await writeFile(pending, MP4)
@@ -255,7 +246,6 @@ describe('attachment files', () => {
       await assert.rejects(stageUpload(paths, video()), { code: 'attachment-quota' })
       assert.ok(read <= 2, `read ${read} MB`)
       assert.deepEqual(await readdir(staging), ['bbbbbbbbbbbbbbbb.mp4'])
-      // A small picture still fits in what is left.
       assert.equal((await stageUpload(paths, chunks(PNG))).kind, 'image')
     })
   })
@@ -281,7 +271,6 @@ describe('attachment files', () => {
       assert.ok(await lstat(fresh[0]!.path))
       assert.deepEqual(await readdir(join(base, 'staging')), [`${keepStaged.id}.gif`])
       assert.ok(await lstat(join(base, 'notes')))
-      // Called directly with a later clock, the fresh folder goes too.
       await removeOldAttachments(paths, now + 2 * DAY)
       assert.equal(await lstat(fresh[0]!.path).catch(() => null), null)
     })

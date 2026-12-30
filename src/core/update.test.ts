@@ -71,7 +71,6 @@ afterEach(() => {
   unbind = null
 })
 
-/** A fake registry that answers `latest`, counting the requests and keeping the URLs asked for. */
 function registry(latest: string | Error) {
   const urls: string[] = []
   const fetch = (async (url: string | URL) => {
@@ -87,7 +86,6 @@ interface Machine {
   restarts: number[]
   appRefreshes: number
   autostartRefreshes: number
-  /** The commands whose login item was refreshed, in order. */
   loginItems: string[]
 }
 
@@ -112,7 +110,6 @@ function machine(h: FakeHome, over: Partial<UpdateDeps> & { latest?: string | Er
       m.appRefreshes++
       return true
     },
-    // The login items these tests write are LaunchAgents, whatever system runs the tests.
     autostartInstalled: (home, command = 'autostart') =>
       autostartInstalled(home, command === 'menubar' ? MENUBAR_AGENT : PANEL_AGENT, { platform: 'darwin' }),
     refreshAutostart: async (_env, command = 'autostart') => {
@@ -198,7 +195,6 @@ describe('Install Method', () => {
       assert.deepEqual([local.kind, local.canUpdate], ['local', false])
       assert.match(local.reason ?? '', /pnpm local --off/)
       assert.deepEqual(updateCommand(local, '0.13.0'), { text: 'pnpm local --off' })
-      // A published build file has no `local`: the path decides as before.
       await writeFile(join(pkg, 'dist', 'build.json'), JSON.stringify({ id: 'x' }))
       assert.equal((await installMethod({})).kind, 'source', 'published build file: the path decides')
     })
@@ -319,9 +315,7 @@ describe('Update and Auto Update', () => {
       )
       assert.deepEqual([r.ok, r.skillUpdated, r.skillSyncStarted], [true, undefined, true])
       assert.deepEqual(started, ['sideby update --skill --yes'])
-      // The lock is free by then, so the started `sideby update --skill --yes` can take it.
       assert.equal(existsSync(join(resolvePaths(h.env).stateDir, 'update-install.lock')), false)
-      // A failed install starts nothing.
       unbind?.()
       machine(h, {
         exec: async () => ({ code: 1, output: '' }),
@@ -408,7 +402,6 @@ describe('Update and Auto Update', () => {
       )
       const r = await applyUpdate(resolvePaths(h.env), plan, h.env)
       assert.deepEqual([r.refreshedAutostart, m.autostartRefreshes], [true, 1])
-      // The menu bar item's login item (spec §3.31) is refreshed too, only where it exists, and not reported.
       await h.write(
         'Library/LaunchAgents/dev.sideby.menubar.plist',
         '<!-- Written by `sideby menubar`: … -->\n',
@@ -465,7 +458,6 @@ describe('Update and Auto Update', () => {
       assert.equal(major.execs.length, 0)
       const after = await readUpdateCache(paths)
       assert.equal(after.latest, NEXT_MAJOR)
-      // Said once, and not looked at again for a day.
       assert.match(autoUpdateLine(after) ?? '', /new major version/)
       assert.equal(
         autoPending(after, CURRENT, { update: { auto: true } }, new Date(Date.now() + 2 * 3600_000)),
@@ -497,7 +489,6 @@ describe('hardening round 1', () => {
       release()
       assert.equal((await first).ok, true)
       assert.equal(m.execs.length, 1)
-      // A lock its live pid stopped touching (a Portal worker thread ended mid-install) is taken over.
       unbind?.()
       machine(h, { alive: (pid) => pid === process.pid })
       const lock = join(paths.stateDir, 'update-install.lock')
@@ -506,7 +497,6 @@ describe('hardening round 1', () => {
       const old = new Date(Date.now() - 3 * 60 * 1000)
       await utimes(lock, old, old)
       assert.equal((await applyUpdate(paths, plan, h.env)).ok, true)
-      // A lock left by a process that ended is taken over.
       await writeFile(join(paths.stateDir, 'update-install.lock'), `999999 ${Date.now()}`)
       unbind?.()
       machine(h, { alive: () => false })
@@ -559,7 +549,6 @@ describe('the skill is part of the version (spec §3.23)', () => {
       )
       const cache = await readUpdateCache(paths)
       assert.deepEqual(cache.skillAuto && [cache.skillAuto.to, cache.skillAuto.ok], [CURRENT, true])
-      // The fake skills tool changed nothing, but this version was tried: it is not tried again.
       await backgroundCheck(paths, envWithChecks(h), auto, async () => null)
       assert.equal(m.execs.length, 1)
       const p = afterCommandPlan(cache, CURRENT, auto, envWithChecks(h), now)
@@ -583,7 +572,6 @@ describe('the skill is part of the version (spec §3.23)', () => {
         true,
         'the CLI is current',
       )
-      // A failed try waits a day.
       const failed = { to: CURRENT, at: now.toISOString(), ok: false, message: 'x' }
       assert.equal(
         skillAutoPending({ skillAuto: failed }, CURRENT, auto, behind, now),

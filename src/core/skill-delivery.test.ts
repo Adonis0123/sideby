@@ -12,7 +12,6 @@ import { deliveryOf, type RepoFileDelivery, refreshAtLaunch } from './skill-deli
 const REPOS = [{ root: '~/work/api', keep: ['deploy'], collapse: { mine: 'name-only' as const } }]
 const OWN_EXCLUDE = '# my own line'
 
-/** `work/api` ships deploy, lint, tickets; its linked worktree `wt/api-b` ships deploy, extra, lint. */
 async function setup(h: FakeHome, repos: object[] = REPOS) {
   await h.mkdir('work/api/.git/worktrees/b')
   await h.mkdir('work/api/.git/info')

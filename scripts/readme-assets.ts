@@ -1,9 +1,3 @@
-// Lists README media and copy that may be stale, from docs/assets/manifest.json. A medium is stale when a
-// commit after its last retake (or its last `--mark`) touched a path it watches; the copy is worth a look when
-// `feat` commits landed after the README last changed. npm runs it from `preversion`; it only warns and exits 0.
-// Usage, from the repository root:
-//   node scripts/readme-assets.ts              list what may be stale
-//   node scripts/readme-assets.ts --mark <id>  record that <id> (or `copy`) was checked at HEAD and needs nothing
 import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -39,14 +33,12 @@ if (markArg !== -1) {
     process.exit(1)
   }
   target.checked = git('rev-parse', '--short', 'HEAD')
-  // Keep the file as `pnpm lint` wants it, from whatever directory this runs in.
   writeFileSync(manifestFile, manifestText(manifest))
   console.log(`readme-assets: ${id} checked at ${target.checked}; commit docs/assets/manifest.json`)
   process.exit(0)
 }
 
 const warnings: string[] = []
-/** True when `c` is a commit of this branch's history (a `checked` from an amended or unpushed commit is not). */
 function inHistory(c: string): boolean {
   try {
     execFileSync('git', ['merge-base', '--is-ancestor', c, 'HEAD'], { cwd: root, stdio: 'ignore' })
@@ -56,7 +48,6 @@ function inHistory(c: string): boolean {
   }
 }
 
-/** The later of the last commit that changed `files` and `checked`: the point a medium was last known good. */
 function baseline(files: string[] = [], checked?: string, id = 'copy'): string | undefined {
   if (checked && !inHistory(checked)) {
     warnings.push(

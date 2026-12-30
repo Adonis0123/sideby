@@ -1,6 +1,3 @@
-// Turning Auto Handoff on in one step (spec §3.17 "页面与一键开启", ADR-0013): the Panel's button does what the CLI's
-// `handoff enable`, `quota setup` and `handoff setup` do, shown first as one plan and applied together after one
-// confirmation. Every step is an existing, reversible setup; nothing new is written.
 import { createHash } from 'node:crypto'
 import { lstat, mkdir, readFile, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative } from 'node:path'
@@ -9,42 +6,32 @@ import { realpathOrNull, writeFileAtomic } from './fs-safe.ts'
 import { configureHandoff, handoffStatus } from './handoff-status.ts'
 
 export interface EnableStep {
-  /** `config`: the `handoff` key; `quota`: the Family's quota display; `hook`: its hook file; `copy`: only that hook file, into the other Accounts of the Family. */
   id: 'config' | 'quota' | 'hook' | 'copy'
   family?: string
-  /** The file the step changes; for `copy`, the file that is copied. */
   file?: string
   diff?: string
-  /** For `copy`: the Accounts that get the file. */
   accounts?: string[]
-  /** For `quota`: the display is on, and the step only adds what keeps it current (Claude's refresh, ADR-0056). */
   upgrade?: true
 }
 
 export interface EnableManual {
-  /** `codex-trust`: each Codex account trusts the hooks once, in `/hooks`; `setup-blocked`: a setup that cannot be applied. */
   id: 'codex-trust' | 'setup-blocked'
   family?: string
   message?: string
 }
 
 export interface EnablePlan {
-  /** Everything is already in place; nothing would be written. */
   alreadyOn: boolean
-  /** Why nothing can be done from here (the sideby on PATH does not answer hooks); a person has to fix it first. */
   blocked?: string
   steps: EnableStep[]
   manual: EnableManual[]
-  /** Same-Family hand-over as it will be once the plan is applied. */
   sameFamily: boolean
-  /** Names this plan; a confirmation that sends it back as `expect` applies only this plan. */
   key: string
 }
 
 export interface EnableResult {
   plan: EnablePlan
   results: { id: EnableStep['id']; family?: string; accounts?: string[]; ok: boolean; message: string }[]
-  /** The plan is no longer the one that was shown (`expect`), so nothing was written; `plan` is the new one. */
   changed?: boolean
 }
 
@@ -54,7 +41,6 @@ const keyOf = (p: Omit<EnablePlan, 'key'>) =>
     .digest('hex')
     .slice(0, 16)
 
-/** Whether `rel` below `dir` goes through a link: a file seen through one is already there, or is not ours to change. */
 async function throughLink(dir: string, rel: string): Promise<boolean> {
   let at = dir
   for (const part of rel.split('/')) {
@@ -66,11 +52,6 @@ async function throughLink(dir: string, rel: string): Promise<boolean> {
   return false
 }
 
-/**
- * The other Accounts of the Family that lack the hook file `file` (a path in the Main Account) at the same place in
- * their own directory, or hold an earlier version of it that an older sideby wrote (`earlierTexts`). Only that one
- * file is ever written; one with other content is left as it is, and an Account's other files are never touched.
- */
 async function hookCopies(
   rt: Runtime,
   family: string,
@@ -87,9 +68,8 @@ async function hookCopies(
   for (const a of accounts) {
     if (a.isMain || (await realpathOrNull(a.dir)) === mainReal || (await throughLink(a.dir, rel))) continue
     const target = join(a.dir, rel)
-    // Whether the file is there, not whether it can be read: one that cannot be read is still not ours to replace.
+    // WHY: ask whether it is there, not whether it can be read: an unreadable file is not ours to replace.
     const st = await lstat(target).catch(() => null)
-    // A file that is already there is not ours to replace, unless it is, byte for byte, one an older sideby wrote.
     if (!st) out.push({ ref: a.ref, target })
     else if (
       st.isFile() &&
@@ -101,7 +81,6 @@ async function hookCopies(
   return out
 }
 
-/** `sameFamily` left out keeps the current setting; Turn on from the Panel says it either way. */
 const changeOf = (opts: { sameFamily?: boolean }) => ({
   auto: true as const,
   ...(opts.sameFamily === undefined ? {} : { sameFamily: opts.sameFamily }),
@@ -166,10 +145,6 @@ export async function planHandoffEnable(
   return { ...plan, key: keyOf(plan) }
 }
 
-/**
- * Applies the plan in an order where "on" means "working": the setups first, the config key last. Stops at the first
- * failure. With `expect`, writes nothing unless the plan is still the one that was shown.
- */
 export async function applyHandoffEnable(
   rt: Runtime,
   opts: { sameFamily?: boolean; expect?: string } = {},

@@ -23,25 +23,16 @@ import {
 export type LiveSessionStatus = 'needs-you' | 'busy' | 'idle' | 'unknown'
 
 export interface LiveSession {
-  /** The Account ref, for example `claude:002`. */
   account: string
-  /** The short name shown for the Account (its Alias when it has one, for example `cc002`). */
   accountLabel: string
   family: string
   sessionId: string
-  /** The Host's own title for the Session, or the working directory name when the Host has none. */
   title: string
-  /** Where `title` came from (`user`, `host`, or `fallback`), when the reader knows (ADR-0121). */
   titleFrom?: LiveTitleSource
-  /** `<accountLabel> · <title> · <first 8 of sessionId>`. */
   label: string
-  /** The first matching row of the status table (spec §3.32 step 1, `STATUS_RULES` in session-status.ts). */
   status: LiveSessionStatus
-  /** Why the Session needs the user; only with status `needs-you`. */
   reason?: NeedsYouReason
-  /** The open Pending Decision it waits on, with reason `pending-decision` (ADR-0130). */
   waitingFor?: WaitingFor
-  /** The end of its last reply as plain text; set by `withReplies`, not the readers (ADR-0130). */
   lastReply?: LastReply
   /** WHY: set by `withReplies` only on a finished reply that is the user's to read: true new, false read (ADR-0130). */
   unread?: boolean
@@ -55,22 +46,13 @@ export interface LiveSession {
   pid?: number
   startedAt?: string
   updatedAt?: string
-  /** True when sideby could not tie a running process to the Session and took the Account's newest one. */
   guessed: boolean
-  /** Path of the Session's record (transcript), when known. */
   transcript?: string
-  /**
-   * The app the Session was started from (Started From, spec §3.32), as a stable id: `orca`, `claude-desktop`,
-   * `script`, or the Host's own value cleaned. Left out for a plain terminal.
-   */
   startedFrom?: string
   /** Session id of the local Orca Chat (agy, Claude Code) it runs in; CLI `--json` only, omitted by Panel (ADR-0088, ADR-0130). */
   orcaSessionId?: string
-  /** The command that resumes the Session in the Account that holds it. */
   resumeCommand: string
-  /** The Session Reference in English, as `sessionCopyText(s, 'reference')` gives it. */
   reference: string
-  /** The Run of a local orchestrator the Session works for (spec §3.32 step 2b); set by `withRuns`, not the readers. */
   run?: SessionRun
   /** Earlier hops' session ids, oldest first, when an Auto Handoff chain led to this Session (ADR-0057); set by `withHandoffs`. */
   handedOverFrom?: string[]
@@ -78,12 +60,7 @@ export interface LiveSession {
 
 export interface LiveSessionsResult {
   sessions: LiveSession[]
-  /** One line per Account or Family that could not be read; never aborts the listing. */
   problems: string[]
-  /**
-   * Set when the running programs could not be listed or the deadline left Accounts unread: a count from it may be
-   * short. A problem with one Account's files alone does not set it.
-   */
   partial?: boolean
   /** ADR-0133: the Accounts read to the end without a problem: a Session of theirs that is not listed has ended. */
   read?: string[]
@@ -98,7 +75,6 @@ export type SessionCopyAs = 'reference' | 'id' | 'resume'
 
 export { type ReferenceFields, referenceText, sessionLabel, shortId }
 
-/** Display names of the Started From ids sideby knows; any other id is shown as it is. */
 const STARTED_FROM_NAMES: Readonly<Record<string, string>> = {
   orca: 'Orca',
   'claude-desktop': 'Claude Desktop',
@@ -106,31 +82,24 @@ const STARTED_FROM_NAMES: Readonly<Record<string, string>> = {
   script: 'Script',
 }
 
-/** The name a Started From id is shown by in English text output. */
 export const startedFromName = (id: string): string =>
   Object.hasOwn(STARTED_FROM_NAMES, id) ? STARTED_FROM_NAMES[id]! : id
 
-/** The key that names a Session across Accounts: the same id in two Accounts is two Sessions. */
 export const liveKey = (account: string, sessionId: string): string => `${account}\0${sessionId}`
 
-/** The Host arguments that resume Session `id` of a Family. */
 export function hostResumeArgs(family: string, id: string): string {
   if (family === 'codex') return `resume ${id}`
   if (family === 'claude' || family === 'grok') return `--resume ${id}`
-  // agy 1.5.14 `--help`: `--conversation` resumes a previous conversation by id (2026-11-23).
   if (family === 'agy') return `--conversation ${id}`
   return `--session ${id}`
 }
 
-/** The command that resumes `id` (Resume Routing, spec §3.15, starts the Account that holds it). */
 export function resumeCommandFor(family: string, account: string, id: string): string {
   if (family === 'codex' || family === 'claude' || family === 'grok')
     return `sideby resume ${family} -- ${hostResumeArgs(family, id)}`
-  // pi has no Resume Routing: start the Account itself on that session.
   return `sideby run ${account} -- ${hostResumeArgs(family, id)}`
 }
 
-/** The short name an Account is shown by: its first Alias without Host arguments, else its first Alias, else its ref. */
 export function accountLabels(
   rt: Pick<Runtime, 'config'>,
   accounts: readonly Account[],
@@ -146,7 +115,6 @@ export function accountLabels(
   return out
 }
 
-/** A Family reader's record as a Live Session of `account`. */
 export function toLiveSession(account: Account, accountLabel: string, raw: RawLiveSession): LiveSession {
   const title = raw.title ?? ''
   const s: Omit<LiveSession, 'reference'> = {
@@ -173,7 +141,6 @@ export function toLiveSession(account: Account, accountLabel: string, raw: RawLi
 
 const time = (s: LiveSession) => Date.parse(s.updatedAt ?? s.startedAt ?? '') || 0
 
-/** `needs-you` first, then the most recent activity. */
 export function sortSessions(list: LiveSession[]): LiveSession[] {
   if (list.length <= 1) return list
   const times = new Map<LiveSession, number>()
@@ -186,13 +153,8 @@ export function sortSessions(list: LiveSession[]): LiveSession[] {
   )
 }
 
-/** How long one listing may take before it returns what it has. */
 export const LIST_DEADLINE_MS = 8_000
 
-/**
- * Lists Live Sessions of every Account, `needs-you` first, then by most recent activity. After `deadlineMs` it stops
- * the programs it still waits for and returns what it has, with a problem line naming the Accounts left out.
- */
 export async function listLiveSessions(
   rt: Runtime,
   opts: { only?: string; deadlineMs?: number; onProcesses?: (procs: readonly ProcessInfo[]) => void } = {},
@@ -211,8 +173,6 @@ export async function listLiveSessions(
   const readable = accounts.filter((a) => liveSessionReader(a.family))
   if (!readable.length) return { sessions: [], problems }
   const labels = accountLabels(rt, all)
-  // What sideby keeps for Sessions (Pending Decisions, Messages) is read beside the Hosts' files. The Messages module
-  // reaches back here to pick a target, so it is loaded only when needed.
   const kept = readAttention(
     rt.readContext().stateDir,
     async () =>
@@ -287,7 +247,6 @@ export async function listLiveSessions(
       )
   }
   clearTimeout(timer)
-  // Past the deadline, what sideby keeps counts only if it was read in time.
   const now = keptNow ?? { decisions: [], receipts: [] }
   let sessions = withStatus(found, now)
   if (sessions.some((s) => now.decisions.some((d) => d.sessionId === s.sessionId))) {
@@ -306,7 +265,6 @@ export async function listLiveSessions(
       })
     })
   }
-  // One unreadable process is met by every Account of its Family: say it once.
   return {
     sessions: sortSessions(sessions),
     problems: [...new Set(problems)],
@@ -316,7 +274,6 @@ export async function listLiveSessions(
   }
 }
 
-/** ADR-0133: the same list, and keeps which Sessions run and when the others were closed. */
 export async function listAndRecordSessions(
   rt: Runtime,
   opts: Parameters<typeof listLiveSessions>[1] = {},
@@ -328,7 +285,6 @@ export async function listAndRecordSessions(
   return listed
 }
 
-/** The text a copy button copies: the Session Reference (default), the bare id, or the resume command. */
 export function sessionCopyText(s: LiveSession, as: SessionCopyAs): string {
   if (as === 'id') return s.sessionId
   if (as === 'resume') return s.resumeCommand

@@ -1,4 +1,3 @@
-// Shared by the src/families/codex/limit-reset*.test.ts files. Kept out of dist/ by tsconfig.build.json.
 import assert from 'node:assert/strict'
 import { readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -12,19 +11,16 @@ import type { Env } from '../../types.ts'
 import { codexPlugin } from './index.ts'
 
 export const builtins = [{ plugin: codexPlugin, version: '0.1.0', description: '', defaultEnabled: true }]
-// Fake ids only; the shapes Codex writes.
 export const WS_A = '00000000-0000-4000-8000-00000000aaaa'
 export const WS_B = '00000000-0000-4000-8000-00000000bbbb'
 export const WS_C = '00000000-0000-4000-8000-00000000cccc'
 export const USER = 'user-FakeUser00000001'
 export const USER_2 = 'user-FakeUser00000002'
-// chmod 000 does not stop root from reading.
 export const root = process.getuid?.() === 0
 export const EMAIL = 'codex@example.com'
 export const SECRET = 'private-response-must-not-escape'
 export const CONSUME = 'account/rateLimitResetCredit/consume'
 
-/** The command line through main() in this process against the fake HOME; `cliSpawn` runs it as a child process. */
 export async function cli(h: FakeHome, args: string[], env: Env = {}) {
   const r = await runMain(args, { env: { ...h.env, ...env } })
   return { status: r.code, stdout: r.out, stderr: r.err }
@@ -33,7 +29,6 @@ export async function cliSpawn(h: FakeHome, args: string[], env: Env = {}) {
   const r = await spawnMain(args, { env: { ...h.env, ...env } })
   return { status: r.code, stdout: r.out, stderr: r.err }
 }
-/** Parses `--json` output and checks it against the published schema. */
 export function checked(text: string, schema: string) {
   const value = JSON.parse(text)
   assert.ok(
@@ -68,7 +63,6 @@ export const setState = (h: FakeHome, s: Partial<HostState> = {}) =>
 export const hostState = async (h: FakeHome) =>
   JSON.parse(await readFile(join(h.bin, 'state.json'), 'utf8')) as HostState
 
-/** main and work are one login (workspace A); other is another (workspace B). The fake Host keeps one stock. */
 export async function setup(h: FakeHome, state: Partial<HostState> = {}) {
   await signIn(h, '.codex', WS_A)
   await h.write('.codex/config.toml', '')
@@ -108,7 +102,6 @@ process.stdin.on('data', chunk => {
         rateLimitResetCredits: { availableCount: s.credits, credits: Array.from({ length: s.credits }, (_, n) => (
           { id: 'credit-${SECRET}-' + n, status: 'available', expiresAt: reset + 86400 * (n + 2) })) },
       } }
-      // The numbers are taken now and the answer arrives late: a read that began before a change and ends after it.
       if (mode === 'slowread') setTimeout(() => say(req.id, answer), 900)
       else say(req.id, answer)
     } else if (req.method === '${CONSUME}') {
@@ -126,7 +119,6 @@ process.stdin.on('data', chunk => {
       if (s.used.includes(key)) { say(req.id, { result: { outcome: 'alreadyRedeemed' } }); continue }
       if (s.credits < 1) { say(req.id, { result: { outcome: 'noCredit' } }); continue }
       spend(key)
-      // The spend went through and the answer never arrives.
       if (mode === 'lost') process.exit(0)
       if (mode === 'slow') setTimeout(() => say(req.id, { result: { outcome: 'reset' } }), 400)
       else say(req.id, { result: { outcome: 'reset' } })
@@ -180,11 +172,6 @@ export const failure = async (p: Promise<unknown>): Promise<LimitResetError> => 
   throw new Error('expected it to fail')
 }
 
-/**
- * From `when` on, sideby cannot save the record `file` any more, but can still read it: the fake Host turns it into a
- * link at that moment, and sideby's writer never writes through a link. As a full disk would, after the request left.
- * Returns what makes the record writable again, as it was last saved.
- */
 export async function failSavesFrom(
   h: FakeHome,
   file: string,
@@ -212,7 +199,6 @@ export async function failSavesFrom(
   }
 }
 
-/** Every file under `dir` with its text, for "nothing of X is kept" checks. */
 export async function snapshotText(dir: string): Promise<[string, string][]> {
   const out: [string, string][] = []
   const walk = async (d: string) => {

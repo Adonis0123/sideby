@@ -6,13 +6,6 @@ const MODE = '--permission-mode'
 
 const isBypass = (mode: string) => mode.toLowerCase() === 'bypasspermissions'
 
-/**
- * `args` without any argument that skips Claude Code's permission checks: the two bypass flags and a
- * `--permission-mode bypassPermissions` (either form). Unless the arguments still pick another permission mode,
- * `--permission-mode auto` comes first: no routine prompts, while auto mode's classifier blocks risky actions. It also
- * outranks a settings file's `permissions.defaultMode`, and a session where auto mode is unavailable starts in Manual.
- * Text after `--` is the Host's own and stays as it is.
- */
 export function claudeAiTaskArgs(args: readonly string[]): string[] {
   const end = args.indexOf('--')
   const options = end === -1 ? args : args.slice(0, end)

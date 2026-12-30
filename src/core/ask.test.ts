@@ -128,7 +128,6 @@ it('ranks signed-in subscriptions across families, never picks API or unreadable
     assert.equal(await chosen(), 'none-signed-in')
     loggedOut.clear()
     delete rt.config.ask
-    // Every account past the Takeover Limit: the least used one under 100% still opens the task.
     Object.assign(pressure, { 'claude:main': 92, 'claude:work': 87, 'codex:main': 99 })
     rt.quota = quotaOf
     assert.equal(await chosen(), 'claude:work')
@@ -199,7 +198,6 @@ it('config writers keep other keys and reject concurrent changes and unknown ter
     await assert.rejects(editConfigTerminal(rt.paths.configFile, { preferred: 'bogus' }))
     await editConfigTerminal(rt.paths.configFile, { preferred: undefined })
     assert.equal((await loadConfig(rt.paths.configFile)).terminal?.custom, 'test {cmd} {cwd}')
-    // A getter changes the file after the writer captures its original hash.
     const changed = '{"ignore":["claude:work"]}\n'
     await assert.rejects(
       editConfigTerminal(rt.paths.configFile, {
@@ -221,16 +219,13 @@ it('taskEnv names an XDG folder only when the task was written outside the defau
     configDir: '/fake/home/.config/sideby',
     stateDir: '/fake/home/.local/state/sideby',
   }
-  // The Panel ran with the defaults: the session gets no XDG variable, whatever the terminal has.
   assert.deepEqual(taskEnv(byDefault, { HOME: '/other', PATH: '/bin' }), { HOME: '/fake/home', PATH: '/bin' })
   assert.deepEqual(
     taskEnv(byDefault, { HOME: '/other', XDG_CONFIG_HOME: '/other/config', XDG_STATE_HOME: '/other/state' }),
     { HOME: '/fake/home' },
   )
-  // A terminal that names the same folders itself keeps its own setting.
   const same = { XDG_CONFIG_HOME: '/fake/home/.config', XDG_STATE_HOME: '/fake/home/.local/state' }
   assert.deepEqual(taskEnv(byDefault, { HOME: '/fake/home', ...same }), { HOME: '/fake/home', ...same })
-  // Also when it spells them another way: a trailing slash, a `.` segment.
   assert.deepEqual(
     taskEnv(byDefault, {
       HOME: '/fake/home',
@@ -239,7 +234,6 @@ it('taskEnv names an XDG folder only when the task was written outside the defau
     }),
     { HOME: '/fake/home', ...same },
   )
-  // Folders elsewhere are named, each on its own.
   assert.deepEqual(
     taskEnv(
       { ...byDefault, stateDir: '/fake/state/sideby' },
@@ -254,10 +248,8 @@ it('taskEnv names an XDG folder only when the task was written outside the defau
     ),
     { HOME: '/fake/home', XDG_CONFIG_HOME: '/fake/config', XDG_STATE_HOME: '/fake/state' },
   )
-  // What it leaves out resolves to the folders the task names.
   const paths = resolvePaths(taskEnv(byDefault, { HOME: '/other', XDG_STATE_HOME: '/other/state' }))
   assert.deepEqual([paths.configDir, paths.stateDir], [byDefault.configDir, byDefault.stateDir])
-  // A task without the Panel's paths changes nothing.
   const env = { HOME: '/other', XDG_STATE_HOME: '/other/state' }
   assert.equal(taskEnv({ kind, account: 'claude:main', cwd: '/fake/home' }, env), env)
 })

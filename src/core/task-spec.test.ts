@@ -18,7 +18,6 @@ import { readTask, setPreferredTerminal } from './ask.ts'
 import { NATIVE_ATTACHMENTS, nativePromptCases } from './fixtures/native-prompt-cases.ts'
 import { MAX_SPEC_BYTES, previewTaskSpec, startTaskSpec, type TaskSpec, taskChoices } from './task-spec.ts'
 
-// Joined at run time so the source never holds a key-shaped string (leak-check).
 const KEY = ['sk', 'abcdefghijklmnopqrstuv'].join('-')
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13])
 const MP4 = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypisom')])
@@ -59,7 +58,6 @@ async function files(h: FakeHome) {
   return [png, mp4]
 }
 
-/** `sideby ask <argv>` with `input` on stdin; returns the exit code and what it printed. */
 async function ask(rt: Runtime, argv: string[], input: string | Buffer) {
   const stdin = new PassThrough()
   stdin.end(input)
@@ -80,7 +78,6 @@ function shape(name: string, out: string) {
     Value.Check(OUTPUT_SCHEMAS[name]!, data),
     JSON.stringify([...Value.Errors(OUTPUT_SCHEMAS[name]!, data)]),
   )
-  // Parsed again: the check above narrows `data` to unknown, and the tests read its fields.
   return JSON.parse(out)
 }
 
@@ -112,7 +109,6 @@ it('writes every native AI Task prompt word for word as the snapshot has it', as
         assert.equal(preview.prompt, BEFORE[c.name], c.name)
         continue
       }
-      // With attachments the task copies them; their folder is the one name that differs from the snapshot.
       const result = await startTaskSpec(rt, { ...spec, files: [png!, mp4!] })
       assert.equal(result.opened, true)
       const task = await readTask(result.task!, rt.paths)
@@ -123,7 +119,6 @@ it('writes every native AI Task prompt word for word as the snapshot has it', as
       assert.equal(prompt, BEFORE[c.name], c.name)
       assert.equal(task.cwd, join(rt.paths.stateDir, 'ai'))
     }
-    // The CLI prints the same prompt.
     const r = await ask(
       rt,
       ['--spec', '-', '--print', '--json'],
@@ -176,7 +171,6 @@ it('starts a Portal prompt in its folder, or sideby’s own one when it names no
       task.attachments,
       out.attachments.map((x: { path: string; kind: string }) => ({ path: x.path, kind: x.kind })),
     )
-    // The terminal gets only the fixed command, never the prompt.
     assert.ok(!JSON.stringify(calls.args).includes('sync problem'), 'named folder')
     // ADR-0134: the Portal's words pass through as they are; sideby's own section is English whatever `lang` says.
     const zh = await previewTaskSpec(rt, { lang: 'zh', prompt: '修好它', cwd, files: [png!] } as TaskSpec)
@@ -229,7 +223,6 @@ it('refuses a task folder that is missing, a file, outside the home or swapped f
     const calls: Calls = { args: [] }
     const rt = await runtime(h, calls)
     const outside = await h.mkdir('../outside/work')
-    // The folder passes the first check; while the Account is picked it becomes a link out of the home.
     const swapInto = async (dir: string, target: string) => {
       const orig = rt.status.bind(rt)
       rt.status = async (a) => {
@@ -250,7 +243,6 @@ it('refuses a task folder that is missing, a file, outside the home or swapped f
     const e = shape('error', r.out)
     assert.equal(e.code, 'bad-cwd')
     assert.equal(e.reason, 'bad-cwd')
-    // An ancestor swapped for a link to a copy of the same layout outside the home is caught too.
     const deep = await h.mkdir('projects/a/b')
     await h.mkdir('../outside/a/b')
     await swapInto(h.path('projects/a'), h.path('../outside/a'))
@@ -279,7 +271,6 @@ it('refuses a task folder that is missing, a file, outside the home or swapped f
       ),
       true,
     )
-    // Swapped for a link after the task was written: refused, the Host never starts.
     await rm(work, { recursive: true })
     await symlink(outside, work)
     const before = process.cwd()
@@ -290,7 +281,6 @@ it('refuses a task folder that is missing, a file, outside the home or swapped f
     })
     assert.equal(process.cwd(), before, 'ask --run')
     assert.deepEqual(await readHostLog(h, 'claude'), [], 'ask --run')
-    // A folder that stayed put starts the Host there.
     await rm(work)
     await h.mkdir('projects/work')
     const again = await startTaskSpec(rt, { prompt: 'Do it', cwd: work })
@@ -335,7 +325,6 @@ it('answers a malformed, oversized or newer Task Spec with a JSON error and its 
     assert.match(JSON.parse(newer.out).error, /sideby update/)
     assert.deepEqual(await taskFiles(rt), [])
     assert.deepEqual(calls.args, [])
-    // The command line itself: only `-`, and nothing else beside it.
     await assert.rejects(ask(rt, ['--spec', 'file.json', '--json'], '{}'), /stdin/)
     await assert.rejects(ask(rt, ['--spec', '-', 'extra', '--json'], '{}'), /on their own/)
     await assert.rejects(ask(rt, ['--spec', '-', '--task', 'fix'], '{}'), /on their own/)

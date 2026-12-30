@@ -15,13 +15,11 @@ import { codexLoginKey } from './login-key.ts'
 
 const builtins = [{ plugin: codexPlugin, version: '0.1.0', description: '', defaultEnabled: true }]
 
-// Fake ids only; the shapes Codex writes.
 const WS_A = '00000000-0000-4000-8000-00000000aaaa'
 const WS_B = '00000000-0000-4000-8000-00000000bbbb'
 const USER = 'user-FakeUser00000001'
 const EMAIL = 'codex@example.com'
 
-/** A fake unsigned JWT; `auth` goes under the auth claim, unless null. */
 function idToken(auth: Record<string, unknown> | null, email = EMAIL): string {
   const claims = { email, ...(auth ? { 'https://api.openai.com/auth': auth } : {}) }
   return `e30.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.fake-sig`
@@ -32,7 +30,6 @@ const key = (ws: string, user: string) =>
   createHash('sha256').update(`codex\0${ws}\0${user}`).digest('hex').slice(0, 16)
 
 const iso = (hours: number) => new Date(Date.now() + hours * 3600_000).toISOString()
-/** One rollout file whose Quota event was observed `ageHours` ago. */
 const rollout = (h: FakeHome, dir: string, used: number, ageHours: number) =>
   h.write(
     `${dir}/sessions/2026/10/01/rollout-x.jsonl`,
@@ -55,7 +52,6 @@ const rollout = (h: FakeHome, dir: string, used: number, ageHours: number) =>
     })}\n`,
   )
 
-/** main and team in workspace A, other in workspace B, all the same email. */
 async function threeDirs(h: FakeHome) {
   await h.write('.codex/AGENTS.md', '# rules\n')
   await signIn(h, '.codex', idToken({ chatgpt_account_id: WS_A, chatgpt_user_id: USER }))
@@ -64,7 +60,6 @@ async function threeDirs(h: FakeHome) {
   await fakeHost(h, 'codex')
 }
 
-/** Nothing that identifies the workspace or user leaves sideby: not the key, the ids or the token. */
 function assertNoKey(text: string, where: string) {
   for (const secret of [key(WS_A, USER), key(WS_B, USER), WS_A, WS_B, USER, 'fake-sig', 'loginKey'])
     assert.ok(!text.includes(secret), `${where} must not contain ${secret}`)
@@ -246,7 +241,6 @@ describe('codex Same Login (ADR-0028)', () => {
 })
 
 describe('sideby login on a Same Login (spec §3.21 "换个账号登录")', () => {
-  /** A fake `codex login` that saves `token` as the Account's login, as the browser sign-in would. */
   const loginWrites = (h: FakeHome, token: string) =>
     fakeHost(h, 'codex', {
       onStart: `fs.writeFileSync(path.join(process.env.CODEX_HOME, 'auth.json'), ${JSON.stringify(

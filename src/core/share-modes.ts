@@ -1,6 +1,3 @@
-// Checks and repairs one Shared Item in one Account. Every "never" in spec §3.3 is enforced here:
-// links are never re-pointed, real files are never replaced by links, writes never pass through a symlink,
-// and credential contents are never read (json-key reads only its own key).
 import type { Stats } from 'node:fs'
 import { chmod, mkdir, readFile, readlink, symlink, unlink } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
@@ -24,16 +21,12 @@ import { mergeTomlMcpTable } from './toml-merge.ts'
 export interface ItemContext {
   account: Account
   item: SharedItemDef
-  /** Resolved main-side path. */
   mainPath: string
   accountPath: string
-  /** The Account directory; every repair must stay inside it. */
   accountDir: string
-  /** Allows `json-key` to remove entries the Account has but the main file does not. */
   force: boolean
 }
 
-/** `counted` is false for `info` items, which never count toward the shared total. */
 export interface ItemCheck {
   counted: boolean
   results: CheckResult[]
@@ -74,7 +67,6 @@ async function makeCopy(ctx: ItemContext): Promise<{ ok: boolean; message: strin
   return { ok: true, message: `copied ${ctx.item.path} from the main account` }
 }
 
-/** Replaces a symlink that points at the main item with a real copy; refuses any other link. */
 async function linkToCopy(ctx: ItemContext): Promise<{ ok: boolean; message: string }> {
   if (!(await linksTo(ctx.accountPath, ctx.mainPath)))
     return { ok: false, message: `${ctx.item.path} no longer points at the main account; left unchanged` }
@@ -100,8 +92,6 @@ function acceptsLink(ctx: ItemContext): boolean {
   return item.mode === 'link' || item.mode === 'link-or-copy' || item.mode === 'link-or-local'
 }
 
-/** A link that does not resolve to the main item: dangling is a failure, a deliberate other target a warning. */
-/** Whether a link names the main item's own path, so it resolves once the main account creates that item. */
 async function pointsAtMainPath(ctx: ItemContext): Promise<boolean> {
   const raw = await readlink(ctx.accountPath).catch(() => null)
   if (raw === null) return false
@@ -363,7 +353,7 @@ async function checkJsonKey(ctx: ItemContext): Promise<CheckResult> {
     }
 
   if (ctx.item.mergeEntries) {
-    // WHY: null-prototype map + Object.defineProperty prevents prototype keys (`constructor`, `toString`, `__proto__`) from colliding or being dropped.
+    // WHY: on a plain object, entries named `constructor` or `__proto__` would collide or be dropped.
     const merged: Record<string, unknown> = Object.create(null)
     const setOwn = (target: Record<string, unknown>, prop: string, value: unknown) => {
       Object.defineProperty(target, prop, { value, enumerable: true, writable: true, configurable: true })
@@ -595,7 +585,6 @@ export async function checkItem(ctx: ItemContext): Promise<ItemCheck> {
         },
       ],
     }
-  // Every repair re-checks, at the moment it runs, that it writes inside this Account only.
   const guard = (r: CheckResult): CheckResult => {
     const fix = r.fix
     if (!fix) return r

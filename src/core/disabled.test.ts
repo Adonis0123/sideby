@@ -119,7 +119,6 @@ describe('Disabled families and accounts (ADR-0095)', () => {
         JSON.stringify({ handoff: { auto: true, sameFamily: true } }),
       )
 
-      // F08: disabling claude family after disabling claude:relay must keep claude:relay blocked while claude:glm stays runnable.
       assert.equal((await sideby(h, ['disable', 'claude:relay', '--json'])).code, 0)
       assert.equal((await sideby(h, ['disable', 'claude', '--json'])).code, 0)
       const rt = await createRuntime({ env: h.env })
@@ -135,7 +134,6 @@ describe('Disabled families and accounts (ADR-0095)', () => {
         /sideby enable claude:relay/,
       )
 
-      // F09: two parallel runtime updates from the same initial state must both survive.
       await writeFile(
         h.path('.config/sideby/config.json'),
         JSON.stringify({ handoff: { auto: true, sameFamily: true } }),
@@ -167,7 +165,6 @@ describe('Disabled families and accounts (ADR-0095)', () => {
       const merged = JSON.parse(await readFile(h.path('.config/sideby/config.json'), 'utf8'))
       assert.deepEqual(merged.disabled?.families?.sort(), ['claude', 'codex'])
 
-      // F10: handoffDecision reloads disabled state written by another process before picking a takeover target.
       await writeFile(
         h.path('.config/sideby/config.json'),
         JSON.stringify({ handoff: { auto: true, sameFamily: true } }),

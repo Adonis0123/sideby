@@ -1,4 +1,3 @@
-// Config loading rules that are not about aliases: the `handoff` settings (spec §3.17).
 import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
@@ -138,7 +137,6 @@ describe('config get|set|unset (spec §3.29)', () => {
       )
       await editConfigPath(file, 'accounts.claude:work.args', ['--model', 'opus'], { argsProblem })
       assert.deepEqual((await loadConfig(file)).accounts, { 'claude:work': { args: ['--model', 'opus'] } })
-      // Unset needs no check.
       await editConfigPath(file, 'accounts.claude:work.args', undefined)
       assert.equal((await loadConfig(file)).accounts, undefined)
       const newerRaw = JSON.stringify({ claude: { futureKey: 1 } })
@@ -190,7 +188,6 @@ describe('config get|set|unset (spec §3.29)', () => {
 })
 
 describe('keys a newer sideby wrote (spec §3.10, ADR-0080)', () => {
-  // What a newer sideby may leave: keys this one does not know, at the top and inside known objects.
   const newer = {
     $schema: 'x',
     futureTop: { a: [1, { b: 2 }] },
@@ -211,7 +208,6 @@ describe('keys a newer sideby wrote (spec §3.10, ADR-0080)', () => {
       const file = h.path(CONFIG)
       await h.write(CONFIG, `${JSON.stringify(newer, null, 2)}\n`)
       const read = async () => JSON.parse(await readFile(file, 'utf8'))
-      // A change of the very object that holds an unknown key.
       await editConfigClaude(file, (c) => ({ ...c, carryTrust: false }))
       await editConfigPath(file, 'claude.apiBetasOff', undefined)
       await editConfigPath(file, 'panel.theme', 'dark')
@@ -235,7 +231,6 @@ describe('keys a newer sideby wrote (spec §3.10, ADR-0080)', () => {
       assert.deepEqual(data.accounts, { 'claude:001': { args: ['--model', 'sonnet'], futureArg: true } })
       assert.deepEqual(data.aliases, newer.aliases)
       assert.deepEqual(data.pickCommands, newer.pickCommands)
-      // A list item the change keeps keeps its unknown key; one it changes or removes goes with it.
       await editConfigUnattended(file, (u) => ({
         ...u,
         schedule: [u!.schedule![1]!, { days: ['sun'], start: '01:00', end: '02:00' }],
@@ -245,7 +240,6 @@ describe('keys a newer sideby wrote (spec §3.10, ADR-0080)', () => {
         { days: ['sat'], start: '10:00', end: '11:00', futureSlot: 'b' },
         { days: ['sun'], start: '01:00', end: '02:00' },
       ])
-      // A section emptied of known keys keeps the unknown ones; a record entry removed goes with its own.
       await editConfigClaude(file, () => undefined)
       await editConfigAccounts(file, () => ({}))
       await removeConfigAlias(file, 'pk')
@@ -253,7 +247,6 @@ describe('keys a newer sideby wrote (spec §3.10, ADR-0080)', () => {
       assert.deepEqual(data.claude, { futureKey: 1 })
       assert.deepEqual(data.accounts, {})
       assert.deepEqual(data.aliases, { cc1: 'claude:001' })
-      // Unset of the section itself removes all of it.
       await editConfigPath(file, 'claude', undefined)
       assert.ok(!('claude' in (await read())))
       assert.deepEqual((await readConfig(file)).unknownKeys, [
@@ -269,7 +262,6 @@ describe('keys a newer sideby wrote (spec §3.10, ADR-0080)', () => {
       data = await read()
       assert.deepEqual(data.advisor, { futureKey: 'x' }, 'advisor section a helper emptied')
       assert.deepEqual(data.display, { futureKey: 2, families: ['codex'] }, 'display section')
-      // A section with only unknown keys left is not changed again.
       const raw = await readFile(file, 'utf8')
       assert.equal((await editConfigAdvisor(file, () => undefined)).changed, false)
       assert.equal(await readFile(file, 'utf8'), raw)

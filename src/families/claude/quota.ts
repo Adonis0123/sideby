@@ -1,5 +1,3 @@
-// Quota for a Claude subscription Account: the windows `sideby statusline-tap` last cached for it.
-// Windows past `resetsAt` are returned unchanged; callers compare with the current time and show "reset".
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { realpathOrNull } from '../../core/fs-safe.ts'
@@ -9,7 +7,6 @@ import { readQuotaCache } from './quota-cache.ts'
 
 export const QUOTA_SOURCE = 'claude statusline'
 
-/** How the Account reaches the wrapper: the shared main settings.json, its own wrapped file, or neither. */
 async function accountWrapped(
   account: Account,
   ctx: ReadContext,

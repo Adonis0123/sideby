@@ -1,5 +1,3 @@
-// The shipped Agent Skill (spec §3.11): its version follows the package, and its routing table and the
-// reference files match, so an agent never reads a missing file and no reference is unreachable.
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { describe, it } from 'node:test'

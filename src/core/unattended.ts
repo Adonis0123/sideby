@@ -1,7 +1,3 @@
-// Unattended Mode (spec §3.37, ADR-0058) for the CLI, the Runtime and the Panel: the full status, turning it on and
-// off, editing the Schedule, and the hooks sideby adds to the sessions it starts. Whether it is on is decided in
-// core/unattended-state.ts; Pending Decisions are kept by core/unattended-pending.ts; the end of a stretch is noticed by
-// core/unattended-ended.ts.
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Env } from '../types.ts'
@@ -53,7 +49,6 @@ import {
 } from './unattended-state.ts'
 import { ANSWER_HOOK_TIMEOUT_S } from './unattended-wait.ts'
 
-/** How Unattended Mode reaches each supported Family (ADR-0089, ADR-0104). */
 export type UnattendedModeKind = 'inject' | 'setup'
 
 export const UNATTENDED_SUPPORT: Readonly<Record<string, { mode: UnattendedModeKind; label: string }>> = {
@@ -71,56 +66,27 @@ export const UNATTENDED_SETUP_FAMILIES: readonly string[] = Object.entries(UNATT
   .filter(([, v]) => v.mode === 'setup')
   .map(([id]) => id)
 
-/**
- * covered: sessions get the hook; needs-trust: they get it, and Codex runs it once the user trusts it in
- * `/hooks`; not-covered: the Family has no hook sideby can add, its setup is not active, or the feature was never used.
- */
 export type UnattendedCoverage = 'covered' | 'needs-trust' | 'not-covered'
 
-/** Everything `sideby unattended --json` prints and the Panel shows. */
 export interface UnattendedStatus extends UnattendedState {
-  /** The config has an `unattended` section, so sessions sideby starts get the hook. */
   configured: boolean
   schedule: UnattendedSlot[]
-  /**
-   * Answer Wait (ADR-0077): minutes a question or permission prompt shown in a Claude session waits for a person
-   * before, with the mode on, the session goes on without an answer; null: never. 10 when not set.
-   */
   answerWait: number | null
-  /** Open Pending Decisions. */
   pending: number
-  /**
-   * Attended Sessions (ADR-0075): Claude sessions someone typed into within the last 30 minutes, which ask as usual
-   * while the mode stays on for the rest. Latest end first.
-   */
   attended: AttendedSession[]
   coverage: Record<string, UnattendedCoverage>
-  /** Antigravity CLI global hook setup status when `agy` is a known Family (ADR-0089). */
   agySetup?: AgyUnattendedSummary
-  /** Grok Build hook file status when `grok` is a known Family (ADR-0104). */
   grokSetup?: AgyUnattendedSummary
-  /** When `on --slot-end` would end: the end of the current or next Slot, when that is within 72 hours. */
   slotEnd?: string
-  /** The manual state in effect now: on until, or paused until. */
   manual?: UnattendedOverride
-  /**
-   * Why sideby cannot keep its state: `<state>/unattended` is a link, someone else's, or others can write to it. The
-   * message says what to do; until then the manual state and Pending Decisions are neither read nor written.
-   */
   problem?: string
-  /** Ask normally during Schedule Slots while at the local console (`ADR-0094`). */
   askWhileHere: boolean
-  /** True when an existing non-empty Schedule never set `askWhileHere` on a local macOS console (`ADR-0094`). */
   askWhileHerePrompt?: boolean
-  /** Automatic unattended activation when local console is locked or idle (`ADR-0094`). */
   whenAway: { enabled: boolean; idleMinutes: number }
-  /** Latest local Desktop Presence reading (`ADR-0094`). */
   presence: DesktopPresence
-  /** Effective decision after combining Unattended Policy + Desktop Presence (`ADR-0094`). */
   effective: UnattendedEffective
 }
 
-/** What a change did, and the command that puts back what was there. */
 export interface UnattendedChange {
   changed: boolean
   status: UnattendedStatus
@@ -129,7 +95,6 @@ export interface UnattendedChange {
 
 const DEFAULT_HOURS = 12
 
-/** The Weeknights preset: Monday to Friday, 23:00 to 08:00. */
 export const WEEKNIGHTS: UnattendedSlot = {
   name: 'Weeknights',
   days: ['mon', 'tue', 'wed', 'thu', 'fri'],
@@ -137,10 +102,8 @@ export const WEEKNIGHTS: UnattendedSlot = {
   end: '08:00',
 }
 
-/** Whether the manual state is in effect at `now`: started, not yet over. */
 function activeManual(o: UnattendedOverride | undefined, now: number): UnattendedOverride | undefined {
   if (!o) return undefined
-  // An open pause (no `until`) lasts until the user turns it on; the status shows it while the state says paused.
   if (!o.until) return o.mode === 'pause' && Date.parse(o.at) <= now ? o : undefined
   const end =
     o.mode === 'on' ? Math.min(Date.parse(o.until), Date.parse(o.at) + MAX_MANUAL_MS) : Date.parse(o.until)
@@ -169,24 +132,19 @@ function coverageOf(
   return out
 }
 
-/** The full status. `env` matters only for a session started with `--unattended` and `agy` PATH checks (ADR-0089, ADR-0094). */
 export async function unattendedStatus(opts: {
   paths: Paths
   families: readonly string[]
   env?: Env
   now?: Date
-  /** Only read: old done Pending Decisions are not deleted (a read-only Panel). */
   readOnly?: boolean
-  /** Desktop Presence probe override for tests (`ADR-0094`). */
   probeDesktop?: DesktopPresenceProbe
-  /** WHY: optional pre-read open Pending Decisions and observer avoid scanning the pending directory twice in the Panel. */
   pendingDecisions?: readonly PendingDecision[]
   onPending?: (open: readonly PendingDecision[]) => void
 }): Promise<UnattendedStatus> {
   const now = opts.now ?? new Date()
   const env = opts.env ?? process.env
   const probe = opts.probeDesktop ?? probeDesktopPresence
-  // WHY: config, override, desktop presence, folder ownership, hook setup, pending and attended reads are independent.
   const presenceP: Promise<DesktopPresence> = probe({
     env,
     now,
@@ -268,17 +226,12 @@ export async function unattendedStatus(opts: {
   }
 }
 
-/** How long to turn it on for, as the CLI and the Panel take it. At most one of the three. */
 export interface OnChoice {
-  /** `4h`, `90m` or `1h30m`. */
   for?: string
-  /** `07:30` (the next time it is 07:30) or an ISO date and time. */
   until?: string
-  /** Until the current or next Slot ends. */
   slotEnd?: boolean
 }
 
-/** `4h`, `90m`, `1h30m` in milliseconds; undefined for anything else. */
 export function parseDuration(text: string): number | undefined {
   const m = /^(?:(\d+)h)?(?:(\d+)m)?$/.exec(text.trim().toLowerCase())
   if (!m || (m[1] === undefined && m[2] === undefined)) return undefined
@@ -297,8 +250,7 @@ function parseUntilTime(
   const t = now.getTime()
   const clock = parseClock(rawUntil)
   if (clock) {
-    // The day first, then the time on it, so a clock change between now and then cannot move the hour: 02:30
-    // asked at 03:45 on the day clocks go forward is 02:30 tomorrow, not 24 hours after a 02:30 that never was.
+    // WHY: pick the day first, then the time on it; adding 24 hours lands on another hour when clocks change.
     const [h, m] = [Number(clock.slice(0, 2)), Number(clock.slice(3))]
     const [y, mo, d] = [now.getFullYear(), now.getMonth(), now.getDate()]
     const today = new Date(y, mo, d, h, m).getTime()
@@ -315,10 +267,6 @@ function parseUntilTime(
   return { until: at }
 }
 
-/**
- * When a manual "on" would end, or why it cannot (the message says what to do). Without a choice: until the current
- * or next Slot ends when that is within 72 hours, else 12 hours.
- */
 export function onUntil(
   choice: OnChoice,
   schedule: readonly UnattendedSlot[],
@@ -363,10 +311,8 @@ export function onUntil(
   return { until: t + DEFAULT_HOURS * 60 * 60 * 1000 }
 }
 
-/** The command that turns it back the way `before` had it, or undefined when there is none. */
 function undoFor(before: UnattendedState, now: Date): string | undefined {
   if (before.on && before.reason !== 'session') {
-    // On with no end (the Schedule covers every hour): any `on` replaces the pause, and the Schedule goes on after it.
     if (!before.until) return 'sideby unattended on'
     const until = Date.parse(before.until)
     if (!Number.isFinite(until) || until - now.getTime() > MAX_MANUAL_MS) return undefined
@@ -375,15 +321,10 @@ function undoFor(before: UnattendedState, now: Date): string | undefined {
   return 'sideby unattended off'
 }
 
-/** Makes the config section, which starts adding the hook to sessions sideby starts. */
 export async function ensureUnattendedConfig(configFile: string): Promise<void> {
   await editConfigUnattended(configFile, (current) => (current === undefined ? {} : null))
 }
 
-/**
- * Turns it on until `until` (at most 72 hours), creating the config section the first time. A Slot that ends later
- * keeps it on longer. Callers then run `checkUnattendedEnded`, so a stretch this ends is noticed at once.
- */
 export async function turnUnattendedOn(opts: {
   paths: Paths
   families: readonly string[]
@@ -413,10 +354,6 @@ export async function turnUnattendedOn(opts: {
   return { changed: true, status, ...(undo ? { undo } : {}) }
 }
 
-/**
- * Turns it off (`ADR-0094`): outside a Slot with `whenAway` idle/locked it pauses for 1 hour so auto-activation
- * stops immediately; outside a Slot otherwise it is off at once; in a Slot it pauses until that Slot ends.
- */
 export async function turnUnattendedOff(opts: {
   paths: Paths
   families: readonly string[]
@@ -435,7 +372,6 @@ export async function turnUnattendedOff(opts: {
     if (before.reason === 'session' || (!before.on && !awayActiveNow)) return
     const { schedule, askWhileHere, whenAway } = await readUnattendedPolicyConfig(opts.paths.configFile)
     const inSlot = scheduleStretchAt(schedule, t)
-    // In a Schedule that covers every hour, the pause has no end: it lasts until the user turns it on again.
     if (inSlot) {
       await writeUnattendedOverrideUnlocked(opts.paths.stateDir, {
         mode: 'pause',
@@ -475,11 +411,6 @@ export async function turnUnattendedOff(opts: {
   return { changed: true, status, ...(undo ? { undo } : {}) }
 }
 
-/**
- * Pauses automatic Unattended rules (Schedule Slots and `whenAway`) for `--for <duration>` or `--until <time>`, or
- * resumes with `off` (`ADR-0094`). Without a limit: inside a Slot pauses until the Slot ends (or open-ended if 24/7);
- * outside a Slot pauses 1 hour.
- */
 export async function pauseUnattended(opts: {
   paths: Paths
   families: readonly string[]
@@ -568,10 +499,7 @@ export async function pauseUnattended(opts: {
   return { changed: true, status, ...(undo ? { undo } : {}) }
 }
 
-/**
- * Sets `config.unattended.askWhileHere` explicitly (`ADR-0094`): disabling saves `false` so later Schedule edits do
- * not silently re-enable it.
- */
+// WHY: off is saved as `false`, not removed, or a later Schedule edit turns it on again (ADR-0094).
 export async function setAskWhileHere(opts: {
   paths: Paths
   families: readonly string[]
@@ -595,7 +523,6 @@ export async function setAskWhileHere(opts: {
   }
 }
 
-/** Sets `config.unattended.whenAway` explicitly (`ADR-0094`). */
 export async function setWhenAway(opts: {
   paths: Paths
   families: readonly string[]
@@ -633,10 +560,6 @@ function addCommand(slot: UnattendedSlot, at?: number): string {
   ].join(' ')
 }
 
-/**
- * Adds a Slot (at position `at`, 1-based, else last), creating the config section. A Slot with the same days and
- * times is not added twice.
- */
 export async function addUnattendedSlot(opts: {
   paths: Paths
   families: readonly string[]
@@ -653,7 +576,6 @@ export async function addUnattendedSlot(opts: {
     const wasEmpty = schedule.length === 0
     index = opts.at === undefined ? schedule.length : Math.max(0, Math.min(schedule.length, opts.at - 1))
     schedule.splice(index, 0, opts.slot)
-    // WHY: ADR-0094 creating the first Slot on macOS enables `askWhileHere` unless previously chosen.
     const autoAsk =
       wasEmpty && current?.askWhileHere === undefined && hasLocalDesktopPresence(opts.env ?? process.env)
     return { ...current, schedule, ...(autoAsk ? { askWhileHere: true } : {}) }
@@ -667,7 +589,6 @@ export async function addUnattendedSlot(opts: {
   }
 }
 
-/** Removes Slot `n` (1-based, as `sideby unattended` numbers them). Throws when there is none. */
 export async function removeUnattendedSlot(opts: {
   paths: Paths
   families: readonly string[]
@@ -695,11 +616,6 @@ export async function removeUnattendedSlot(opts: {
   return { changed: true, status: await unattendedStatus(opts), undo: addCommand(removed, opts.n) }
 }
 
-/**
- * Replaces the whole Schedule (the Panel's editor writes each change this way), creating the config section. Every
- * Slot is checked as the config schema does; a bad one is refused with what to fix. `previous` is the Schedule it
- * replaced, which the Panel's Undo writes back.
- */
 export async function setUnattendedSchedule(opts: {
   paths: Paths
   families: readonly string[]
@@ -732,13 +648,8 @@ export async function setUnattendedSchedule(opts: {
   return { changed: r.changed, status: await unattendedStatus(opts), previous }
 }
 
-/** The command that sets the Answer Wait to `minutes` (null: never). */
 const waitCommand = (minutes: number | null) => `sideby unattended wait ${minutes === null ? 'off' : minutes}`
 
-/**
- * Sets the Answer Wait (ADR-0077): whole minutes from 1 to 120, or null for never, creating the config section. It
- * reaches running sessions at once (their hooks read it at every look). Throws a UserError for any other value.
- */
 export async function setAnswerWait(opts: {
   paths: Paths
   families: readonly string[]
@@ -765,10 +676,8 @@ export async function setAnswerWait(opts: {
   return { changed, status, before, ...(changed ? { undo: waitCommand(before) } : {}) }
 }
 
-/** The preset names `schedule preset` takes, with what each adds. */
 export const UNATTENDED_PRESETS: Readonly<Record<string, UnattendedSlot>> = { weeknights: WEEKNIGHTS }
 
-/** The Slot `schedule add` was given, or why it cannot be one (the message says what to do). */
 export function slotFromOptions(o: {
   days?: string
   from?: string
@@ -790,20 +699,12 @@ export function slotFromOptions(o: {
   return { ...(name ? { name } : {}), days, start, end }
 }
 
-/** How a time reads in the CLI (`08:00`, `tomorrow 08:00`, `Mon 08:00`). */
 export const unattendedClock = (iso: string, now: Date, zh = false): string =>
   clockText(Date.parse(iso), now.getTime(), zh)
 
-/**
- * Unattended Mode's session hooks: before the ask tool and when the model ends its turn (`Stop`, which keeps a turn
- * that ended on a question going once) in Claude and Codex; and in Claude on every permission request Claude Code is
- * about to show, every MCP server form (`Elicitation`), every turn that failed on an API error (`StopFailure`, in the
- * background with `asyncRewake`, so its exit 2 wakes the session: Turn Retry, ADR-0067), and every prompt
- * (`UserPromptSubmit`, in the background with `async`, so it never holds a prompt back: Attended Sessions, ADR-0075).
- * For Answer Wait (ADR-0077) the `PermissionRequest` entry may wait while its prompt is on screen, so it has a long
- * `timeout`, and a second `Stop` entry waits in the background (`asyncRewake`) after a turn that ended on a question.
- * Codex has no such events for them; its own approval prompts and failed turns are not covered.
- */
+// WHY: `asyncRewake` runs in the background and its exit 2 wakes the session (ADR-0067, ADR-0077); `async`
+// never holds a prompt back (ADR-0075). `PermissionRequest` waits while its prompt shows, longer than the
+// default timeout. `StopFailure` has no matcher: a failure that is not retried must end an earlier wait.
 export function unattendedHookPart(): SessionHookPart {
   const command = (family: string, event = 'PreToolUse') =>
     sidebyHookCommand('unattended-hook', family, event)
@@ -813,25 +714,19 @@ export function unattendedHookPart(): SessionHookPart {
     id: 'unattended',
     claude: {
       PreToolUse: [{ matcher: 'AskUserQuestion', hooks: claude('PreToolUse') }],
-      // Waits while its prompt is on screen (Answer Wait), so Claude Code's 10-minute default would cut it short.
       PermissionRequest: [
         { matcher: '*', hooks: [{ ...claude('PermissionRequest')[0], timeout: ANSWER_HOOK_TIMEOUT_S }] },
       ],
       Stop: [
         { hooks: claude('Stop') },
-        // Answer Wait for a question written as text: in the background, so the turn ends at once.
         { hooks: [{ ...claude('StopWait')[0], asyncRewake: true, timeout: ANSWER_HOOK_TIMEOUT_S }] },
       ],
       Elicitation: [{ matcher: '*', hooks: claude('Elicitation') }],
-      // Waits up to 4 minutes before it wakes the session; Claude Code still enforces `timeout` on `asyncRewake`.
-      // No matcher: every failed turn reaches it, so a later failure that is not retried still ends an earlier wait.
       StopFailure: [
         {
           hooks: [{ ...claude('StopFailure')[0], asyncRewake: true, timeout: RETRY_HOOK_TIMEOUT_S }],
         },
       ],
-      // Waits up to 10 seconds for the prompt's transcript line; `async`, so the prompt goes on at once and nothing
-      // the hook prints or returns reaches the session.
       UserPromptSubmit: [
         { hooks: [{ ...claude('UserPromptSubmit')[0], async: true, timeout: ATTENDED_HOOK_TIMEOUT_S }] },
       ],
@@ -843,7 +738,6 @@ export function unattendedHookPart(): SessionHookPart {
   }
 }
 
-/** The line a Claude Launch prints when the user's own `--settings` leaves no room for the hook. */
 export function unattendedSettingsLine(env: Env): string {
   return prefersChinese(env)
     ? 'sideby：已经给了 `--settings`，无人值守管不到这个会话（它的 hook 要通过 `--settings` 加入）。'
@@ -855,7 +749,6 @@ function joinList(items: readonly string[], conj: string, sep: string): string {
   return `${items.slice(0, -1).join(sep)}${conj}${items.at(-1)}`
 }
 
-/** The line a Launch prints when `--unattended` asks for a Family Unattended Mode does not cover (ADR-0089, ADR-0104). */
 export function unattendedFamilyLine(family: string, env: Env): string {
   const labels = Object.values(UNATTENDED_SUPPORT).map((v) => v.label)
   return prefersChinese(env)
@@ -863,7 +756,6 @@ export function unattendedFamilyLine(family: string, env: Env): string {
     : `sideby: Unattended Mode covers ${joinList(labels, ' and ', ', ')} sessions only; this ${family} session is not covered.`
 }
 
-/** The line a `--unattended` Launch prints when a setup-based Family's hook is not installed yet (ADR-0089, ADR-0104). */
 export function unattendedNeedSetupLine(family: string, env: Env, account?: string): string {
   const label = UNATTENDED_SUPPORT[family]?.label ?? family
   if (account)
@@ -879,13 +771,8 @@ export function agyUnattendedNeedSetupLine(env: Env): string {
   return unattendedNeedSetupLine('agy', env)
 }
 
-/**
- * What a Codex Account has been told about, in `codex-trust-notices.json`: its ref once told to trust the hook before
- * questions, `<ref>#stop` once also told about the `Stop` hook (added later, and trusted on its own in `/hooks`).
- */
 const trustNoticeKey = (ref: string): string => `${ref}#stop`
 
-/** Once per Codex Account: Codex runs the hooks only after the user trusts them in `/hooks`. */
 export async function codexUnattendedTrustLine(
   stateDir: string,
   ref: string,
@@ -896,17 +783,13 @@ export async function codexUnattendedTrustLine(
   try {
     const v = JSON.parse(await readFile(file, 'utf8')) as { refs?: unknown }
     if (Array.isArray(v.refs)) seen = v.refs.filter((r): r is string => typeof r === 'string')
-  } catch {
-    // first notice
-  }
+  } catch {}
   const key = trustNoticeKey(ref)
   if (seen.includes(key)) return undefined
   try {
     await ensureUnattendedDir(stateDir)
     await writeFileAtomic(file, `${JSON.stringify({ refs: [...seen, key] })}\n`, 0o600)
-  } catch {
-    // shown again next time
-  }
+  } catch {}
   return prefersChinese(env)
     ? `sideby：Codex 要先信任 hook，无人值守才拦得住它的提问：在 ${ref} 里输入 /hooks，信任两个 \`unattended-hook\`（提问前和回合结束时各一个）。`
     : `sideby: Codex runs Unattended Mode's hooks only after you trust them: in ${ref}, type /hooks and trust both \`unattended-hook\` entries (before a question and at the end of a turn). Until then its questions are not stopped.`

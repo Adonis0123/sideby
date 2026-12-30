@@ -24,8 +24,6 @@ import type { DesktopDeps, ExecResult } from './desktop-app.ts'
 import { UserError } from './errors.ts'
 import { localStorageKeys } from './leveldb-keys.ts'
 
-// --- LevelDB writers (just enough of the format for the reader) -------------------------------------------------
-
 const varint = (n: number): number[] => {
   const out: number[] = []
   while (n >= 0x80) {
@@ -39,7 +37,6 @@ const varint = (n: number): number[] => {
 const u32 = (n: number) => [n & 0xff, (n >>> 8) & 0xff, (n >>> 16) & 0xff, (n >>> 24) & 0xff]
 const u64 = (n: number) => [...u32(n % 2 ** 32), ...u32(Math.floor(n / 2 ** 32))]
 
-/** A Local Storage key: `_<origin>\0` then `\x01` + Latin-1, or `\x00` + UTF-16LE. */
 function lsKey(origin: string, name: string, utf16 = false): Buffer {
   return Buffer.concat([
     Buffer.from(`_${origin}\u0000`, 'latin1'),
@@ -51,7 +48,6 @@ function lsKey(origin: string, name: string, utf16 = false): Buffer {
 
 type Entry = { key: Buffer; value?: string }
 
-/** A `.log` with one WriteBatch, split into 32 KiB-block records (checksums are not checked by the reader). */
 function logFile(entries: Entry[], seq = 1): Buffer {
   const body: number[] = [...u64(seq), ...u32(entries.length)]
   for (const e of entries) {
@@ -76,7 +72,6 @@ function logFile(entries: Entry[], seq = 1): Buffer {
   return Buffer.from(out)
 }
 
-/** Snappy with literals only, which every decoder must accept. */
 function snappyLiterals(data: Buffer): Buffer {
   const out: number[] = [...varint(data.length)]
   for (let i = 0; i < data.length; i += 256) {
@@ -94,7 +89,6 @@ function block(entries: { key: Buffer; value: Buffer }[]): Buffer {
   return Buffer.from(out)
 }
 
-/** A `.ldb` table: one data block (Snappy unless `raw`), an empty metaindex, an index block and the footer. */
 function tableFile(entries: Entry[], seq = 100, raw = false): Buffer {
   const internal = entries
     .map((e, i) => ({
@@ -122,7 +116,6 @@ function tableFile(entries: Entry[], seq = 100, raw = false): Buffer {
   return Buffer.concat([...parts, footer])
 }
 
-/** Writes bytes as they are (FakeHome.write takes text). */
 async function bin(h: FakeHome, rel: string, data: Buffer) {
   await mkdir(dirname(h.path(rel)), { recursive: true })
   await writeFile(h.path(rel), data)
@@ -161,7 +154,6 @@ function fakeDeps(h: FakeHome, platform: NodeJS.Platform = 'darwin'): Fake {
   return f
 }
 
-/** claude main and work, codex main, a claude API account, grok main; Chrome with three browser users. */
 async function seed(h: FakeHome, opts: { enabled?: boolean } = {}) {
   await h.write('.claude/settings.json', '{}\n')
   await h.write(
@@ -201,7 +193,6 @@ async function seed(h: FakeHome, opts: { enabled?: boolean } = {}) {
       },
     }),
   )
-  // Default: claude main (log, Latin-1), codex (table, Snappy), a token value next to it, another site's key.
   const d = `${CHROME}/Default/Local Storage/leveldb`
   await bin(
     h,
@@ -220,7 +211,6 @@ async function seed(h: FakeHome, opts: { enabled?: boolean } = {}) {
     `${d}/000005.ldb`,
     tableFile([{ key: lsKey('https://chatgpt.com', `cache/${CODEX_USER}/ws-uuid/models`), value: SECRET }]),
   )
-  // Profile 1: claude work in UTF-16, and a key with the id glued to more letters (not a match).
   const p1 = `${CHROME}/Profile 1/Local Storage/leveldb`
   await bin(
     h,
@@ -230,7 +220,6 @@ async function seed(h: FakeHome, opts: { enabled?: boolean } = {}) {
       { key: lsKey('https://chatgpt.com', `cache/${CODEX_USER}x/ws/models`), value: '1' },
     ]),
   )
-  // Profile 2: claude main once, deleted later.
   const p2 = `${CHROME}/Profile 2/Local Storage/leveldb`
   await bin(
     h,
@@ -300,7 +289,6 @@ describe('leveldb key names', () => {
 const DEMO_USER = 'user_01FAKEDEMOID0123456789'
 const DEMO_SITE = 'https://demo.example.com'
 
-/** The built-ins plus the test-only `demo` Family declaring `website`; its sign-in id comes from `.demo/id.json`. */
 async function demoRuntime(h: FakeHome, website: unknown, fake: Fake) {
   const def = demoFamily({ website: website as never })
   return createRuntime({
@@ -439,7 +427,6 @@ describe('sideby browser: report', () => {
       const text = JSON.stringify(r)
       for (const secret of [CLAUDE_MAIN, CLAUDE_WORK, CODEX_USER, SECRET])
         assert.ok(!text.includes(secret), secret)
-      // The Google account each browser user uses in Chrome is shown; nothing else of Local State is.
       assert.deepEqual(
         r.profiles.map((p) => p.email),
         ['someone@gmail.example', undefined, undefined],
@@ -510,7 +497,6 @@ describe('sideby browser: open', () => {
       const { rt, fake } = await setup(h)
       const before = await snapshot(h.home)
       const URL_ = 'https://claude.ai/settings/usage'
-      // claude:work was found in one browser user: the page opens there.
       const found = await openVendorPage(rt, await rt.resolve('claude:work'))
       assert.equal(found.url, URL_)
       assert.deepEqual(found.profile, { dir: 'Profile 1', name: 'Work' })
@@ -522,10 +508,8 @@ describe('sideby browser: open', () => {
         URL_,
       ])
       assert.deepEqual(diffSnapshots(before, await snapshot(h.home)), [], 'opening writes nothing')
-      // A Family whose Host uses the reset itself has no such page, and an API account has no resets.
       await refused(openVendorPage(rt, await rt.resolve('codex:main')), 'no-limit-reset')
       await refused(openVendorPage(rt, await rt.resolve('claude:deepseek')), 'no-limit-reset')
-      // A browser that does not open is said, with the address to open by hand.
       fake.openCode = 1
       await assert.rejects(
         openVendorPage(rt, await rt.resolve('claude:work')),
@@ -533,15 +517,12 @@ describe('sideby browser: open', () => {
       )
     })
     await withFakeHome(async (h) => {
-      // Nothing known about the browser (sign-in matching is off): the default browser, with only the address.
       const { rt, fake } = await setup(h, { enabled: false })
       const r = await openVendorPage(rt, await rt.resolve('claude:work'))
       assert.equal(r.profile, undefined)
-      // With sign-in matching off and no browser user chosen, the browser is not looked at: one command, the address.
       assert.deepEqual(fake.calls, [{ cmd: '/usr/bin/open', args: ['https://claude.ai/settings/usage'] }])
     })
     await withFakeHome(async (h) => {
-      // A browser user the user chose for the Account is used with sign-in matching off too.
       const { fake } = await setup(h, { enabled: false })
       await h.write(
         '.config/sideby/config.json',
@@ -552,7 +533,6 @@ describe('sideby browser: open', () => {
       assert.deepEqual(r.profile, { dir: 'Profile 1', name: 'Work' })
     })
     await withFakeHome(async (h) => {
-      // Named by its name, with sign-in matching off: only `Local State` is needed to know the folder.
       const { rt, fake } = await setup(h, { enabled: false })
       const before = await snapshot(h.home)
       const work = await rt.resolve('claude:work')
@@ -565,7 +545,6 @@ describe('sideby browser: open', () => {
         '--profile-directory=Default',
         'https://claude.ai/settings/usage',
       ])
-      // One that does not exist is refused, and nothing opens in the default browser instead.
       const opens = fake.calls.filter((c) => c.cmd === '/usr/bin/open').length
       await refused(openVendorPage(rt, work, 'Nobody'), 'profile-unknown')
       fake.openCode = 1
@@ -632,7 +611,6 @@ describe('sideby browser: WSL', () => {
   const CMD = 'mnt/c/Windows/System32/cmd.exe'
   const EXE = 'mnt/c/Program Files/Google/Chrome/Application/chrome.exe'
 
-  /** The fixture's Chrome moved to where Windows keeps it, and a `cmd.exe` that answers `cmdOut` (or fails). */
   async function wsl(h: FakeHome, cmdOut: string | null) {
     await seed(h)
     await cp(h.path(CHROME), h.path(WIN_CHROME), { recursive: true, preserveTimestamps: true })
@@ -727,7 +705,6 @@ describe('sideby browser: chosen by the user (spec §3.24 "手动指定")', () =
       const codex = await rt.resolve('codex:main')
       const set = await setBrowserChoice(rt, codex, 'Profile 1')
       assert.deepEqual(set, { ref: 'codex:main', profile: { dir: 'Profile 1', name: 'Work' }, changed: true })
-      // Only sideby's config changed.
       assert.deepEqual(diffSnapshots(before, await snapshot(h.home)), ['.config/sideby/config.json'])
       const fresh = await createRuntime({ env: h.env, desktop: fake.deps })
       assert.deepEqual(await signedInTo(fresh, 'codex:main'), ['Profile 1'])
@@ -736,7 +713,6 @@ describe('sideby browser: chosen by the user (spec §3.24 "手动指定")', () =
       assert.ok(Value.Check(OUTPUT_SCHEMAS.browser!, { schemaVersion: 1, ...r }))
       const opened = await openInBrowser(fresh, await fresh.resolve('codex:main'))
       assert.equal(opened.profile.dir, 'Profile 1')
-      // A Grok account, which nothing can match, can be chosen too.
       await setBrowserChoice(fresh, await fresh.resolve('grok:main'), 'Personal')
       assert.equal((await openInBrowser(fresh, await fresh.resolve('grok:main'))).profile.dir, 'Default')
       const auto = await setBrowserChoice(fresh, await fresh.resolve('codex:main'), null)

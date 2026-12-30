@@ -10,7 +10,6 @@ import { createRuntime, type Runtime } from '../runtime.ts'
 import { parseArgs } from './args.ts'
 import { cmdRemoteControl } from './commands.ts'
 
-/** Runs `fn` while another writer puts `next` into `file` right after its first read. */
 async function changedAfterFirstRead<T>(file: string, next: string, fn: () => Promise<T>): Promise<T> {
   const orig = fsp.readFile
   let reads = 0
@@ -52,7 +51,6 @@ describe('remote-control without --yes', () => {
           rc(rt, [action, '--json']),
         )
         assert.equal(r.code, 1, r.out)
-        // Only the other writer changed the file; sideby wrote no setting and no undo record.
         assert.deepEqual(diffSnapshots(before, await snapshot(h.home)), ['.claude/settings.json'])
         assert.equal(JSON.parse(await fsp.readFile(settings, 'utf8')).remoteControlAtStartup, next === 'true')
         await assert.rejects(fsp.stat(h.path('.local/state/sideby/remote-control')))
@@ -65,7 +63,6 @@ describe('remote-control without --yes', () => {
       const settings = await h.write('.claude/settings.json', '{"remoteControlAtStartup":true}')
       const rt = await createRuntime({ env: h.env })
       assert.equal((await rc(rt, ['off', '--yes'])).code, 0)
-      // The user turned it on again by hand, so there is nothing of sideby's left to undo.
       await fsp.writeFile(settings, '{"remoteControlAtStartup":true}')
       const before = await snapshot(h.home)
       const r = await changedAfterFirstRead(settings, '{"remoteControlAtStartup":false}', () =>

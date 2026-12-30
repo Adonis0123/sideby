@@ -31,7 +31,6 @@ const ctx = (h: FakeHome): ReadContext => ({
 
 const json = async (p: string) => JSON.parse(await readFile(p, 'utf8'))
 
-/** main is on, 001 links to it, 002 has a file of its own without the key, 003 has no settings.json. */
 async function setUp(h: FakeHome) {
   const main = acct(h, 'main')
   const linked = acct(h, '001')

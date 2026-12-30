@@ -76,7 +76,6 @@ describe('readClaudeLoginEvents', () => {
       await transcript(h, 's1', [
         expiredRecord('2026-11-08T10:00:00.000Z', 'Invalid API key · Please run /login'),
         expiredRecord('2026-11-08T10:01:00.000Z', 'Please run /login'),
-        // The phrase alone, without the structured fields, is not enough either.
         JSON.stringify({
           type: 'assistant',
           timestamp: '2026-11-08T10:02:00.000Z',
@@ -91,7 +90,6 @@ describe('readClaudeLoginEvents', () => {
     await withFakeHome(async (h) => {
       const filler = turnRecord('2026-11-08T09:00:00.000Z').replace('Done.', 'x'.repeat(TAIL_BYTES))
       await transcript(h, 's1', [expiredRecord('2026-11-08T10:00:00.000Z'), filler])
-      // The expiry record is outside the window; the long turn is cut by it, so nothing is seen.
       assert.deepEqual(await readClaudeLoginEvents(account(h)), {}, 'tail only')
     })
     await withFakeHome(async (h) => {

@@ -25,7 +25,6 @@ const ctx = (h: FakeHome): ReadContext => ({
   env: h.env,
 })
 
-/** A session log: `turns` assistant rows growing 900 tokens each, one auto compaction in the middle. */
 function session(model: string, turns: number, extra: object[] = []): string {
   const rows: object[] = []
   for (let i = 0; i < turns; i++) {
@@ -62,9 +61,6 @@ const boundary = (trigger: string, pre = 190_000, post = 20_000) => ({
 async function put(h: FakeHome, body: string, settings?: string): Promise<Account> {
   const dir = h.path('.claude-work')
   await mkdir(join(dir, 'projects', 'p'), { recursive: true })
-  // Written aside and renamed over, so a second put in one test is a new file (a new inode) to the reader's memo.
-  // Overwriting in place could keep size, inode and, within the clock's few-ms grain, mtime and ctime: the memo
-  // would then return the first parse (core/file-memo.ts).
   const file = join(dir, 'projects', 'p', 'sess-a.jsonl')
   await writeFile(`${file}.tmp`, body)
   await rename(`${file}.tmp`, file)

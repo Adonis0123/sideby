@@ -1,7 +1,5 @@
-// ADR-0136, spec §3.62: calls one skill in sessions the user picked, by typing the Host's own call and Enter into each
-// session's Orca terminal. The caller names a skill and sessions; the text is built here. Everything is checked when
-// planning and again under the terminal's lock right before the keys, and an unclear answer is never sent again.
-// ADR-0139, spec §3.61: `holdSkill` decides on one call for the terminal in front; the Orca plugin types it.
+// ADR-0136: the caller only names a skill; the typed text is built here. Everything is checked when planning and again
+// under the terminal's lock right before the keys, and an unclear answer is never sent again.
 import { skillHostOf } from '../families/skill-hosts.ts'
 import { type OrcaDeps, orcaHandles } from '../panel/orca.ts'
 import { type LiveSession, type LiveSessionsResult, liveKey } from './live-sessions.ts'
@@ -21,7 +19,6 @@ import {
 } from './orca-type.ts'
 import { SKILL_NAME } from './skill-scopes.ts'
 
-/** ADR-0136: one batch reaches at most this many sessions. */
 export const MAX_SEND = 20
 const WAIT_SUBMIT_S = 3
 
@@ -66,7 +63,6 @@ export interface SeenSessions {
   procs: readonly ProcessInfo[]
 }
 
-/** Where a skill is called; without an Account, the Family's main one. */
 export type SkillPlace = Pick<LiveSession, 'family' | 'cwd'> & { account?: string }
 
 export interface SkillSendDeps {
@@ -323,7 +319,6 @@ export async function sendSkill(deps: SkillSendDeps, o: SkillSendOptions): Promi
 export interface SkillAdd extends SkillPlace {
   name: string
   terminal: string
-  /** The `terminal` of Orca's answer to a screen read, as it is. */
   screen: unknown
 }
 

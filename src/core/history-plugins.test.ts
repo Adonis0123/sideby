@@ -23,7 +23,6 @@ interface Rec {
   said: string
 }
 
-/** Reads `<account>/sessions/<id>.json`, one Session each. */
 const demoHistory: FamilyHistory = {
   async list(account) {
     const dir = join(account.dir, 'sessions')

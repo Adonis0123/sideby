@@ -12,7 +12,6 @@ import { memoCachePath, memoStore, resetMemoStores } from './memo-store.ts'
 import { pendingOverview } from './unattended-followup.ts'
 import { addPendingDecision, markPendingDone, type PendingDecision } from './unattended-pending.ts'
 
-// A day ago, so every record written by the test is later than its decisions.
 const T0 = Math.floor(Date.now() / 60_000) * 60_000 - 24 * 60 * 60_000
 const min = (n: number) => new Date(T0 + n * 60_000)
 const iso = (n: number) => min(n).toISOString()
@@ -28,7 +27,6 @@ const account = (h: FakeHome, family: string, name: string): Account => ({
 
 const jsonl = (recs: object[]) => `${recs.map((r) => JSON.stringify(r)).join('\n')}\n`
 
-/** A `user` line of a Claude Code session record, as a person typed it unless `extra` says otherwise. */
 const user = (sid: string, at: number, content: unknown, extra: Record<string, unknown> = {}) => ({
   type: 'user',
   sessionId: sid,
@@ -64,10 +62,8 @@ describe('Pending Decisions by Project, with replies in the session (ADR-0078)',
       await h.write(
         `.claude-work/projects/-code-shop/${S1}.jsonl`,
         jsonl([
-          // Typed before the first decision: not a reply to it.
           user(S1, -10, 'Get the checkout ready.'),
           assistant(S1, -5, 'Ship tonight or wait?'),
-          // sideby's own `Stop` reason, kept by Claude Code as meta.
           user(
             S1,
             1,
@@ -77,16 +73,13 @@ describe('Pending Decisions by Project, with replies in the session (ADR-0078)',
               origin: undefined,
             },
           ),
-          // A background hook's wake-up (Turn Retry, Answer Wait, a Progress Reminder).
           user(S1, 2, '<task-notification><summary>Stop hook feedback</summary></task-notification>', {
             origin: { kind: 'task-notification' },
           }),
-          // A tool's result.
           user(S1, 3, [{ type: 'tool_result', tool_use_id: 't1', content: 'done' }], {
             toolUseResult: { stdout: 'done' },
             origin: undefined,
           }),
-          // A compaction summary, flagged, and as an older Claude Code wrote it without the flag.
           user(
             S1,
             4,
@@ -99,7 +92,6 @@ describe('Pending Decisions by Project, with replies in the session (ADR-0078)',
           user(S1, 4.5, 'This session is being continued from a previous conversation.', {
             origin: undefined,
           }),
-          // A slash command, a Message `sideby send` delivered, a subagent's line and sideby's note as plain text.
           user(S1, 5, '<command-name>/compact</command-name><command-args></command-args>'),
           user(S1, 6, 'From the build session: tests pass (sideby message 1a2b3c4d)', {
             origin: { kind: 'peer' },
@@ -110,13 +102,11 @@ describe('Pending Decisions by Project, with replies in the session (ADR-0078)',
             7,
             "Nobody is here to answer: sideby's Unattended Mode is on until 08:00, and sideby kept it.",
           ),
-          // The user's reply, then another message.
           user(S1, 8, REPLY),
           assistant(S1, 8.2, 'Shipping.'),
           user(S1, 9, [{ type: 'text', text: 'Also tag the release.' }]),
         ]),
       )
-      // After its decision only sideby's and Claude Code's own lines.
       await h.write(
         `.claude/projects/-code-shop/${S2}.jsonl`,
         jsonl([
@@ -153,7 +143,6 @@ describe('Pending Decisions by Project, with replies in the session (ADR-0078)',
       const d1 = await add(0, { family: 'claude', account: 'claude:work', sessionId: S1 })
       const d2 = await add(8.5, { family: 'claude', account: 'claude:work', sessionId: S1 })
       const d3 = await add(10, { family: 'claude', account: 'claude:work', sessionId: S1 })
-      // Kept by another Account than the one that holds the record: still found.
       const d4 = await add(1, { family: 'claude', account: 'claude:work', sessionId: S2 })
       const d5 = await add(1, { family: 'claude', account: 'claude:main', sessionId: S3 })
       const d6 = await add(1, { family: 'grok', account: 'grok:main', sessionId: S3 })
@@ -185,14 +174,12 @@ describe('Pending Decisions by Project, with replies in the session (ADR-0078)',
       assert.deepEqual([by(d5).state, by(d5).replyCheck], ['open', 'no-record'])
       assert.deepEqual([by(d6).state, by(d6).replyCheck], ['open', 'unsupported'])
       assert.deepEqual([by(d7).state, by(d7).repliedAt], ['replied', iso(4)])
-      // An id that is not plain is never put into a path.
       assert.deepEqual([by(d8).state, by(d8).replyCheck], ['open', 'no-record'])
       assert.equal(by(d9).state, 'done')
       assert.equal(by(d9).repliedAt, undefined)
       assert.deepEqual(projects, [
         { project: h.path('code/shop'), projectName: 'shop', open: 5, replied: 3, done: 1 },
       ])
-      // Read only, and only times are kept: nothing of the records' text in the rows or the memo cache.
       const after = await Promise.all(hosts.map((d) => snapshot(h.path(d))))
       for (const [i, b] of before.entries()) assert.deepEqual(diffSnapshots(b, after[i]!), [])
       assert.ok(!JSON.stringify(rows).includes(REPLY))
@@ -208,15 +195,12 @@ describe('Pending Decisions by Project, with replies in the session (ADR-0078)',
       await h.write(
         `.claude/projects/-x/${S4}.jsonl`,
         jsonl([
-          // Plain text, but Claude Code says a peer or a notification made it.
           user(S4, 2, 'Looks good, merge it.', { origin: { kind: 'peer' } }),
           user(S4, 3, 'The build finished.', { origin: { kind: 'task-notification' } }),
-          // sideby's own words, should a Host keep them as the user's.
           user(S4, 4, firstPrompt('claude:work', brief, 'threshold')),
           user(S4, 5, stopMessage(brief)),
         ]),
       )
-      // An older record with no origin at all: what a person typed still counts.
       await h.write(`.claude/projects/-x/${S6}.jsonl`, jsonl([user(S6, 2, 'Yes.', { origin: undefined })]))
       const add = (sessionId: string) =>
         addPendingDecision(

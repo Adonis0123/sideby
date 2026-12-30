@@ -1,5 +1,4 @@
-// WHY: surgical TOML section merger for multi-account MCP alignment (ADR-0007).
-// Preserves comments, unrelated tables, unmanaged entries, extension fields, and local disables.
+// WHY: edits lines instead of parsing and writing back, which would lose comments and entries sideby does not manage.
 
 interface TomlSection {
   header: string[] | null
@@ -16,7 +15,7 @@ interface ParsedEntry {
 
 const ARRAY_HEADER_RE = /^\s*\[\[([^\]]+)\]\]\s*(?:#.*)?$/
 const TABLE_HEADER_RE = /^\s*\[([^\]]+)\]\s*(?:#.*)?$/
-// WHY: match any valid TOML key LHS including spaced or quoted dotted keys (e.g. `mcp_servers . tool`, `"mcp_servers".tool`).
+// WHY: TOML also allows spaced and quoted dotted keys (`mcp_servers . tool`, `"mcp_servers".tool`).
 const KEY_LINE_RE =
   /^(\s*)((?:(?:"(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+)\s*\.\s*)*(?:"(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+))\s*=\s*(.*)$/
 const BARE_KEY_RE = /^[A-Za-z0-9_-]+$/
@@ -33,7 +32,6 @@ const SIMPLE_ESCAPES: Record<string, string> = {
 }
 const HEX_ESCAPES: Record<string, number> = { x: 2, u: 4, U: 8 }
 
-/** A TOML basic string's body with its escapes decoded (TOML 1.0, plus 1.1's `\e` and `\xHH`); null if one is invalid. */
 function decodeBasic(body: string): string | null {
   let out = ''
   for (let i = 0; i < body.length; i++) {
@@ -59,7 +57,6 @@ function decodeBasic(body: string): string | null {
   return out
 }
 
-/** One key or header segment without its quotes; null when a basic string holds an invalid escape. */
 function decodeSegment(raw: string): string | null {
   const s = raw.trim()
   if (s.length >= 2 && s[0] === '"' && s.at(-1) === '"') return decodeBasic(s.slice(1, -1))
@@ -71,7 +68,6 @@ function decodeQuotedSegment(raw: string): string {
   return decodeSegment(raw) ?? raw.trim().slice(1, -1)
 }
 
-/** The dot-separated segments of a key or header, still quoted; a dot inside quotes does not split. */
 function keySegments(raw: string): string[] {
   const parts: string[] = []
   let cur = ''
@@ -817,7 +813,6 @@ type TomlEvent =
   | { kind: 'key'; full: string[]; line: number; end: number; value: string }
   | { kind: 'unsafe'; reason: string }
 
-/** ADR-0109: headers and keys of a TOML file in order, ending at the first line this scanner cannot classify. */
 function* scanToml(lines: readonly string[]): Generator<TomlEvent> {
   let header: string[] = []
   let i = 0
@@ -851,12 +846,7 @@ function* scanToml(lines: readonly string[]): Generator<TomlEvent> {
   }
 }
 
-/**
- * ADR-0109: whether a TOML file already uses the table at `path` before sideby appends `[path]` to its end: `defined`
- * when a table, subtable, key or inline value sits at or under it; `unsafe` with the reason when appending could break
- * the file (a parent set inline or as an array of tables, a line this scanner cannot read, a value that never closes).
- * A scanner, not a parser: whatever it cannot classify is `unsafe`.
- */
+/** ADR-0109: a scanner, not a parser: whatever it cannot classify is `unsafe`, so sideby never appends there. */
 export function tomlTableUse(
   text: string,
   path: readonly string[],
@@ -884,10 +874,6 @@ export function tomlTableUse(
   return { use: 'absent' }
 }
 
-/**
- * ADR-0110: where the key at `path` is written: `line` with its 0-based line index (its value on that line, as
- * written), `inline` when a parent of it is a value (an inline table), `none`, or `unsafe` as in `tomlTableUse`.
- */
 export function tomlKeyAt(
   text: string,
   path: readonly string[],
@@ -905,16 +891,11 @@ export function tomlKeyAt(
   return { at: 'none' }
 }
 
-/** ADR-0110: a key line's indent and key as written, or null when the line is not `key = value`. */
 export function tomlKeyLine(line: string): { indent: string; key: string } | null {
   const m = KEY_LINE_RE.exec(line)
   return m ? { indent: m[1]!, key: m[2]! } : null
 }
 
-/**
- * ADR-0110: the text of a one-line basic or literal string value (what follows `=`), with only blanks or a comment
- * after it; null for anything else, a multi-line string included.
- */
 export function tomlLineString(value: string): string | null {
   const v = value.trimStart()
   let body: string | null = null

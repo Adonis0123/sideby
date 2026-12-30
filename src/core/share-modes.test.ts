@@ -1,4 +1,3 @@
-// Spec §3.3 matrix. Every "never" case asserts the Main Account snapshot is unchanged after `--fix`.
 import assert from 'node:assert/strict'
 import { chmod, lstat, mkdir, readFile, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -27,7 +26,6 @@ function byItem(fs: Finding[], item: string): Finding | undefined {
   return fs.find((f) => f.item === item)
 }
 
-/** Runs doctor --fix and asserts the Main Account and HOME-level main files did not change. */
 async function fixKeepsMain(h: FakeHome, force = false) {
   const before = await snapshot(h.path('.demo'))
   const mainJson = await readFile(h.path('.demo.json'))
@@ -384,7 +382,6 @@ describe('discovery', () => {
       await h.write('.config/sideby/config.json', JSON.stringify({ ignore: ['demo:skipme'] }))
       const rt = await createRuntime({ env: h.env, builtins: [asBuiltin(demoPlugin())] })
       const refs = (await rt.accounts()).map((a) => a.ref)
-      // An empty directory counts (a just-created account); another tool's non-empty directory does not.
       assert.deepEqual(refs, ['demo:main', 'demo:empty', 'demo:old-copy', 'demo:work'])
       const r = await rt.doctor({ target: 'demo:old-copy' })
       assert.ok(r.accounts[0]!.findings.some((f) => f.code === 'name.backup-like'))

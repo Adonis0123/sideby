@@ -44,10 +44,6 @@ const ctx = (h: FakeHome, env = h.env): ReadContext => ({
 const json = async (p: string) => JSON.parse(await readFile(p, 'utf8'))
 const configFile = (h: FakeHome) => h.path('.config/sideby/config.json')
 
-/**
- * main names sonnet, 001 links to it, 002 has a file of its own without the key, 003 has no settings.json, api is an
- * API Account with a file of its own; a Codex Account is never read.
- */
 async function setUp(h: FakeHome) {
   const main = acct(h, 'main')
   const linked = acct(h, '001')
@@ -91,7 +87,6 @@ describe('Advisor (spec §3.41)', () => {
       await assert.rejects(stat(join(none.dir, 'settings.json')))
       assert.deepEqual(await json(join(api.dir, 'settings.json')), { model: 'y' })
       assert.deepEqual((await json(configFile(h))).advisor, { unlock: true })
-      // Only the two settings files, sideby's own config and its undo records change.
       const changed = diffSnapshots(before, await snapshot(h.home)).filter(
         (k) => !k.startsWith('.local') && !k.startsWith('.config'),
       )
@@ -282,7 +277,6 @@ describe('a settings file whose env turns experimental features off (spec §3.41
         })
         assert.deepEqual([r.ok, r.results.length], [true, 1], c)
         assert.deepEqual(await json(join(a.dir, 'settings.json')), { advisorModel: 'opus', env: {} }, c)
-        // Undo names only what it really puts back: the env entry, not the model the file already named.
         const [g] = await advisorGroups([a], ctx(h))
         assert.deepEqual([g?.undo, g?.undoModel, g?.undoBetas], [true, undefined, '"yes"'], c)
       })
@@ -296,7 +290,6 @@ describe('a settings file whose env turns experimental features off (spec §3.41
       await h.write('.claude/settings.json', pretty({ advisorModel: 'sonnet' }))
       const [shown] = await advisorGroups([a], ctx(h))
       assert.ok(shown)
-      // The env entry came after the preview: the write would remove what the user never saw.
       const now = pretty({ advisorModel: 'sonnet', env: { [BETAS]: '1' } })
       await h.write('.claude/settings.json', now)
       const opts = { configFile: configFile(h), unlock: true, apiBetasOff: false }
@@ -304,7 +297,6 @@ describe('a settings file whose env turns experimental features off (spec §3.41
       assert.equal(r.ok, false)
       assert.match(r.results[0]?.message ?? '', /changed after sideby read it/)
       assert.equal(await readFile(file, 'utf8'), now)
-      // A file the preview did not show at all is not written either.
       const none = await setAdvisor([a], ctx(h), 'opus', { ...opts, seen: [] })
       assert.deepEqual([none.ok, await readFile(file, 'utf8')], [false, now])
       const [fresh] = await advisorGroups([a], ctx(h))
@@ -394,7 +386,6 @@ describe('a settings file whose env turns experimental features off (spec §3.41
       const { lockedSettingsChange, SETTINGS_BUSY } = await import('./claude-settings-file.ts')
       const file = (await advisorGroups([a], ctx(h)))[0]?.file ?? ''
       const opts = { configFile: configFile(h), unlock: true, apiBetasOff: false }
-      // A change that starts while another holds the file runs after it, so its record is the last one.
       let inner: Awaited<ReturnType<typeof setAdvisor>> | undefined
       await lockedSettingsChange(ctx(h).stateDir, file, async () => {
         const late = setAdvisor([a], ctx(h), 'opus', opts)
@@ -510,7 +501,6 @@ describe('launch variables, and API Accounts that share a file which turns exper
     }
   })
 
-  /** main and work (subscriptions) and api (an API Account) all use main's settings.json, which sets the variable. */
   async function shared(h: FakeHome, env: object = { [BETAS]: '1', X: MARKER }) {
     const { claudePlugin } = await import('../families/claude/index.ts')
     const before = pretty({ model: 'sonnet', env })
@@ -604,7 +594,6 @@ describe('launch variables, and API Accounts that share a file which turns exper
           c,
         )
         assert.deepEqual((await json(configFile(h))).claude, { apiBetasOff: true }, c)
-        // The API Account gets it from sideby now; the subscription Accounts do not.
         assert.equal((await launchEnv('claude:api'))[BETAS], '1', c)
         assert.equal((await launchEnv('claude:main'))[BETAS], undefined, c)
         const after = await (await runtime()).advisor()
@@ -661,7 +650,6 @@ describe('launch variables, and API Accounts that share a file which turns exper
       const c = 'busy file'
       await withFakeHome(async (h) => {
         const { runtime } = await shared(h)
-        // A second file, used by subscription two and API Account api2, that also turns experimental features off.
         await h.write('.claude-two/settings.json', pretty({ env: { [BETAS]: '1' } }), 0o644)
         await mkdir(h.path('.claude-api2'), { recursive: true })
         await symlink(h.path('.claude-two/settings.json'), h.path('.claude-api2/settings.json'))
@@ -694,7 +682,6 @@ describe('launch variables, and API Accounts that share a file which turns exper
         } finally {
           settingsLockWait.timeoutMs = wait
         }
-        // The busy file still lacks the variable, so its API Account still gets it from sideby.
         assert.equal(await readFile(h.path('.claude-two/settings.json'), 'utf8'), two, c)
         assert.deepEqual((await json(configFile(h))).claude, { apiBetasOff: true }, c)
         const again = await (await runtime()).advisorUndo()
@@ -727,8 +714,6 @@ describe('launch variables, and API Accounts that share a file which turns exper
         assert.deepEqual([u.ok, u.apiBetas], [true, undefined], c)
         assert.deepEqual((await json(configFile(h))).claude, { apiBetasOff: false }, c)
 
-        // The user put a value of their own into env meanwhile that is not true: the variable does not come back, so
-        // the API Accounts keep getting it from sideby.
         await h.write('.config/sideby/config.json', CONFIG)
         await (await runtime()).advisorSet('opus')
         const s = pretty({ model: 'sonnet', env: { X: MARKER }, advisorModel: 'opus' })

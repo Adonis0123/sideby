@@ -1,19 +1,12 @@
-// The Search Catalog (spec §3.36, ADR-0054): every page, setting and action of the Panel that the Command Palette
-// finds, in English and Chinese, with where it lives and the command that does the same. The Panel embeds it and
-// `sideby commands` searches it, so both find the same things. It names features only, never Accounts or Sessions.
+// WHY: the Panel embeds this in its page, so it names features only, never Accounts or Sessions (ADR-0054).
 
 export type SearchKind = 'page' | 'setting' | 'action'
 export type PanelPage = 'accounts' | 'sessions' | 'tuning' | 'handoff' | 'unattended' | 'skills'
 
-/** Where the Panel takes the user. Internal: the CLI shows `panel`, never this. */
 export type SearchTarget =
-  /** A page of its own (the tabs under the header). */
   | { page: PanelPage }
-  /** A row of the Settings dialog: its section, and the `fm('<find>', …)` mark on the row. */
   | { settings: string; find: string }
-  /** A row of the Accounts page's Display popover, marked the same way. */
   | { display: string }
-  /** One of the page's PALETTE_ACTIONS; `write` ones are disabled in a read-only Panel. */
   | { action: string; write: boolean }
 
 export interface Words {
@@ -25,9 +18,7 @@ export interface SearchEntry {
   id: string
   kind: SearchKind
   title: Words
-  /** Other words people use for it, in either language. */
   synonyms: string[]
-  /** Where it lives, as the user reads it ("Settings → General → Language"). */
   panel: Words
   target: SearchTarget
   cliCommand: string | null
@@ -762,12 +753,10 @@ const ENTRIES: SearchEntry[] = [
   },
 ]
 
-/** The catalog; a row of the Settings dialog or the Display popover names itself at the end of its place. */
 export const SEARCH_CATALOG: readonly SearchEntry[] = ENTRIES.map((e) =>
   'settings' in e.target || 'display' in e.target ? { ...e, panel: at(e.panel, e.title) } : e,
 )
 
-/** Shown on an empty query after the recently used ones (spec §3.36). */
 export const COMMON_ENTRIES: readonly string[] = [
   'action.new-account',
   'setting.language',
@@ -784,7 +773,6 @@ export function catalogNorm(s: string): string {
   return s.toLowerCase().normalize('NFKC').replace(/\s+/g, ' ').trim()
 }
 
-/** How well one text matches: 0 exact, 1 starts with it, 2 a word starts with it, 3 contains it, -1 not at all. */
 export function catalogMatchLevel(text: string, q: string): number {
   const s = catalogNorm(text)
   if (s === q) return 0
@@ -793,10 +781,6 @@ export function catalogMatchLevel(text: string, q: string): number {
   return s.includes(q) ? 3 : -1
 }
 
-/**
- * Entries matching `query`, best first: exact before prefix before contains, titles before synonyms, then the
- * catalog's own order. Both languages are searched whatever the Panel shows. An empty query matches nothing.
- */
 export function searchCatalog(query: string, catalog: readonly SearchEntry[]): SearchHit[] {
   const q = catalogNorm(query)
   if (!q) return []

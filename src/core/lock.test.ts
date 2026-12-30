@@ -69,7 +69,6 @@ describe('takeFileLock', () => {
 
   it('lets only one of several takers have a lock left behind', () =>
     withFakeHome(async (h) => {
-      // One round rarely interleaves; without the guard two holders show up within about 150 rounds.
       const file = h.path('a.lock')
       for (let round = 0; round < 200; round++) {
         await writeFile(file, `4242 ${Date.now()}`)
@@ -100,7 +99,6 @@ describe('takeFileLock', () => {
         const file = h.path('beat.lock')
         const release = await takeFileLock(file, { ...base, beatMs: 10 })
         assert.ok(release, 'beat')
-        // Another taker removed it and made its own lock, which then stopped being touched.
         const other = await takeFileLock(file, { ...base, alive: () => false, staleMs: 0 })
         assert.ok(other, 'beat')
         const theirs = `4343 ${Date.now()}`

@@ -1,4 +1,3 @@
-// The chain directory's files (spec §3.17): modes, safe names and tolerant reads.
 import assert from 'node:assert/strict'
 import { stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -55,12 +54,10 @@ describe('handoff chain files', () => {
         sessionId: 's1',
         transcriptPath: '/t.jsonl',
       })
-      // Past the reset the session has gone on by itself: back to asking after the turn.
       assert.equal(
         (await requestHandoff(env, undefined, undefined, new Date('2026-10-16T00:51:00Z')))?.now,
         false,
       )
-      // Another run's waiting file does not count.
       await writeJsonFile(join(dir, FILES.waiting), { runId: 'r0', until: '2026-10-16T00:50:00Z', at: now })
       assert.equal((await requestHandoff(env, undefined, undefined, now))?.now, false)
     })

@@ -1,4 +1,3 @@
-// `sideby sessions copy` (spec §3.32): the system clipboard.
 import { spawn } from 'node:child_process'
 import { basename } from 'node:path'
 import type { Env } from '../types.ts'
@@ -18,7 +17,6 @@ export function clipboardEnv(bin: string, env: Env): NodeJS.ProcessEnv {
   return out
 }
 
-/** The clipboard programs to try, in order, on this system. */
 export function clipboardPrograms(platform: NodeJS.Platform, env: Env): [string, string[]][] {
   if (platform === 'darwin') return [['pbcopy', []]]
   const wayland: [string, string[]] = ['wl-copy', []]
@@ -26,7 +24,6 @@ export function clipboardPrograms(platform: NodeJS.Platform, env: Env): [string,
   return env.WAYLAND_DISPLAY ? [wayland, x11] : [x11, wayland]
 }
 
-/** Writes `text` to the clipboard; returns the program used, or null when none is installed or each one failed. */
 export async function copyToClipboard(
   text: string,
   env: Env,
@@ -41,10 +38,6 @@ export async function copyToClipboard(
   return null
 }
 
-/**
- * Runs one clipboard program with `text` on its stdin. Every way it can fail resolves false: it cannot start, it
- * closes its input early (EPIPE), it exits non-zero, or it is still running after `timeoutMs` (then it is ended).
- */
 function writeTo(bin: string, args: string[], text: string, env: Env, timeoutMs: number): Promise<boolean> {
   return new Promise((resolve) => {
     let done = false

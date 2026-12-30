@@ -38,7 +38,6 @@ export function limitResetsOf(raw: unknown, observedAt: string): LimitResets | u
   return out
 }
 
-/** Prefer the general Codex bucket; a model-specific bucket is not the account's general quota. */
 function quotaAnswer(result: unknown): QuotaResult {
   if (!isObj(result)) return failed('Codex returned no quota; update Codex, then refresh')
   const buckets = result.rateLimitsByLimitId
@@ -74,25 +73,11 @@ function quotaAnswer(result: unknown): QuotaResult {
   }
 }
 
-/** What ended one request to `codex app-server` before the Host answered it. */
 type AskFailure =
-  | 'stopped'
-  | 'not-installed'
-  | 'no-start'
-  | 'closed'
-  | 'exited'
-  | 'unsupported'
-  | 'refused'
-  /** The Host answered the request with an error; nothing of it is kept. */
-  | 'error'
+  'stopped' | 'not-installed' | 'no-start' | 'closed' | 'exited' | 'unsupported' | 'refused' | 'error'
 
 type AskAnswer = { ok: true; result: unknown } | { ok: false; why: AskFailure }
 
-/**
- * One request to the Account's own `codex app-server`: starts it with the Account's launch environment, initializes,
- * sends `request` and resolves with its answer. Only this short-lived process is ended afterwards, never a session.
- * `sent` is called once the request has been written, so a caller can tell "never sent" from "sent, no answer".
- */
 function askAppServer(
   account: Account,
   ctx: QuotaFetchContext,
@@ -119,7 +104,6 @@ function askAppServer(
       ctx.signal.removeEventListener('abort', abort)
       lines.close()
       child.stdin.end()
-      // Only this short-lived query process is ended, never an existing Codex session.
       const timer = setTimeout(stop, 1000)
       timer.unref()
       child.once('close', () => clearTimeout(timer))
@@ -147,7 +131,7 @@ function askAppServer(
       }
       if (!isObj(msg) || msg.id !== pending) return
       if (isObj(msg.error)) {
-        // Never keep the Host's raw error: it may contain credentials or account identifiers.
+        // WHY: the Host's raw error may hold credentials or account ids, so it is never passed on.
         fail(msg.error.code === -32601 ? 'unsupported' : pending === 1 ? 'refused' : 'error')
       } else if (pending === 1) {
         pending = 2
@@ -198,10 +182,6 @@ const OUTCOMES: Readonly<Record<string, LimitResetOutcome>> = {
   alreadyRedeemed: 'already-done',
 }
 
-/**
- * A spend that got no final answer. `sent` says whether the request left sideby: false means the Host never got it,
- * so nothing was spent; true means the outcome is unknown and only the same idempotency key may ask again.
- */
 export class CodexLimitResetError extends Error {
   readonly sent: boolean
   constructor(message: string, sent: boolean) {
@@ -248,8 +228,7 @@ export async function useCodexLimitReset(
     refused: `Codex did not start the connection; run \`sideby login ${account.ref}\` if signed out`,
     error: `Codex refused the reset; run \`sideby login ${account.ref}\` if signed out`,
   }
-  // An error answer to the request itself is final for this attempt but not an outcome: the Host did not say whether
-  // it spent one, so it stays unresolved like a lost answer. A method the Host does not know was never run.
+  // WHY: an error answer does not say whether a reset was spent, so it stays unresolved like a lost answer.
   throw new CodexLimitResetError(why[a.why], sent && a.why !== 'unsupported')
 }
 

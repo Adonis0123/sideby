@@ -265,9 +265,7 @@ describe('Session History', () => {
       assert.deepEqual(ids(await searchHistory(rt, { q: 'login 暗色' })), [])
       const lifted = await searchHistory(rt, { q: 'widgets' })
       assert.deepEqual(ids(lifted), [A])
-      // Only the subagent said it: the snippet is what the subagent said, so the row shows why it is listed.
       assert.match(lifted.sessions[0]!.snippet ?? '', /widgets/)
-      // The script also says "login", and shows only with scripts.
       assert.deepEqual(ids(await searchHistory(rt, { q: 'login', scripts: true })), [A, C, S].sort())
     })
     await withHistory(async (h, rt, { app }) => {
@@ -289,10 +287,8 @@ describe('Session History', () => {
       assert.match(week.sessions[0]!.snippet ?? '', /蓝鲸/)
       assert.deepEqual(ids(await searchHistory(rt, { q: '蓝鲸', account: 'claude:main' })), [A])
       assert.deepEqual(ids(await searchHistory(rt, { q: '蓝鲸', family: 'codex' })), [])
-      // Twenty days old: outside the week, inside the month, with and without a letter in the word.
       assert.deepEqual(ids(await searchHistory(rt, { q: '暗色', since: '7d' })), [])
       assert.deepEqual(ids(await searchHistory(rt, { q: '暗色', since: '30d' })), [B])
-      // A word of ASCII letters only could also sit in the random temporary folder name of a project path.
       assert.deepEqual(ids(await searchHistory(rt, { q: 'q版', since: '30d' })), [B])
       assert.deepEqual(ids(await searchHistory(rt, { q: 'Q版', since: '7d' })), [])
     })
@@ -311,7 +307,6 @@ describe('Session History', () => {
       assert.deepEqual(ids(await searchHistory(rt, { q: 'login', family: 'claude' })), [A])
       await assert.rejects(searchHistory(rt, { project: 'nope' }), /no project named "nope"/)
       await assert.rejects(searchHistory(rt, { family: 'nope' }), /unknown AI "nope"/)
-      // A time the CLI and the Panel would refuse is refused here too, not read as 30 days.
       await assert.rejects(searchHistory(rt, { since: '3d' as '7d' }), /unknown time "3d"/)
       await assert.rejects(historyProjects(rt, { since: '3d' as '7d' }), /unknown time "3d"/)
       assert.deepEqual(ids(await searchHistory(rt, { project: '~/code/app' })), [A, C])
@@ -424,7 +419,6 @@ describe('Session History', () => {
       await searchHistory(rt, { q: 'login' }, { wait: true })
       await historyShow(rt, A)
       for await (const _ of scanToolOutput(rt, { q: TOOL_WORD })) {
-        // drain
       }
       assert.deepEqual(await snapshot(h.path('.claude')), before)
       assert.deepEqual(await snapshot(h.path('.codex')), codex)
@@ -443,7 +437,6 @@ describe('Session History', () => {
         assert.equal(r.state, 'off')
         assert.deepEqual(ids(r), [A, B, C, D])
         await assert.rejects(stat(path), { code: 'ENOENT' })
-        // Titles and folders are searched; the text of replies is not kept.
         assert.deepEqual(ids(await searchHistory(off, { q: '登录页' })), [A])
         assert.deepEqual(ids(await searchHistory(off, { q: 'theme' })), [])
         const info = await historyIndexInfo(off, { wait: true })
@@ -661,7 +654,6 @@ describe('Session History', () => {
       assert.equal(row3?.title, 'Manually renamed hop')
       assert.equal(row3?.preview, undefined)
 
-      // F07: when neither chain.title nor hop 0 exists, Codex's thread_name is still applied instead of keeping boilerplate.
       const CX0 = '4444dddd-0000-4000-8000-000000000044'
       const CX1 = '5555eeee-0000-4000-8000-000000000055'
       await h.write(

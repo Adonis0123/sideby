@@ -48,7 +48,6 @@ function actionFor(item: SharedItemDef, api: boolean): 'link' | 'copy' | 'json' 
     case 'link-or-copy':
       return item.noSymlink ? 'copy' : 'link'
     case 'local-if-api':
-      // An API Account gets its own copy to edit; a subscription Account shares the main one.
       return api || item.noSymlink ? 'copy' : 'link'
   }
 }
@@ -59,7 +58,6 @@ export async function createAccount(opts: {
   api: boolean
   home: string
   bus: HookBus
-  /** The Family's existing Accounts, for `account.create.before`. */
   accounts?: Account[]
 }): Promise<CreateResult> {
   const { family, name, api, home } = opts
@@ -77,8 +75,7 @@ export async function createAccount(opts: {
   const dir = accountDirOf(family, home, name)
   if (await lstatOrNull(dir))
     throw new CreateError(`${dir} already exists; pick another name or run \`sideby doctor\``)
-  // Every level of the layout that already exists must be a real directory (as discovery requires), so a
-  // symlinked `~/.pi-<name>` can never make creation write into its target.
+  // WHY: a linked level, such as a symlinked `~/.pi-<name>`, would send every write into the link's target.
   const segments = relative(home, dir).split(sep)
   for (let i = 1; i < segments.length; i++) {
     const prefix = join(home, ...segments.slice(0, i))
@@ -88,7 +85,6 @@ export async function createAccount(opts: {
         `${prefix} exists and is not a real directory (a link or file); move it aside first`,
       )
   }
-  // Plugins may refuse before anything is written (Cursor keeps one subscription login besides main).
   try {
     await opts.bus.run('account.create.before', family.id, {
       family,
@@ -130,7 +126,6 @@ export async function createAccount(opts: {
         await replaceWithCopy(mainPath, accountPath)
         steps.push({ item: item.path, action: 'copied', ok: true })
       } else {
-        // Never echo parse errors: this file holds credentials.
         const parsed = parseJsonSafely(await readFile(mainPath, 'utf8'), item.mainPath ?? item.path)
         const value = (parsed as Record<string, unknown> | null)?.[item.key!]
         await writeFileAtomic(

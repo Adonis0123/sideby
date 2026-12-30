@@ -9,14 +9,10 @@ import { dirname, join, resolve } from 'node:path'
 import { worktreeMain } from './claude-trust.ts'
 import { fileHash, readSmallFile, sha256, writeFileAtomic, writeIfUnchanged } from './fs-safe.ts'
 
-/** ADR-0120: how one Host's repository skill file looks. */
 export interface RepoSkillFileFormat {
-  /** Relative to a checkout's root. */
   file: string
-  /** The words of the comment line sideby puts before its line in `.git/info/exclude`. */
   ignoreNote: string
   render(off: readonly string[]): string
-  /** The list a file sideby wrote holds; null when the text is not exactly what `render` gives for it. */
   owned(text: string): string[] | null
 }
 
@@ -53,9 +49,7 @@ export interface CheckoutFile {
   checkout: string
   path: string
   state: RepoFileState
-  /** What sideby would have the file hold; empty means the file should not be there. */
   want: string[]
-  /** What sideby's own file holds now. */
   has?: string[]
 }
 
@@ -63,7 +57,6 @@ const MAX = 256 * 1024
 const same = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((x, i) => x === b[i])
 
-/** ADR-0120: what one checkout's file is, against the list sideby wants there. */
 export async function readCheckoutFile(
   fmt: RepoSkillFileFormat,
   checkout: string,
@@ -130,7 +123,6 @@ const ignoreKind = (fmt: RepoSkillFileFormat, text: string): IgnoreKind | null =
   (['break', 'created', 'plain'] as const).find((k) => text.includes(ignoreBlock(fmt, k))) ?? null
 const excludeFile = (main: string) => join(main, '.git', 'info', 'exclude')
 
-/** ADR-0120: whether the repository whose main checkout is `main` has sideby's lines, i.e. was applied. */
 export async function ignoreApplied(fmt: RepoSkillFileFormat, main: string): Promise<boolean> {
   return ignoreKind(fmt, (await readSmallFile(excludeFile(main), MAX)) ?? '') !== null
 }

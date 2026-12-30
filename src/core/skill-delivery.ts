@@ -31,22 +31,16 @@ import {
 
 interface DeliveryBase {
   family: string
-  /** The modes the Host lists between on and off; a mode it lacks becomes `off` (`modesForHost`). */
   between: readonly RepoSkillMode[]
-  /** The folder a session works in, from its arguments and the folder sideby runs in. */
   folder(args: readonly string[], cwd: string): string
 }
 
-/** ADR-0120: a Host whose sessions sideby starts get an option of their own. */
 export interface SessionDelivery extends DeliveryBase {
   via: 'session'
-  /** Whether the user's own arguments already set what sideby would add; then sideby adds nothing. */
   userSets(args: readonly string[]): boolean
-  /** The user's own option, as the Launch notice names it. */
   own: string
 }
 
-/** ADR-0120: a Host that reads a skill list from the repository's checkouts. Only `repoSkills` repositories get one. */
 export interface RepoFileDelivery extends DeliveryBase {
   via: 'repo-file'
   format: RepoSkillFileFormat
@@ -54,7 +48,6 @@ export interface RepoFileDelivery extends DeliveryBase {
 
 export type SkillDelivery = SessionDelivery | RepoFileDelivery
 
-/** ADR-0120: the Hosts sideby changes skills for, in the order they are shown. */
 export const SKILL_DELIVERIES: readonly SkillDelivery[] = [
   {
     family: 'claude',
@@ -78,17 +71,14 @@ export const SKILL_DELIVERIES: readonly SkillDelivery[] = [
 export const deliveryOf = (family: string): SkillDelivery | undefined =>
   SKILL_DELIVERIES.find((d) => d.family === family)
 
-/** ADR-0106: the Families whose sessions sideby starts get the change as an option (`sideby skills --json` `families`). */
 export const SKILL_SCOPE_FAMILIES: readonly string[] = SKILL_DELIVERIES.filter(
   (d) => d.via === 'session',
 ).map((d) => d.family)
 
-/** ADR-0120: one Host's row in `sideby skills --json` `dir.hosts`. */
 export interface SkillHost {
   family: string
   via: SkillDelivery['via']
   between: RepoSkillMode[]
-  /** What the Host gets in the folder; for a repo-file Host, what its file there should hold. */
   modes: Record<string, RepoSkillMode>
 }
 
@@ -103,15 +93,11 @@ export function hostModes(v: SessionSkills, d: SkillDelivery): Record<string, Re
   return modesForHost(modes, shipped, d.between)
 }
 
-/** ADR-0120: `sideby skills apply` for one repository and one Host: each checkout's file now and what it should hold. */
 export interface RepoFilesPlan {
   family: string
   file: string
-  /** The repository's main checkout. */
   main: string
-  /** The `repoSkills` entry's `root`, as written; absent when none names the repository. */
   root?: string
-  /** Whether sideby's lines are in `.git/info/exclude`: the user applied it, so Launches keep the files current. */
   applied: boolean
   checkouts: CheckoutFile[]
 }
@@ -154,16 +140,13 @@ export async function repoFilesPlan(
   }
 }
 
-/** ADR-0120: whether a `repoSkills` entry names the repository whose main checkout is `main`. */
 async function entryNames(repos: readonly RepoSkills[], main: string, home: string): Promise<boolean> {
   return (await Promise.all(repos.map((e) => scopePath(e.root, home)))).includes(main)
 }
 
-/** ADR-0120: whether applying `plan` would change anything. */
 export const planChanges = (plan: RepoFilesPlan, off: boolean): boolean =>
   plan.applied === off || plan.checkouts.some((c) => c.state === 'missing' || c.state === 'stale')
 
-/** ADR-0120: one checkout `apply` could not change, with what to do about it. */
 export interface RepoFileFailure {
   checkout: string
   error: string

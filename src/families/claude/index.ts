@@ -1,5 +1,3 @@
-// Built-in Family Plugin for Claude Code (spec §3.4, checked against Claude Code 2.1.289).
-
 import { readFile, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { FileMemo } from '../../core/file-memo.ts'
@@ -24,7 +22,6 @@ import { claudeQuotaFetch } from './quota-fetch.ts'
 import { readClaudeTuning } from './tuning.ts'
 import { readClaudeUsage } from './usage.ts'
 
-/** ADR-0144: what a user sets up in an Account folder; `sideby new` links each to the Main Account's. */
 export const LINKED = [
   'settings.json',
   'settings.local.json',
@@ -37,14 +34,12 @@ export const LINKED = [
   'CLAUDE.md',
 ]
 
-/** The Main Account keeps `.claude.json` in HOME; other Accounts keep it inside their directory. */
 export function claudeJsonOf(account: Account): string {
   return account.isMain ? join(dirname(account.dir), '.claude.json') : join(account.dir, '.claude.json')
 }
 
 const loginMemo = new FileMemo<LoginState>()
 
-/** Only checks whether `oauthAccount` is present; the parsed content is dropped immediately. */
 async function loginState(account: Account): Promise<LoginState> {
   const file = claudeJsonOf(account)
   const st = await stat(file).catch(() => null)
@@ -66,10 +61,6 @@ async function loginState(account: Account): Promise<LoginState> {
   }
 }
 
-/**
- * `oauthAccount.emailAddress` and `organizationName` from `.claude.json`; nothing else is kept. The organization a
- * personal sign-in gets by default ("<name>'s Organization") says nothing new, so it is left out.
- */
 export function claudeIdentity(account: Account) {
   return identityFromJsonFile(claudeJsonOf(account), (data) => {
     const o = (data as { oauthAccount?: { emailAddress?: unknown; organizationName?: unknown } } | null)
@@ -108,7 +99,7 @@ export const claudeFamily: FamilyDef = {
   installUrl: 'https://code.claude.com/docs/en/setup',
   selectVar: 'CLAUDE_CONFIG_DIR',
   layout: CLAUDE_LAYOUT,
-  // `plugins` alone is too generic: claude-code-router keeps `~/.claude-code-router/plugins`.
+  // WHY: `plugins` is not a marker: claude-code-router keeps `~/.claude-code-router/plugins`.
   markers: [
     '.claude.json',
     'settings.json',
@@ -132,7 +123,6 @@ export const claudeFamily: FamilyDef = {
   ],
   apiVars: ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_MODEL'],
   secretVar: 'ANTHROPIC_AUTH_TOKEN',
-  // `-p` is one non-interactive prompt (Claude Code 2.1.301 --help, 2026-10-17).
   probe: {
     args: ['-p', 'Reply with OK'],
     model: { flags: ['--model'], args: (m) => ['--model', m, '-p', 'Reply with OK'] },
@@ -162,7 +152,6 @@ export const claudeFamily: FamilyDef = {
   modelChoice: claudeModelChoice,
   identity: claudeIdentity,
   readQuota: readClaudeQuota,
-  // Newer of the two shows: the status line's reading while a session runs, else the `/usage` answer (ADR-0063).
   fetchQuota: claudeQuotaFetch,
   readUsage: readClaudeUsage,
   readTuning: readClaudeTuning,

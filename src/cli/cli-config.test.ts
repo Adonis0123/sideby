@@ -108,7 +108,6 @@ describe('menubar (spec §3.31)', () => {
       const status = checkSchema('menubar', (await sideby(h, ['menubar', '--json'])).out)
       assert.deepEqual([status.state, status.supported], ['off', process.platform === 'darwin'])
       const shown = await sideby(h, ['menubar', 'on', '--json'])
-      // A checkout in a temporary folder cannot start at login, so `on` refuses it there (`temp-dir`).
       const inTemp = shown.code === 1 && JSON.parse(shown.out).code === 'temp-dir'
       if (process.platform === 'darwin' && !inTemp) {
         assert.equal(shown.code, 10)
@@ -116,7 +115,6 @@ describe('menubar (spec §3.31)', () => {
         assert.equal((plan.programArguments as string[])[0], '/usr/bin/osascript')
         assert.match((await sideby(h, ['menubar', 'on'])).out, /dev\.sideby\.menubar\.plist.*--yes/s)
       } else assert.equal(shown.code, 1)
-      // Nothing is written before --yes.
       await assert.rejects(readFile(h.path('Library/LaunchAgents/dev.sideby.menubar.plist')))
       const snap = checkSchema(
         'menubar-snapshot',

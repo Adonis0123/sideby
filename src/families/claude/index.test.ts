@@ -113,7 +113,6 @@ describe('claude family', () => {
         h.path('.claude', 'keybindings.json'),
       )
       assert.equal(await readFile(h.path('.claude-old', 'keybindings.json'), 'utf8'), bindings)
-      // An account's own file is reported, never replaced.
       assert.equal((await lstat(h.path('.claude-own', 'keybindings.json'))).isSymbolicLink(), false)
       assert.equal(await readFile(h.path('.claude-own', 'keybindings.json'), 'utf8'), '{"bindings":[]}\n')
 

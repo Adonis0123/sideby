@@ -1,9 +1,5 @@
 import type { DesktopAppDef } from '../desktop.ts'
 
-/**
- * Claude Desktop (spec §3.20). Its Code tab honours CLAUDE_CONFIG_DIR; the data folder moves only with
- * `--user-data-dir` (signed builds ignore CLAUDE_USER_DATA_DIR).
- */
 export const claudeDesktop: DesktopAppDef = {
   family: 'claude',
   title: 'Claude Desktop',

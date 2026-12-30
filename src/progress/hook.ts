@@ -1,14 +1,5 @@
-// Entry for `sideby progress-hook claude <event>` (spec §3.42, ADR-0076): Progress Reminders. Claude Code runs it in
-// the background after every turn (`Stop`, `asyncRewake`) and on every prompt (`UserPromptSubmit`, `async`) in a
-// session sideby started while config `progress.every` is set. It imports only Node built-ins and leaf modules: never
-// the Runtime, a Family index or core/accounts.ts. It never fails the Host: any problem means no output and exit 0.
-//
-// `UserPromptSubmit` keeps when the session's latest prompt came, a hash of its id, and whether it was a reminder's
-// wake-up. `Stop` watches while the session waits on background work: every `every` minutes it wakes the session with
-// exit 2 and asks the model to tell the user what it waits for, then end its turn. It ends without a word when a later
-// `Stop` took over, a new turn began (told by the prompt's id), the Host is gone, the setting was turned off or Auto
-// Handoff is handing over, and it stays quiet while the session is unattended (ADR-0075). A reminder Network Guard
-// held and delivered later still counts as a reminder.
+// WHY: ADR-0076. Runs after every turn, so it imports only Node built-ins and leaf modules, not the Runtime,
+// a Family index or core/accounts.ts. Any problem means no output and exit 0; exit 2 wakes the session.
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import type { DesktopPresenceProbe } from '../core/desktop-presence.ts'
@@ -32,37 +23,23 @@ import { UNATTENDED_ENV } from '../core/unattended-state.ts'
 
 type Env = Record<string, string | undefined>
 
-/** How often a watch looks whether it is still wanted. */
 export const CHECK_EVERY_MS = 60_000
-/** A watch ends by itself after this long, under the five-hour `timeout` Claude Code gives the hook. */
 export const WATCH_FOR_MS = (4 * 60 + 55) * 60_000
 const STDIN_MAX = 8 * 1024 * 1024
-/** Input that has not ended after this long is not waited for: the hook then does nothing. */
 const STDIN_WAIT_MS = 5000
-/** Background tasks named in a reminder, and the most of each description. */
 const TASKS_NAMED = 5
 const DESCRIPTION_MAX = 80
 
 export interface ProgressHookDeps {
   now?: () => Date
   sleep?: (ms: number) => Promise<void>
-  /** Whether the Host that started the hook is gone; by default, whether this process's parent changed. */
   parentGone?: () => boolean
-  /** This watch's id; random by default. */
   id?: string
-  /**
-   * When the hook began, before it read its input: the order of the session's `Stop`s, kept as the watch's `at`.
-   * `runProgressHook` sets it; by default when the watch starts.
-   */
   entered?: Date
   checkEveryMs?: number
-  /** How long a write waits for the session's lock (for tests). */
   lockWait?: { timeoutMs: number; pollMs: number }
-  /** Runs between the last check of the watch record and marking it woken, inside the lock (for tests). */
   beforeWake?: () => Promise<void>
-  /** Runs after the loop's last checks, before taking the session's lock to mark the watch woken (for tests). */
   beforeLock?: () => Promise<void>
-  /** Desktop Presence probe override for tests (`ADR-0094`). */
   probeDesktop?: DesktopPresenceProbe
 }
 
@@ -84,7 +61,6 @@ async function parseInput(input: Input): Promise<Record<string, unknown> | undef
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined)
 const iso = (ms: number) => new Date(ms).toISOString()
 
-/** Notes the session's latest prompt: when, a hash of its id, and whether it is a reminder's wake-up. */
 async function notePrompt(env: Env, input: Input, now: Date): Promise<void> {
   const v = await parseInput(input)
   if (!v || v.agent_id !== undefined) return
@@ -102,7 +78,6 @@ async function notePrompt(env: Env, input: Input, now: Date): Promise<void> {
   )
 }
 
-/** One line of text from the Host: no control characters or quotes, runs of space as one, at most `max` characters. */
 function clean(s: string, max: number): string {
   const one = [...s]
     .map((ch) => (ch < ' ' || ch === '\u007f' || ch === '"' || ch === '`' ? ' ' : ch))
@@ -112,7 +87,6 @@ function clean(s: string, max: number): string {
   return one.length > max ? `${one.slice(0, max - 1)}…` : one
 }
 
-/** The background tasks as the reminder names them: kind and description, never the command. */
 export function taskList(tasks: readonly unknown[]): string {
   const named = tasks.slice(0, TASKS_NAMED).map((t) => {
     const r = (t && typeof t === 'object' ? t : {}) as Record<string, unknown>
@@ -136,10 +110,6 @@ const hhmm = (ms: number) => {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
-/**
- * What the model is woken with. It starts with `PROGRESS_MARK`, names the clock time the wait began (so a reminder
- * Network Guard held and delivered late still makes sense), and asks for one or two sentences and the end of the turn.
- */
 export function reminderMessage(o: {
   tasks: readonly unknown[]
   since: string
@@ -156,7 +126,6 @@ export function reminderMessage(o: {
   ].join(' ')
 }
 
-/** Whether Auto Handoff of this session's run is handing over: the threshold was sent or the run is ready. */
 async function handingOver(env: Env): Promise<boolean> {
   const runId = env[HANDOFF_ENV.run]
   const dir = env[HANDOFF_ENV.dir]
@@ -165,12 +134,6 @@ async function handingOver(env: Env): Promise<boolean> {
   return Boolean((await readJsonFile<RunState>(join(dir, FILES.run(runId))))?.thresholdSentAt)
 }
 
-/**
- * The `Stop` watch (spec §3.42). Replaces the session's earlier watch first, then, while background work runs and the
- * setting is on, wakes the session every `progress.every` minutes with a reminder (exit 2). Ends with exit 0 when a
- * later `Stop` took over, the session's latest prompt is not the one this `Stop` ended, the parent is gone, the
- * setting is off, Auto Handoff is handing over, or time runs out. While the session is unattended a reminder is skipped and the wait starts again.
- */
 export async function watchWhileWaiting(
   input: Record<string, unknown>,
   env: Env,
@@ -187,14 +150,11 @@ export async function watchWhileWaiting(
   const paths = resolvePaths(env)
   const start = clock().getTime()
   const stopAt = deps.entered ? deps.entered.getTime() : start
-  // The wait goes on across the turns reminders start; any other turn starts a new one.
   const prev = await readWatch(paths.stateDir, sessionId)
   const afterReminder = await progressReminderTurn(paths.stateDir, sessionId, promptId)
   const since = afterReminder && prev ? prev.since : iso(start)
   const id = deps.id ?? randomBytes(8).toString('hex')
-  // Written first, so a watch left by an earlier Stop ends even when this one has nothing to watch. When the session's
-  // lock stays held nothing is written, and this Stop does not watch: an earlier watch may still hold the record. Nor
-  // does it when the record is a later Stop's watch (its hook began after this one's): that turn's wait goes on.
+  // WHY: written before the checks below, so an earlier Stop's watch ends even when this one has none.
   if (!(await writeWatch(paths.stateDir, sessionId, { id, since, at: iso(stopAt) }, deps))) return { exit: 0 }
   const tasks = input.background_tasks
   if (!Array.isArray(tasks) || tasks.length === 0) return { exit: 0 }
@@ -209,9 +169,7 @@ export async function watchWhileWaiting(
     const t = now.getTime()
     if (t - start >= WATCH_FOR_MS || parentGone()) return { exit: 0 }
     if ((await readWatch(paths.stateDir, sessionId))?.id !== id) return { exit: 0 }
-    // The latest prompt is another one: a turn began after this Stop's, and its own Stop decides again.
     if (newerPrompt(await readPromptRecord(paths.stateDir, sessionId), ownPrompt, stopAt)) return { exit: 0 }
-    // Read every time: turning it off, or another interval, reaches a running session.
     every = await readProgressEvery(paths.configFile, env)
     if (every === undefined) return { exit: 0 }
     if (await handingOver(env)) return { exit: 0 }
@@ -229,17 +187,12 @@ export async function watchWhileWaiting(
           ...(deps.probeDesktop ? { probeDesktop: deps.probeDesktop } : {}),
         })
       ).on
-    } catch {
-      // cannot tell: no reminder
-    }
+    } catch {}
     if (quiet) {
       base = t
       continue
     }
-    // Checked and marked under the session's lock just before waking, so a Stop that came meanwhile is never
-    // answered by this watch, and never has its record put back to this one; a prompt noted meanwhile drops the
-    // reminder, which would only queue behind that turn. A prompt whose own (background) hook has not noted it yet,
-    // or that comes between this check and the Host reading the exit code, still gets the reminder after its turn.
+    // WHY: checked again under the session's lock: a Stop or prompt that came meanwhile must drop this one.
     const hook = {
       turn: { ...(ownPrompt ? { prompt: ownPrompt } : {}), stopAt },
       ...(deps.beforeWake ? { beforeWrite: deps.beforeWake } : {}),
@@ -261,23 +214,19 @@ export async function runProgressHook(
   if (family !== 'claude') return 0
   try {
     if (event === 'UserPromptSubmit') {
-      // In the background: its output and exit code change nothing, and it never holds a prompt back.
       await notePrompt(env, input, deps.now ? deps.now() : new Date())
       return 0
     }
     if (event !== 'Stop') return 0
-    // Taken before the input is read, which may wait: it orders this Stop among the session's others.
+    // WHY: taken before reading the input, which may wait: it orders this Stop among the session's others.
     const entered = deps.entered ?? (deps.now ? deps.now() : new Date())
     const v = await parseInput(input)
     if (!v) return 0
     const w = await watchWhileWaiting(v, env, { ...deps, entered })
-    // Exit 2 wakes the session (asyncRewake), which hands stderr to the model.
     if (w.exit === 2 && w.message) {
       io.err.write(`${w.message}\n`)
       return 2
     }
-  } catch {
-    // never fail the Host
-  }
+  } catch {}
   return 0
 }

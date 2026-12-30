@@ -1,7 +1,5 @@
 // Progress Reminders in the sessions sideby starts (spec §3.42, ADR-0076): off by default, the hooks go in through
 
-// Claude's one `--settings` (shared with Network Guard, Unattended Mode and Auto Handoff) and never into a Host
-// directory, Codex gets none, and the switch the CLI and the Panel use writes only config `progress`.
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { describe, it } from 'node:test'
@@ -123,7 +121,6 @@ describe('Progress Reminders at launch', () => {
           const { hooks } = await settingsOf(
             await withClaudeSessionHooks(['--settings', handoff], p.sessionHookArgs!),
           )
-          // Auto Handoff's IdleWatch first, then Unattended Mode's Stop and its Answer Wait, then the reminder's.
           assert.equal(hooks.Stop.length, 4)
           assert.equal(hooks.Stop[0].hooks[0].command, 'w')
           assert.match(hooks.Stop[1].hooks[0].command, /unattended-hook claude Stop$/)

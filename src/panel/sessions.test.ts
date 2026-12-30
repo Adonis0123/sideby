@@ -1,4 +1,3 @@
-// The Sessions page's endpoint (spec §3.32): Live Sessions with their copy texts, behind the Panel's usual checks.
 import assert from 'node:assert/strict'
 import { createServer, request as httpRequest, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -29,7 +28,6 @@ function session(home: string, over: Partial<LiveSession> = {}): LiveSession {
   }
 }
 
-/** An Orca that is not installed; the endpoint must never reach the real one in a test. */
 const noOrca: OrcaDeps = {
   run: async () => {
     throw new Error('Orca is not installed')
@@ -37,7 +35,6 @@ const noOrca: OrcaDeps = {
   envVar: async () => undefined,
 }
 
-/** An Orca whose live terminals are `handles`, and processes whose ORCA_TERMINAL_HANDLE is `envs[pid]`. */
 function fakeOrca(
   handles: string[],
   envs: Record<number, string>,
@@ -131,7 +128,6 @@ describe('panel sessions endpoint', () => {
       try {
         const good = { origin: `http://127.0.0.1:${port}`, 'x-sideby-token': handler.token }
         const r = await request(port, '/api/sessions', good)
-        // Reading sessions writes nothing, so a read-only Panel answers too.
         assert.equal(r.status, 200, JSON.stringify(r.body))
         const sessions = r.body.sessions as PanelSession[]
         assert.equal(sessions.length, 2)
@@ -237,7 +233,6 @@ describe('panel sessions endpoint', () => {
           url: `file://${board}#lane-D2`,
         })
         assert.equal(sessions[1]!.run, undefined)
-        // Opening starts a program: a read-only Panel refuses it.
         assert.equal(
           (await request(ro.port, '/api/sessions/run', good, 'POST', { sessionId: sid })).status,
           403,
@@ -249,7 +244,6 @@ describe('panel sessions endpoint', () => {
       const rw = await panel(false)
       try {
         const good = { origin: `http://127.0.0.1:${rw.port}`, 'x-sideby-token': rw.handler.token }
-        // A path from the page is ignored: the board comes from the index.
         const r = await request(rw.port, '/api/sessions/run', good, 'POST', {
           sessionId: sid,
           board: '/etc/hosts',

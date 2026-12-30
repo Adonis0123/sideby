@@ -100,7 +100,6 @@ describe('next (Handoff, spec §3.13)', () => {
       assert.equal(plan.pick, 'claude:work')
       assert.deepEqual(plan.tight, { limit: 85, longLimit: 95 })
       assert.equal(plan.earliestReset, undefined)
-      // Still `full` in JSON: past the limit; the least used one comes first.
       assert.deepEqual(
         plan.accounts.map((a) => `${a.ref} ${a.state}`),
         ['claude:work full', 'claude:main full', 'claude:lab full'],
@@ -125,7 +124,6 @@ describe('next (Handoff, spec §3.13)', () => {
       const api = await sideby(h, ['next', 'claude', '--dry-run', '--include-api'])
       assert.equal(api.code, 0, api.err)
       assert.match(api.out, /Next: claude:key \(API account, pay per use\)/)
-      // A subscription past the Takeover Limit but under 100% comes before an API account.
       await cache(h, 'lab', 95, 50)
       const tight = await sideby(h, ['next', 'claude', '--dry-run', '--include-api'])
       assert.equal(tight.code, 0, tight.err)
@@ -155,7 +153,6 @@ describe('next (Handoff, spec §3.13)', () => {
       }
       assert.equal(plan.pick, null)
       assert.equal(plan.tight, undefined)
-      // Back when its used-up 5-hour window resets, not when its 90% weekly one does.
       assert.equal(plan.earliestReset.ref, 'claude:work')
       assert.ok(Date.parse(plan.earliestReset.at) - Date.now() < 2 * 3600_000)
       assert.deepEqual(await readHostLog(h, 'claude'), [])
@@ -251,7 +248,6 @@ describe('next (Handoff, spec §3.13)', () => {
         '.config/sideby/config.json',
         JSON.stringify({ shellInitFile: { zsh: '~/.config/sideby/shell-init.zsh' } }),
       )
-      // A name that hides a command on PATH waits for --yes and writes nothing.
       await writeFile(join(h.bin, 'cc'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
       const configBefore = await readFile(h.path('.config/sideby/config.json'), 'utf8')
       const ask = await sidebySpawn(h, ['alias', 'add', 'cc', '--pick', 'claude', '--json'])
@@ -276,11 +272,9 @@ describe('next (Handoff, spec §3.13)', () => {
       const init = await readFile(h.path('.config/sideby/shell-init.zsh'), 'utf8')
       assert.match(init, /^function cc \{ command sideby run 'cc' -- "\$@"; \}$/m)
 
-      // No quota data: the main account, and the line says why.
       const first = await sideby(h, ['run', 'cc', '--', '--print', 'hi'])
       assert.equal(first.code, 0, first.err)
       assert.match(first.err, /cc → claude:main \(no quota data yet/)
-      // With quota data: the account with the lowest pressure.
       await cache(h, 'main', 95, 40)
       await cache(h, 'work', 30, 50)
       await cache(h, 'lab', 10, 20)
@@ -291,14 +285,12 @@ describe('next (Handoff, spec §3.13)', () => {
       assert.equal(one?.env.CLAUDE_CONFIG_DIR, undefined)
       assert.deepEqual(one?.argv.slice(-2), ['--print', 'hi'])
       assert.equal(two?.env.CLAUDE_CONFIG_DIR, h.path('.claude-lab'))
-      // A by-id resume starts the account that holds the session, whatever the quota (spec §3.13).
       const sid = '43ad416d-f46d-4bcb-a1de-45103986a005'
       await h.write(`.claude-work/projects/-repo/${sid}.jsonl`, '{}\n')
       const resumed = await sideby(h, ['run', 'cc', '--', '--resume', sid])
       assert.equal(resumed.code, 0, resumed.err)
       assert.match(resumed.err, new RegExp(`session ${sid} is in claude:work; starting it there`))
       assert.doesNotMatch(resumed.err, /the most room/)
-      // A session only started (never saved) opens a new one where it started, without the resume.
       const unsaved = '11111111-2222-4333-8444-555555555555'
       await mkdir(h.path(`.claude/session-env/${unsaved}`), { recursive: true })
       const fresh = await sideby(h, ['run', 'cc', '--', '-r', unsaved, '--print', 'hi'])
@@ -313,7 +305,6 @@ describe('next (Handoff, spec §3.13)', () => {
       assert.equal(four?.env.CLAUDE_CONFIG_DIR, undefined)
       assert.deepEqual(four?.argv.slice(-2), ['--print', 'hi'])
       assert.ok(!four?.argv.includes(unsaved))
-      // Every account past the Takeover Limit: the least used one under 100%, and the line says so.
       await cache(h, 'work', 86, 40, 1)
       await cache(h, 'lab', 99, 20, 5)
       const tight = await sideby(h, ['run', 'cc'])
@@ -323,7 +314,6 @@ describe('next (Handoff, spec §3.13)', () => {
         /cc → claude:work \(every claude account is past its limit, 85% of a 5-hour window or 95% of a weekly one; this one has the most left, 5h 86% used\)/,
       )
       assert.equal((await readHostLog(h, 'claude'))[4]?.env.CLAUDE_CONFIG_DIR, h.path('.claude-work'))
-      // Every account with a window used up: nothing starts, and it says which comes back first.
       await cache(h, 'main', 100, 40, 3)
       await cache(h, 'work', 100, 50, 1)
       await cache(h, 'lab', 100, 20, 5)
@@ -332,7 +322,6 @@ describe('next (Handoff, spec §3.13)', () => {
       assert.match(full.err, /cc: every signed-in claude account has used up its quota; claude:work is back /)
       assert.equal((await readHostLog(h, 'claude')).length, 5)
 
-      // One namespace: an alias cannot take the name, and a pick command cannot take an alias's.
       const clash = await sideby(h, ['alias', 'add', 'cc', 'claude:work', '--json'])
       assert.equal(clash.code, 1)
       assert.match(checkSchema('error', clash.out).error as string, /already a pick command/)
@@ -412,7 +401,6 @@ describe('same login (spec §3.21)', () => {
     )
   const login = (email: string, org?: string) =>
     JSON.stringify({ oauthAccount: { emailAddress: email, ...(org ? { organizationName: org } : {}) } })
-  /** main and 001 signed in as one login, work as another one. */
   async function twoDirsOneLogin(h: FakeHome) {
     await h.write('.claude/settings.json', '{}\n')
     await h.write('.claude.json', login('me@example.com', 'Acme'), 0o600)
@@ -446,7 +434,6 @@ describe('same login (spec §3.21)', () => {
       assert.equal(main?.quotaFrom, 'claude:001')
       const dry = await sideby(h, ['next', 'claude', '--dry-run'], { SIDEBY_ACCOUNT: 'claude:001' })
       assert.match(dry.out, /same login as claude:001, which shares its quota; skipped/)
-      // Another Family's current Account does not count.
       const other = await sideby(h, ['next', 'claude', '--json'], { SIDEBY_ACCOUNT: 'codex:main' })
       assert.equal((JSON.parse(other.out) as { from?: string }).from, undefined)
     })

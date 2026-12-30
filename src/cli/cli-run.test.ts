@@ -32,7 +32,6 @@ describe('a config written by a newer sideby (ADR-0080)', () => {
       checkSchema('list', json.out)
       const doctor = await sideby(h, ['doctor'])
       assert.match(doctor.out, /! config key "futureTop"/)
-      // Reading the config touches no Host directory (what `pnpm local` runs to check a build).
       const before = await snapshot(h.home)
       const get = await sideby(h, ['config', 'get', '--json'])
       assert.equal(get.code, 0, get.err)
@@ -83,7 +82,6 @@ describe('run', () => {
     await withFakeHome(async (h) => {
       await codexMain(h)
       await fakeHost(h, 'codex')
-      // An API account copies config.toml; a FIFO cannot be copied, so creation is only partly done.
       const { execFileSync } = await import('node:child_process')
       const { rename } = await import('node:fs/promises')
       await rename(h.path('.codex/config.toml'), h.path('.codex/config.toml.real'))
@@ -123,7 +121,6 @@ describe('run', () => {
       assert.doesNotMatch(bad.err, /this is not valid/)
       assert.equal((await readHostLog(h, 'codex')).length, 1)
 
-      // A config alias starts the same account.
       await writeFile(secret, 'OPENAI_API_KEY=ok\n')
       await h.write('.config/sideby/config.json', JSON.stringify({ aliases: { rl: 'codex:relay' } }))
       assert.equal((await sideby(h, ['run', 'rl'])).code, 0)
@@ -145,7 +142,6 @@ describe('run', () => {
     await withFakeHome(async (h) => {
       await h.write('.pi/agent/AGENTS.md', '# rules\n')
       await codexMain(h)
-      // What an upgrade cut off half way leaves: the link stays, its target is gone.
       await symlink(join(h.bin, 'gone', 'cli.js'), join(h.bin, 'pi'))
       const listed = await sideby(h, ['list', '--json'])
       assert.equal(listed.code, 0)
@@ -182,7 +178,6 @@ describe('run', () => {
       assert.match(amb.err, /ambiguous; use one of: codex:work, grok:work/)
       const unknown = await sideby(h, ['frobnicate'])
       assert.equal(unknown.code, 2)
-      // Missing accounts or families are 1; only malformed command lines are 2.
       assert.equal((await sideby(h, ['quota', 'setup', 'nofamily'])).code, 1)
       assert.equal((await sideby(h, ['doctor', 'nosuch'])).code, 1)
       assert.equal((await sideby(h, ['new', 'codex'])).code, 2)

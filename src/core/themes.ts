@@ -1,6 +1,4 @@
-// Themes (spec §3.34, ADR-0050): the Built-in Themes plus the user's Theme Files in <config>/themes/<id>.json.
-// A Theme File is data only: a base Built-in Theme, an optional accent that regenerates the accent roles, and token
-// overrides checked like a Portal Theme's. This module lists, checks, resolves and switches them; it never runs code.
+// WHY: ADR-0050. A Theme File is data only: check its tokens like a Portal Theme's, and never run code of it.
 import { lstat, mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { type PanelThemeTokens, THEME_TOKENS, themeValueProblem } from '../panel/theme.ts'
@@ -27,11 +25,8 @@ export interface ThemeEntry {
   name: string
   source: 'builtin' | 'file'
   path?: string
-  /** Page, card, accent tint, main button, dark page; for the Theme's card in Settings. */
   swatches: string[]
-  /** Why this Theme cannot be used; empty when it can. */
   problems: string[]
-  /** Keys that were ignored. */
   warnings: string[]
 }
 
@@ -39,28 +34,20 @@ export interface ResolvedColors {
   id: string
   light: PanelThemeTokens
   dark: PanelThemeTokens
-  /** How many colors were moved to pass the contrast check. */
   adjusted: number
-  /** Set when the chosen Theme could not be used and the Default Theme stands in. */
   fallback?: string
 }
 
 export const themesDir = (paths: Paths) => join(paths.configDir, 'themes')
 const undoFile = (paths: Paths) => join(paths.stateDir, 'theme-undo.json')
 const previewFile = (paths: Paths) => join(paths.stateDir, 'theme-preview.json')
-/** A Built-in Theme by id; a renamed one's old id (sky) finds the Theme it became. */
 const builtin = (id: string) =>
   BUILTIN_THEMES.find((t) => t.id === (Object.hasOwn(RENAMED_THEMES, id) ? RENAMED_THEMES[id] : id))
 
-/**
- * The name `sideby theme use` takes for "no Theme chosen": the Panel then shows the Default Theme on its own and,
- * inside a Portal, the Portal's colors. It names no Theme File.
- */
 export const NO_THEME = 'default'
 const reserved = (id: string) => Boolean(builtin(id)) || id === NO_THEME
 const DEFAULT = builtin(DEFAULT_THEME_ID) as BuiltinTheme
 
-/** Checks parsed JSON as a Theme File. Problems make it unusable; warnings are keys that were ignored. */
 export function checkThemeData(data: unknown): { theme?: ThemeFile; problems: string[]; warnings: string[] } {
   const problems: string[] = []
   const warnings: string[] = []
@@ -110,7 +97,6 @@ export function checkThemeData(data: unknown): { theme?: ThemeFile; problems: st
   }
 }
 
-/** Reads one Theme File: a regular file of at most 64 KB, never followed through a link. */
 export async function readThemeFile(
   path: string,
 ): Promise<{ theme?: ThemeFile; problems: string[]; warnings: string[] }> {
@@ -184,7 +170,6 @@ export async function listThemes(paths: Paths): Promise<ThemeEntry[]> {
 const swatchesOf = (l: PanelThemeTokens, d: PanelThemeTokens) =>
   [l.bg, l.accentSoft, l.primary, d.bg].filter((c): c is string => typeof c === 'string')
 
-/** A Theme File's colors before the contrast check: base, then accent roles, then the file's own tokens. */
 export function themeColors(theme: ThemeFile): { light: PanelThemeTokens; dark: PanelThemeTokens } {
   const base = builtin(theme.base ?? DEFAULT_THEME_ID) as BuiltinTheme
   const accent = theme.accent ? accentTokens(theme.accent) : { light: {}, dark: {} }
@@ -194,7 +179,6 @@ export function themeColors(theme: ThemeFile): { light: PanelThemeTokens; dark: 
   }
 }
 
-/** The colors for a Theme id (Built-in or file), with failing pairs moved until they pass. Unknown or broken: the Default Theme. */
 export async function resolveColors(paths: Paths, id: string | undefined): Promise<ResolvedColors> {
   const want = id === undefined || id === NO_THEME ? DEFAULT_THEME_ID : id
   const b = builtin(want)
@@ -226,7 +210,6 @@ function adjust(id: string, c: { light: PanelThemeTokens; dark: PanelThemeTokens
   return { id, light, dark, adjusted }
 }
 
-// Lightness and chroma of the maintainer's leaf scales, step 1 to 12; step 9 becomes the accent itself.
 const SCALE_LIGHT: [number, number][] = [
   [0.988, 0.014],
   [0.973, 0.029],
@@ -256,7 +239,6 @@ const SCALE_DARK: [number, number][] = [
   [0.94, 0.061],
 ]
 
-/** A 12-step scale around one color: step 9 is the color, the others follow the template's lightness. */
 export function accentScale(hex: string, dark: boolean): string[] {
   const [sL, sC, sH] = toOklch(hex)
   const k = sC / 0.18
@@ -269,11 +251,9 @@ export function accentScale(hex: string, dark: boolean): string[] {
   )
 }
 
-/** The accent roles of a Theme generated from one color; neutrals and warning colors stay the base Theme's. */
 export function accentTokens(hex: string): { light: PanelThemeTokens; dark: PanelThemeTokens } {
   const a = accentScale(hex, false)
   const d = accentScale(hex, true)
-  // Main button: the accent if white text reaches 3.2:1 on it, else the accent darkened until it does.
   const [L, C, H] = toOklch(hex)
   let l = L
   let p = hex.toLowerCase()
@@ -325,7 +305,6 @@ export interface ContrastPair {
   ratio?: number
   min: number
   ok: boolean
-  /** A value for `fg` that passes; only when it fails. */
   suggest?: string
 }
 
@@ -364,7 +343,6 @@ export function contrastPairs(c: { light: PanelThemeTokens; dark: PanelThemeToke
   return out
 }
 
-/** Moves `fg` along OKLCH lightness, away from `bg`, until it reaches `min`. */
 function passing(fg: string, bg: string, min: number): string {
   const [L, C, H] = toOklch(fg)
   const darker = toOklch(bg)[0] > 0.6
@@ -375,7 +353,6 @@ function passing(fg: string, bg: string, min: number): string {
   return darker ? '#000000' : '#ffffff'
 }
 
-/** Sets `panel.colorTheme`, keeping what it was so `undo` can put it back. */
 export async function useTheme(
   paths: Paths,
   id: string,
@@ -387,7 +364,6 @@ export async function useTheme(
     if (entry.problems.length)
       throw new Error(`Theme ${id} cannot be used: ${entry.problems[0]}; fix ${entry.path}`)
   }
-  // A Theme picked by name is kept even when it is the Default Theme: inside a Portal it wins over the Portal's colors.
   const before = (await loadConfig(paths.configFile)).panel?.colorTheme ?? NO_THEME
   const r = await editConfigPanel(paths.configFile, { colorTheme: id === NO_THEME ? null : id })
   if (r.changed) {
@@ -397,7 +373,6 @@ export async function useTheme(
   return { before, after: id, changed: r.changed }
 }
 
-/** Puts back the Theme from before the last `use`, only while config still holds what that `use` wrote. */
 export async function undoTheme(paths: Paths): Promise<{ before: string; after: string }> {
   let rec: { before?: unknown; after?: unknown }
   try {
@@ -413,7 +388,6 @@ export async function undoTheme(paths: Paths): Promise<{ before: string; after: 
   return { before: now, after: rec.before }
 }
 
-/** Writes a checked Theme File into the themes folder. */
 export async function saveThemeFile(paths: Paths, id: string, theme: ThemeFile): Promise<string> {
   if (!THEME_ID_RE.test(id) || reserved(id))
     throw new Error(
@@ -440,7 +414,6 @@ export async function removeThemeFile(
   return { path, wasActive }
 }
 
-/** A full Theme File for an id: a Built-in Theme gets every token, so it can be the start of the user's own. */
 export async function exportTheme(paths: Paths, id: string): Promise<ThemeFile> {
   const b = builtin(id)
   if (b)
@@ -456,13 +429,11 @@ export async function exportTheme(paths: Paths, id: string): Promise<ThemeFile> 
   return r.theme
 }
 
-/** Keeps a Theme for one look at the Panel without choosing it (`sideby theme preview`). */
 export async function setPreview(paths: Paths, theme: ThemeFile): Promise<void> {
   await mkdir(paths.stateDir, { recursive: true })
   await writeFileAtomic(previewFile(paths), `${JSON.stringify({ at: Date.now(), theme })}\n`)
 }
 
-/** The previewed Theme's colors, if one was set in the last ten minutes. */
 export async function previewColors(paths: Paths): Promise<ResolvedColors | undefined> {
   try {
     const rec = JSON.parse(await readFile(previewFile(paths), 'utf8')) as { at?: number; theme?: unknown }
@@ -502,7 +473,6 @@ function oklchRgb(L: number, C: number, H: number): number[] {
   ]
 }
 
-/** OKLCH to #rrggbb, lowering chroma until the color fits sRGB. */
 export function fromOklch(L: number, C: number, H: number): string {
   const l = Math.min(1, Math.max(0, L))
   let c = C
@@ -521,7 +491,6 @@ const luminance = (hex: string) => {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
-/** WCAG 2 contrast ratio of two #rrggbb colors. */
 export function contrast(a: string, b: string): number {
   const x = luminance(a)
   const y = luminance(b)

@@ -1,5 +1,3 @@
-// The Menu Bar Item's shortcut (spec §3.31): which combinations a user may pick, what the Panel and CLI show about the
-// last registration, and how a change reaches a running menu bar item. launchctl goes to an injected exec.
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { describe, it } from 'node:test'
@@ -25,7 +23,6 @@ describe('setMenubarHotkey', () => {
       await writeHotkeyState(stateDir, { label: '⌃⌘K', registered: true, at: '2026-10-20T00:00:00.000Z' })
       const r = await setMenubarHotkey({ configFile, stateDir, value: 'ctrl+cmd+k', ctx })
       assert.deepEqual([r.changed, r.nudged, r.hotkey.registered], [true, true, true])
-      // The running item is told through a distributed notification, not restarted.
       const [file, ...args] = calls.at(-1)!
       assert.deepEqual([file, args[0], args[1]], ['/usr/bin/osascript', '-l', 'JavaScript'])
       assert.match(args[3]!, /postNotificationName[\s\S]*dev\.sideby\.menubar\.reload/)

@@ -13,9 +13,7 @@ export interface SkillPlaces {
 export interface SkillHostRow {
   family: string
   user(p: SkillPlaces): string[]
-  /** The same in a project, relative to the session's folder and each folder above it up to the checkout's root. */
   project: readonly string[]
-  /** Project folders the Host reads only in the session's own folder. */
   here?: readonly string[]
   invoke(name: string): string
   /**
@@ -23,11 +21,8 @@ export interface SkillHostRow {
    * follows a call. Where Enter in such a list would run the skill at once, a space closes the list instead.
    */
   picks?: true
-  /** What a SKILL.md must have before the Host loads it at all. */
   needs?: 'frontmatter' | 'description'
-  /** Whether the Host follows `disable-model-invocation` and `user-invocable`; other Hosts are not known to. */
   honours: { manual: boolean; hidden: boolean }
-  /** JSON files whose top-level `exclude` turns skills off by folder name, in every folder the Host reads. */
   excludes?: { user(p: SkillPlaces): string[]; project: string }
   /**
    * ADR-0136: what the Host's screen shows, from the lines Orca renders. `empty` only when its input box is recognised

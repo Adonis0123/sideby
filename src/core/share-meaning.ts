@@ -1,9 +1,5 @@
 import type { SharedItemDef } from '../types.ts'
 
-/**
- * What one Shared Item looks like in an Account, in one fixed English sentence for `sideby families` (spec §3.16).
- * Agents quote it to users, so it follows the Share Mode rules of spec §3.3 and never promises more.
- */
 export function shareMeaning(item: SharedItemDef): string {
   const main = item.mainPath ? `~/${item.mainPath}` : "the Main Account's"
   const base = ((): string => {

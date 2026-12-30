@@ -13,10 +13,9 @@ export interface NetworkPageOptions {
   lang?: 'auto' | 'en' | 'zh'
 }
 
-/** The generic page owns diagnosis and interaction; sideby owns only its theme, icon, token header and footer. */
 export function renderNetworkPage(opts: NetworkPageOptions): string {
   const theme = opts.theme ?? resolveTheme(undefined)
-  // A Portal serves this page under /panel/; only the Host root favicon carries the current surface's Network icon.
+  // WHY: a Portal serves this page under /panel/; only the Host root favicon carries the current surface's Network icon.
   const favicon = `/favicon.svg?v=${FAVICON_VERSION}`
   return renderPortalNetworkPage({
     basePath: opts.basePath,

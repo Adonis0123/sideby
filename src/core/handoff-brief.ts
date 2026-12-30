@@ -1,5 +1,3 @@
-// Finishing a Handoff Brief before the next Account starts (spec §3.17 "Handoff Brief"): keep what the session or
-// the user wrote, else what sideby put together from the session's records, and add the repository state. No model.
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { openRegularFile, writeFileAtomic } from './fs-safe.ts'
@@ -14,7 +12,6 @@ async function git(cwd: string, args: string[]): Promise<string> {
   return stdout.trimEnd()
 }
 
-/** Branch, uncommitted files and `git diff --stat`, as Markdown; '' outside a git work tree. Never commits or stashes. */
 export async function gitSection(cwd: string): Promise<string> {
   try {
     if ((await git(cwd, ['rev-parse', '--is-inside-work-tree'])) !== 'true') return ''
@@ -24,9 +21,7 @@ export async function gitSection(cwd: string): Promise<string> {
   const out = ['## Repository state (added by sideby)', '', `Working directory: ${cwd}`]
   try {
     out.push(`Branch: ${(await git(cwd, ['rev-parse', '--abbrev-ref', 'HEAD'])) || '(detached)'}`)
-  } catch {
-    // a repository without commits
-  }
+  } catch {}
   try {
     const status = (await git(cwd, ['status', '--porcelain'])).split('\n').filter(Boolean)
     out.push('', 'Uncommitted files:', '')
@@ -34,9 +29,7 @@ export async function gitSection(cwd: string): Promise<string> {
     if (status.length > MAX_STATUS_LINES) out.push(`    … and ${status.length - MAX_STATUS_LINES} more`)
     const stat = await git(cwd, ['diff', '--stat'])
     if (stat) out.push('', 'Diff stat:', '', ...stat.split('\n').map((l) => `    ${l}`))
-  } catch {
-    // git refused; the branch line is still useful
-  }
+  } catch {}
   return `${out.join('\n')}\n`
 }
 
@@ -62,16 +55,11 @@ export const ASSEMBLED_NOTE =
 export const UNFINISHED_NOTE =
   '> The previous session did not finish the brief above. sideby added what it found in the session’s records below.'
 
-/**
- * Writes the final Brief to `target` (mode 600) and says where it came from: the user's or the session's Brief
- * named in `ready`, the session's Brief already at `target`, else `assembled`, plus the repository state. A session's
- * Brief without `BRIEF_DONE` is kept, with `assembled` added under it (ADR-0032).
- */
 export async function finishBrief(opts: {
   target: string
   ready: Pick<ReadyFile, 'brief' | 'briefSource'>
   assembled?: string
-  /** ADR-0157: turns ran after the session finished its Brief, so what the records say is added to a finished one too. */
+  // WHY: ADR-0157: turns ran after the session finished its Brief, so even a finished one is out of date.
   lateTurns?: boolean
   cwd: string
 }): Promise<{ path: string; source: 'agent' | 'sideby' | 'user'; rawHead?: string }> {

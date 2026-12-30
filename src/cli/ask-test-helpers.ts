@@ -1,4 +1,3 @@
-// Shared by the src/cli/ask*.test.ts files. Kept out of dist/ by tsconfig.build.json.
 import assert from 'node:assert/strict'
 import { PassThrough } from 'node:stream'
 import { Value } from 'typebox/value'
@@ -7,7 +6,6 @@ import type { Env } from '../types.ts'
 import { runMain, spawnMain } from './cli-test-helpers.ts'
 import { OUTPUT_SCHEMAS } from './json-schemas.ts'
 
-// Joined at run time so the source never holds a key-shaped string (leak-check).
 export const FAKE_KEY = ['sk', 'abcdefghijklmnopqrstuv'].join('-')
 
 export function cli(

@@ -1,5 +1,3 @@
-// Finishing the Handoff Brief (spec §3.17): where its text comes from, the repository state, the file mode, and a
-// first prompt that carries only the path.
 import assert from 'node:assert/strict'
 import { readFile, stat } from 'node:fs/promises'
 import { describe, it } from 'node:test'

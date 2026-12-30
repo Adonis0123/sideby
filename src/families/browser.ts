@@ -32,7 +32,6 @@ const BUILTIN: ReadonlyMap<string, WebsiteDef> = new Map(
   ).map((w) => [w.family, w]),
 )
 
-/** The website of a Family: sideby's own for a built-in one, else the one its plugin declares. */
 export function websiteDef(
   families: ReadonlyMap<string, FamilyDef>,
   familyId: string,
@@ -43,7 +42,6 @@ export function websiteDef(
   return w ? { ...w, family: familyId } : undefined
 }
 
-/** Every website origin that can be matched, for the origins to read. */
 export function matchedOrigins(families: ReadonlyMap<string, FamilyDef>): string[] {
   const ids = new Set([...BUILTIN.keys(), ...families.keys()])
   return [...new Set([...ids].flatMap((id) => websiteDef(families, id)?.match?.origin ?? []))]

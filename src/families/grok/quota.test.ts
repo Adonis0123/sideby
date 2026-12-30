@@ -15,7 +15,6 @@ import {
   readGrokLogQuota,
 } from './quota-log.ts'
 
-/** The fullest window's used percent, as the hook reads it; null when unknown. */
 const top = (w: { usedPercent: number }[] | null) => (w ? Math.max(0, ...w.map((x) => x.usedPercent)) : null)
 
 const builtins = [{ plugin: grokPlugin, version: '0.1.0', description: '', defaultEnabled: true }]
@@ -23,7 +22,6 @@ const builtins = [{ plugin: grokPlugin, version: '0.1.0', description: '', defau
 const iso = (hours: number) => new Date(Date.now() + hours * 3600_000).toISOString()
 const START = iso(-24)
 const END = iso(24 * 6)
-/** Values that must never leave the answer or the log: an id and a token's tail. */
 const SECRETS = ['u-secret-7781', 'tok-tail-9f3c', 'team-secret-55']
 
 const billing = (pct: number, end = END) => ({
@@ -38,10 +36,6 @@ const billing = (pct: number, end = END) => ({
   user_id: SECRETS[0],
 })
 
-/**
- * A fake `grok` that records how it was started and the request it read, then answers as `<bin>/grok.mode` says:
- * `ok`, `notfound`, `auth`, `apikey`, `garbage`, `exit`, `hang`, `expired` or `authonce`.
- */
 async function fakeGrok(h: FakeHome, mode = 'ok', pct = 6): Promise<void> {
   await writeFile(join(h.bin, 'grok.mode'), mode)
   const answers = {
@@ -84,13 +78,11 @@ process.stdin.on('data', (d) => {
     buf = buf.slice(i + 1)
     rec({ req })
     if (mode === 'hang') continue
-    // expired, authonce: the first ask fails (as with an expired token, or one passing sign-in request), the next answers.
     const once = { expired: answers.internal, authonce: answers.auth }[mode]
     const answer = once ? (req.id === 1 ? once : answers.ok) : answers[mode]
     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, ...answer }) + '\\n')
   }
 })
-// A Grok that hangs ignores its closed stdin too, so only sideby's SIGTERM ends it.
 process.stdin.on('end', () => { if (mode !== 'hang') process.exit(0) })
 if (mode === 'hang') setInterval(() => {}, 1000)
 `
@@ -156,12 +148,10 @@ describe('Grok quota (spec §3.26)', () => {
       )
       assert.deepEqual(runs.map((r) => r.grokHome).sort(), [h.path('.grok-work'), null].sort())
       assert.ok(runs.every((r) => r.noUpdate === '1' && r.xai === null))
-      // One request each, the billing method, no `initialize` and no session.
       assert.deepEqual(
         log.filter((r) => r.req).map((r) => (r.req as { method: string }).method),
         ['_x.ai/billing', '_x.ai/billing'],
       )
-      // Only sideby's state changed: nothing in any account directory.
       const changed = diffSnapshots(before, await snapshot(h.home))
       assert.ok(changed.length > 0)
       assert.deepEqual(
@@ -191,7 +181,6 @@ describe('Grok quota (spec §3.26)', () => {
       await writeQuotaStore(file, { ...entry, attemptedAt: iso(-0.3) })
       await rt.quota(main)
       assert.equal(await starts(h), 3)
-      // `never` (the hook's way) only reads what is kept.
       await writeQuotaStore(file, { ...entry, attemptedAt: iso(-1) })
       await rt.quota(main, { fetch: 'never' })
       assert.equal(await starts(h), 3)
@@ -316,7 +305,6 @@ describe('Grok quota from its log (spec §3.26)', () => {
         logLine(iso(-3), GROK_BILLING_MSG, { config: billing(20).config, subscriptionTier: 'SuperGrok' }),
         logLine(iso(-2), 'auth init user_info check', { userId: SECRETS[0], token: `…${SECRETS[1]}` }),
         logLine(iso(-1), GROK_BILLING_MSG, { config: billing(35).config, subscriptionTier: 'SuperGrok' }),
-        // The message inside another field is not a billing line.
         logLine(iso(-0.5), 'something else', { note: GROK_BILLING_MSG, config: billing(99).config }),
         '{not json',
       ]
@@ -328,7 +316,6 @@ describe('Grok quota from its log (spec §3.26)', () => {
       assert.equal(q.plan, 'SuperGrok')
       assert.equal(q.source, 'logs/unified.jsonl')
       assertNoSecrets(JSON.stringify(q))
-      // Read backwards across chunks: a billing line far from the end is still found.
       const filler = logLine(iso(-0.2), 'noise', { pad: 'x'.repeat(2000) })
       await h.write(
         '.grok-far/logs/unified.jsonl',

@@ -1,5 +1,3 @@
-// "Send to it" on the Sessions page (spec §3.32 step 2): the screenshot upload, the send and the latest-Message
-// endpoints, behind the Panel's usual checks. sendMessage and listMessages are replaced, so no test reaches a Session.
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises'
@@ -110,12 +108,10 @@ function request(
         })
       },
     )
-    // A refused upload may close the connection before the whole body is written.
     req.on('error', (err: NodeJS.ErrnoException) =>
       err.code === 'EPIPE' || err.code === 'ECONNRESET' ? undefined : reject(err),
     )
     if (raw && opts.chunked) {
-      // No content-length: the server only learns the size by reading.
       for (let at = 0; at < body.length; at += 1024 * 1024) req.write(body.subarray(at, at + 1024 * 1024))
       req.end()
     } else req.end(raw ? body : JSON.stringify(body ?? {}))
@@ -136,7 +132,6 @@ const close = (s: Server) =>
     s.closeAllConnections()
   })
 
-/** A Panel over a fake HOME whose sends and Message list are `fake`; `readOnly` for the second Panel. */
 async function panel(h: FakeHome, source: LiveSessionsSource, readOnly = false) {
   await seedDemoMain(h.write)
   const runtime = () => createRuntime({ env: h.env, builtins: [asBuiltin(demoPlugin(demoFamily()))] })
@@ -159,7 +154,6 @@ async function panel(h: FakeHome, source: LiveSessionsSource, readOnly = false) 
   return { ...s, good, home }
 }
 
-/** A sendMessage that records what it was asked and answers `answer`. */
 function fakeSend(answer: (home: string) => MessageReceipt) {
   const calls: { target: string; opts: SendOptions; existed: boolean[] }[] = []
   const send = async (rt: Runtime, target: string, opts: SendOptions) => {
@@ -180,7 +174,6 @@ describe('panel "Send to it"', () => {
           text: '  run the tests again  ',
         })
         assert.equal(r.status, 200, JSON.stringify(r.body))
-        // Sent as the user: the Panel never names a sender Session, so the Message carries no Reply line.
         assert.deepEqual(
           f.calls.map((c) => [c.target, c.opts]),
           [[SID, { text: 'run the tests again', images: [], fromUser: true }]],
@@ -188,7 +181,6 @@ describe('panel "Send to it"', () => {
         const m = r.body.message as MessageReceipt
         assert.equal(m.status, 'delivered')
         assert.equal(m.file, '~/.local/state/sideby/messages/61230c3d/m1a2b3.md')
-        // Only a Message the user pastes gets the way to the tab.
         assert.equal(r.body.orca, undefined)
       } finally {
         await close(server)
@@ -262,7 +254,7 @@ describe('panel "Send to it"', () => {
         const text = await request(port, '/api/sessions/attach', good, Buffer.from('hello, not a picture'))
         assert.equal(text.status, 415)
         const big = Buffer.concat([PNG, Buffer.alloc(20 * 1024 * 1024)])
-        // Only the header: the server answers before reading a byte, so a body could race its closing.
+        // WHY: Only the header: the server answers before reading a byte, so a body could race its closing.
         const declared = await request(
           port,
           '/api/sessions/attach',
@@ -273,7 +265,6 @@ describe('panel "Send to it"', () => {
         assert.match(String(declared.body.error), /over 20 MB/)
         const streamed = await request(port, '/api/sessions/attach', good, big, { chunked: true })
         assert.equal(streamed.status, 413)
-        // A video staged through the AI Task upload cannot be sent either.
         const staged = await request(port, '/api/ask/attach', good, MP4)
         assert.equal(staged.status, 200, JSON.stringify(staged.body))
         const r = await request(port, '/api/sessions/send', good, {
@@ -348,7 +339,6 @@ describe('panel "Send to it"', () => {
           )
         }
         assert.equal(f.calls.length, 0, 'nothing refused was sent')
-        // The chips are a read: a read-only Panel shows them too.
         assert.equal((await request(ro.port, '/api/sessions/messages', ro.good)).status, 200)
         assert.equal(
           (await request(rw.port, '/api/sessions/messages', { origin: rw.good.origin })).status,
@@ -401,7 +391,6 @@ describe('panel "Send to it"', () => {
           },
         })
         assert.match(latest.abc!.pasteText!, /^Read .*\.md$/)
-        // The paste line is the one place a path may appear: the user pastes it into the tab.
         const { pasteText: _line, ...rest } = latest.abc!
         assert.ok(!JSON.stringify({ ...latest, abc: rest }).includes(home), 'no other paths')
       } finally {
@@ -475,7 +464,6 @@ describe('panel "Receiving messages" (ADR-0045)', () => {
             ['~/.claude-002/settings.json', 'hold', true],
           ],
         )
-        // A read-only Panel shows the list but changes nothing.
         assert.equal((await request(ro.port, '/api/messages/inbound', good(ro))).status, 200)
         for (const path of ['/api/messages/inbound/accept', '/api/messages/inbound/undo'])
           assert.equal(
@@ -488,7 +476,6 @@ describe('panel "Receiving messages" (ADR-0045)', () => {
           'hold',
         )
 
-        // The preview names the files; a confirmation with another list writes nothing.
         const preview = await request(rw.port, '/api/messages/inbound/accept', good(rw))
         const files = preview.body.files as string[]
         assert.deepEqual(files, ['~/.claude/settings.json', '~/.claude-002/settings.json'])

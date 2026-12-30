@@ -1,4 +1,3 @@
-// A Family used only by tests: one Shared Item per Share Mode, a fake Host binary named `demo`.
 import type { BuiltinPlugin } from '../src/plugins/loader.ts'
 import type { FamilyDef, Plugin, SharedItemDef } from '../src/types.ts'
 
@@ -44,7 +43,6 @@ export function asBuiltin(plugin: Plugin, defaultEnabled = true): BuiltinPlugin 
   return { plugin, version: '0.0.0-test', description: 'test', defaultEnabled }
 }
 
-/** Populates a Main Account with one source for every demo Shared Item. */
 export async function seedDemoMain(write: (rel: string, data: string, mode?: number) => Promise<string>) {
   await write('.demo/skills/a/SKILL.md', '# a\n')
   await write('.demo/rules.md', 'rules\n')

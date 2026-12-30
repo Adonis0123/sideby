@@ -1,6 +1,3 @@
-// Session History (spec §3.33, ADR-0042): every Session of every Account, grouped by Project and searchable. The
-// History Index keeps what the Family readers parse; this module keeps it in step with the Hosts' files and answers
-// listings, searches, one Session's messages and the tool-output scan. Read-only towards every Host directory.
 import { lstatSync, statSync } from 'node:fs'
 import { realpath, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
@@ -40,7 +37,6 @@ import { closedAsOf, closedKey, sleeps } from './session-closed.ts'
 import { readHandoffChains } from './session-handoffs.ts'
 import { callWeight, type RankedSkill, rankFollowUps } from './skill-follow-ups.ts'
 
-// The Project helpers live in history-project.ts; `projectsNamed` stays importable from here.
 export { projectsNamed }
 
 export type IndexState = 'building' | 'ready' | 'off' | 'unavailable'
@@ -49,16 +45,10 @@ export interface HistorySource {
   account: string
   accountLabel: string
   family: string
-  /** Sessions stored for the Account. */
   sessions: number
-  /** Record files found. */
   files: number
-  /** Record files that could not be read. */
   failed: number
-  /** Why the Account has no Sessions or could not be listed, in plain words. */
   note?: string
-  /** The same reason as a code: no record files, records without a conversation, a folder that could not be read,
-   * or a Family sideby reads no history for. */
   reason?: 'empty' | 'no-conversation' | 'unreadable' | 'unsupported'
 }
 
@@ -77,13 +67,11 @@ export interface HistorySession {
   model?: string
   startedAt: string
   updatedAt: string
-  /** ADR-0133: when it was closed, as far as sideby saw it; only with `closed`. */
   closedAt?: string
   messages: number
   script: boolean
   parent?: string
   children: number
-  /** The first prompt on one line, when it says more than the title. */
   preview?: string
   snippet?: string
   live: boolean
@@ -91,24 +79,18 @@ export interface HistorySession {
   resumeCommand: string
   continueCommand: string
   reference: string
-  /** The key of the group the Session is listed under, when the list is grouped. */
   group?: string
-  /** `tools` when the words were found only in its tool output (`sideby history --tools`). */
   foundIn?: 'tools'
 }
 
 export interface IndexProgress {
   state: IndexState
-  /** Files read in the current build, and how many it has to read. */
   progress: { done: number; total: number }
 }
 
 export interface HistoryGroup {
-  /** The Project path, Category name, Account ref, Family id or day (`today`, `yesterday`, `week`, `month`,
-   * `older`); '' for Sessions without one, listed last. */
   key: string
   label: string
-  /** Sessions in the group, collapsed or not. */
   sessions: number
   updatedAt: string
   collapsed?: boolean
@@ -116,11 +98,8 @@ export interface HistoryGroup {
 
 export interface HistoryResult extends IndexProgress {
   sessions: HistorySession[]
-  /** Sessions in the paged list: the matches, without those in collapsed groups. */
   total: number
-  /** The groups of every match, in order, when `group` is set and not `none`. */
   groups?: HistoryGroup[]
-  /** Set when a Plugin sorts Projects into categories: what they are called and which Plugin. */
   categories?: { label: string; from: string }
   sources: HistorySource[]
   problems: string[]
@@ -129,24 +108,17 @@ export interface HistoryResult extends IndexProgress {
 export type Since = 'today' | '7d' | '30d' | 'all'
 
 export interface HistoryQuery {
-  /** Words, split on white space; every word must match. */
   q?: string
-  /** A Project path, or a Project name as `history projects` shows it. */
   project?: string
   family?: string
-  /** An Account ref or Alias. */
   account?: string
   since?: Since
   /** ADR-0133: only Sessions that ended, by when they were closed; `since` then counts from there. */
   closed?: boolean
   scripts?: boolean
-  /** A Project Category: only Sessions in its Projects. */
   category?: string
-  /** List the Sessions under group headers; `none` (the default) lists them as one. */
   group?: GroupBy
-  /** Group keys whose Sessions are counted but left out of the page. */
   collapsed?: string[]
-  /** List only this many Sessions of each group, except of those in `expanded`. */
   perGroup?: number
   expanded?: string[]
   limit?: number
@@ -156,7 +128,6 @@ export interface HistoryQuery {
 const DAY = 86_400_000
 // WHY: a closing time can be up to a minute early (session-closed.ts), and a host still writes its record while it ends.
 const CLOSED_SLACK_MS = 2 * 60_000
-/** How old a Session is when its age has halved its search score; older ones go on falling, more slowly. */
 const RECENCY = 30 * DAY
 const SYNC_EVERY_MS = 10_000
 const PLACES_CHECK_EVERY_MS = 60_000
@@ -169,7 +140,7 @@ const PARSE_AT_ONCE = 8
 const FIRST_FLUSH_SIZE = 8
 const WRITE_BATCH_SIZE = 32
 const SHORT_BACKFILL_BATCH = 25
-// WHY: built-in readers only descend non-symlink subdirectories under these roots, so resolving the root once per Account avoids thousands of per-subdirectory realpath calls.
+// WHY: built-in readers descend no symlinked subdirectory under these roots, so one realpath of the root is enough.
 const BUILTIN_RECORD_ROOT: Readonly<Record<string, string>> = {
   claude: 'projects',
   codex: 'sessions',
@@ -186,11 +157,8 @@ interface State {
   syncing?: Promise<void>
   syncScope?: string
   scopedSync: Map<string, number>
-  /** Set once the State is replaced: its sync stops and its index closes when the work in flight ends. */
   retired?: boolean
-  /** The previous State's close, which this State's index waits for before it opens or deletes the file. */
   after?: Promise<void>
-  /** Reads in flight on this State's index; a retired State closes its index only after they end. */
   reads: Set<Promise<unknown>>
   lastSync: number
   placesCheckedAt: number
@@ -199,27 +167,21 @@ interface State {
   state: IndexState
   done: number
   total: number
-  /** Per Account: why it could not be listed, or that it has no Session folder. */
   notes: Map<string, string>
   problems: string[]
-  /** Set when the index file could not be opened and an in-memory one is used instead. */
   fallback?: string
-  /** The device and inode of the index file this State opened, to notice another process deleting or replacing it. */
   fileId?: string
   dirSymlinkFree: Map<string, boolean>
   dirSymlinkAt: number
   lastHandoffKey?: string
   lastHandoffIds?: ReadonlySet<string>
   backfilling?: Promise<void>
-  /** ADR-0135: the names each Session's prompts call, by row id; memory only. */
   calls?: Map<number, { sig: string; names: Map<string, number>; later: Map<string, number> }>
 }
 
 const STATES = new Map<string, State>()
-/** Per index file: the last close or delete in flight. A new State opens nothing before it ends. */
 const BARRIER = new Map<string, Promise<void>>()
 
-/** Makes `work` the barrier of `key` until it ends. */
 function fence(key: string, work: Promise<unknown>): Promise<void> {
   const done = work.then(
     () => {},
@@ -232,7 +194,7 @@ function fence(key: string, work: Promise<unknown>): Promise<void> {
   return done
 }
 
-/** What a Session id may look like: the Hosts use UUIDs and similar plain names. */
+// WHY: a Session id goes into a resume command the user may run in a shell, so only plain ids are kept.
 export const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 
 export const historyIndexPath = (rt: Pick<Runtime, 'paths'>): string =>
@@ -240,7 +202,6 @@ export const historyIndexPath = (rt: Pick<Runtime, 'paths'>): string =>
 
 const enabled = (rt: Pick<Runtime, 'config'>): boolean => rt.config.history?.index !== false
 
-/** `dev:ino` of the file at `path`, or '' when there is none. */
 function fileIdOf(path: string): string {
   try {
     const st = statSync(path)
@@ -253,8 +214,7 @@ function fileIdOf(path: string): string {
 function stateOf(rt: Runtime): State {
   const key = historyIndexPath(rt)
   let s = STATES.get(key)
-  // Another sideby process (the Panel, a second command) may have cleared or rebuilt the file: this one then closes
-  // its handle on the old file instead of writing into a deleted one, and opens the current file.
+  // WHY: another sideby process may have deleted or rebuilt the file; the old handle writes into the dead one.
   if (s && ((s.fileId && fileIdOf(key) !== s.fileId) || s.enabled !== enabled(rt))) {
     retire(s)
     s = undefined
@@ -284,10 +244,6 @@ function stateOf(rt: Runtime): State {
   return s
 }
 
-/**
- * Retires `s`: new calls get a new State, and its index closes once the open, sync and reads in flight on it end;
- * `then` (deleting the file) runs after that, before any new State opens the file.
- */
 function retire(s: State, then?: () => Promise<unknown>): Promise<void> {
   s.retired = true
   if (STATES.get(s.key) === s) STATES.delete(s.key)
@@ -304,7 +260,6 @@ function retire(s: State, then?: () => Promise<unknown>): Promise<void> {
   )
 }
 
-/** Runs `fn` on the current State, counted as a read so a retire waits for it before it closes the index. */
 async function reading<T>(rt: Runtime, fn: (s: State) => Promise<T>): Promise<T> {
   const s = stateOf(rt)
   const p = fn(s)
@@ -320,7 +275,7 @@ async function indexOf(_rt: Runtime, s: State): Promise<HistoryIndex | undefined
   if (s.index) return s.index
   s.opening ??= (async () => {
     await s.after
-    // A retired State never opens (or deletes) the file again; it only finishes the call that is already waiting.
+    // WHY: a retired State must not touch the file, which its successor may be deleting or opening.
     if (s.retired) return HistoryIndex.open(':memory:', false)
     if (!s.enabled) {
       await HistoryIndex.remove(s.key).catch((err: Error) => {
@@ -424,14 +379,12 @@ const SHOW_CACHE = new Map<string, ShowCacheEntry>()
 export function clearShowCache(): void {
   SHOW_CACHE.clear()
 }
-/** Closes the History Index of `rt` (tests), after the open, sync and reads in flight end. */
 export function closeHistory(rt: Runtime): Promise<void> {
   SHOW_CACHE.clear()
   const s = STATES.get(historyIndexPath(rt))
   return s ? retire(s) : (BARRIER.get(historyIndexPath(rt)) ?? Promise.resolve())
 }
 
-/** Closes the History Index like closeHistory, then deletes its files before any new State opens them. */
 async function clearHistory(rt: Runtime): Promise<boolean> {
   const key = historyIndexPath(rt)
   let removed = false
@@ -457,11 +410,6 @@ async function mapLimit<T>(items: T[], n: number, fn: (t: T) => Promise<void>): 
   )
 }
 
-/**
- * Brings the History Index in step with the Hosts' files: lists every Account's record files, forgets the ones that
- * are gone, and reads the new or changed ones, newest first. One sync runs at a time; a call while one runs waits for
- * it. An Account that cannot be listed keeps the Sessions already stored for it.
- */
 export async function syncHistory(
   rt: Runtime,
   opts: { force?: boolean; family?: string } = {},
@@ -492,7 +440,6 @@ export async function syncHistory(
       { ok: true; map: Map<string, string> } | { ok: false; err: unknown }
     >()
     const rootReals = new Map<string, { rootDir: string; prefix: string; real: string }>()
-    // WHY: launch list(), host titles() and canonical root realpath concurrently, overlapping SQLite fileSigs() with async filesystem I/O.
     const listWork = Promise.all(
       accounts.map(async (a) => {
         const reader = historyReader(a.family, rt.families)!
@@ -534,10 +481,8 @@ export async function syncHistory(
     const refs = new Set(allAccounts.map((a) => a.ref))
     const seen = new Set<string>()
     const todo: { account: Account; file: HistoryFile }[] = []
-    // Two Accounts whose record folders (or nested folders such as `subagents`) are links to one folder list the
-    // same files: each is kept once, for the first Account that lists it, so a Session is not listed twice.
-    // WHY: verify via cached lstat that no ancestor between rootDir and dirname(f.path) is a symlink before using
-    // the rootReal shortcut; expire cache periodically so newly added symlinks are still caught.
+    // WHY: two Accounts may link one record folder, so each real file is kept once. The rootReal shortcut holds only
+    // while no folder on the way is a symlink; the cache expires so newly added links are still caught.
     if (now - s.dirSymlinkAt > SYMLINK_CACHE_TTL_MS || s.dirSymlinkFree.size > SYMLINK_CACHE_MAX) {
       s.dirSymlinkFree.clear()
       s.dirSymlinkAt = now
@@ -593,7 +538,6 @@ export async function syncHistory(
         if (known.get(f.path)?.sig !== f.sig) todo.push({ account: a, file: f })
       }
     }
-    // A file is forgotten when its Account was listed and no longer has it, or the Account is gone.
     const gonePaths = [...known]
       .filter(([path, k]) => !seen.has(path) && (!refs.has(k.account) || listed.has(k.account)))
       .map(([path]) => path)
@@ -646,7 +590,6 @@ export async function syncHistory(
         if (s.retired) return
         let input: SessionInput | undefined
         if (parsed) parsed.parent ??= file.parent
-        // A Session id goes into a resume command the user may run, so only plain ids are kept.
         if (parsed && SAFE_ID.test(parsed.sessionId) && (!parsed.parent || SAFE_ID.test(parsed.parent))) {
           let p = await projects.resolve(parsed.cwd, parsed.gitRoot)
           if (p.gone && !(parsed.gitRoot && livingProjects([parsed.gitRoot]).size)) {
@@ -675,7 +618,6 @@ export async function syncHistory(
         })
         if (pendingWrites.length >= (flushedOnce ? WRITE_BATCH_SIZE : FIRST_FLUSH_SIZE)) flushWrites()
       } catch (err) {
-        // A file that vanished mid-read is picked up (or forgotten) by the next sync.
         if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
           failed++
           try {
@@ -690,16 +632,14 @@ export async function syncHistory(
     })
     flushWrites()
     if (s.retired) return
-    // An Account given a new name or short command is found by it, also in Sessions read before.
     try {
       idx.relabel(labels)
     } catch (err) {
       if (isSqliteBusy(err)) busy++
       else throw err
     }
-    // A folder removed, or made a repository, after its Sessions were read moves them without reading them again.
-    // WHY: check live folders (plus newly active cwds) every sync and rotate through already-gone folders in bounded
-    // batches so restored workspaces still update on normal refreshes without re-statting thousands of gone paths at once.
+    // WHY: a folder can be removed, restored or made a repository after its Sessions were read; already-gone ones are
+    // checked in bounded batches, since there can be thousands.
     const checkNow = Date.now()
     if (opts.force || !s.placesCheckedAt || checkNow - s.placesCheckedAt >= PLACES_CHECK_EVERY_MS) {
       const allPlaces = idx.places()
@@ -750,7 +690,6 @@ export async function syncHistory(
       problems.push(
         `${failed} session file${failed === 1 ? '' : 's'} could not be read; they are tried again once they change`,
       )
-    // ADR-0121: compute the Handoff title plan once so setHostTitles skips only resolvable hops and applyHandoffTitlePlan reuses it.
     const handoffChains = await readHandoffChains(rt.paths.stateDir).catch(() => [])
     const hostTitleMaps = handoffChains.length
       ? [...titleResults.values()].flatMap((tr) => (tr.ok ? [tr.map] : []))
@@ -820,10 +759,8 @@ export async function syncHistory(
   return s.syncing
 }
 
-/** How long a listing waits for a first build before it answers with what is built so far. */
 export const FIRST_ANSWER_MS = 2_500
 
-/** Waits for `sync` with `wait`; else for at most FIRST_ANSWER_MS while nothing was built yet, then not at all. */
 async function settle(s: State, sync: Promise<void>, wait?: boolean): Promise<void> {
   if (wait) return sync
   sync.catch(() => {})
@@ -836,7 +773,6 @@ async function settle(s: State, sync: Promise<void>, wait?: boolean): Promise<vo
   clearTimeout(timer)
 }
 
-/** Starts a sync without waiting for it; what is already built answers at once. */
 export function syncHistoryInBackground(rt: Runtime): void {
   kickBackgroundSync(rt, stateOf(rt))
 }
@@ -848,7 +784,6 @@ function progressOf(s: State): IndexProgress {
 /** ADR-0135: `known: false` when there is no text to look in, so nothing may be called unused. */
 export interface SkillCalls {
   known: boolean
-  /** By name, only called skills: how often, when their last Session was last active (ms), and `callWeight` summed. */
   calls: Record<string, { count: number; last: number; score: number }>
 }
 
@@ -859,13 +794,11 @@ const CALL =
 const CODE_BLOCK = /```[\s\S]*?```/g
 const SLICE_MS = 8
 
-/** ADR-0136: the same calls, only those after each Session's first prompt, ranked. */
 export interface FollowUps {
   known: boolean
   ranked: RankedSkill[]
 }
 
-/** What each Session a person started called, in slices, so it never holds up another answer for long. */
 async function calledIn(idx: HistoryIndex, s: State) {
   const had = s.calls ?? new Map()
   const next: NonNullable<State['calls']> = new Map()
@@ -911,11 +844,6 @@ const withCalls = <T>(
     return use(await calledIn(idx, s))
   })
 
-/**
- * ADR-0135, ADR-0139: how often a prompt calls each of `names` as `/name`, `$name` or `/skill:name`, in Sessions a
- * person started. From the History Index alone; what each Session held is remembered while the process runs, so a
- * second call reads only the Sessions that changed.
- */
 export function skillCalls(
   rt: Runtime,
   names: readonly string[],
@@ -949,7 +877,6 @@ export const skillFollowUps = (
     ranked: rankFollowUps(all, new Set(names), opts.now ?? Date.now()),
   }))
 
-/** True once a first build finished (the Panel then answers without waiting). */
 export const historyBuilt = (rt: Runtime): boolean => stateOf(rt).built
 
 async function sourcesOf(
@@ -1000,10 +927,6 @@ function sinceMs(since: Since | undefined, now = Date.now()): number | undefined
 
 const SINCE = new Set(['today', '7d', '30d', 'all'])
 
-/**
- * The query with its time checked and a `~` project made a path, before anything is read, so a bad query fails the
- * same way whether the index is there or not.
- */
 function checkQuery<Q extends Pick<HistoryQuery, 'since' | 'project' | 'group'>>(rt: Runtime, q: Q): Q {
   if (q.since !== undefined && !SINCE.has(q.since))
     throw new UserError(`unknown time "${q.since}"; use today, 7d, 30d or all`)
@@ -1045,11 +968,6 @@ async function filtersOf(
   return f
 }
 
-/**
- * A Project path from a path or a name; an unknown name throws with the names that exist. A path (absolute, or
- * starting with `.` or `~`) is resolved from the current folder and moved up to the Project it is in, so a subfolder,
- * `.` or a worktree finds its repository's Sessions.
- */
 async function resolveProject(idx: HistoryIndex, p: string, home: string): Promise<string> {
   if (p === '') return p
   const names = namesOf(idx)
@@ -1072,20 +990,14 @@ const SAFE = /^[\w@%+=:,./-]+$/
 const shq = (v: string) => (SAFE.test(v) ? v : `'${v.replaceAll("'", "'\\''")}'`)
 
 const SNIPPET_SPAN = 80
-/** Occurrences looked at per word: enough to find a place where the words meet, bounded for a long text. */
 const SNIPPET_SEEK = 40
 
-/**
- * A snippet of `text`, about 40 characters each side of what was searched: the first place where the most of
- * `words` stand within 80 characters of each other, so two words show together when the text has them together.
- */
 export function snippetOf(text: string, words: string[]): string | undefined {
   if (!text || !words.length) return undefined
-  // Matched in the text itself: lowercasing can change its length and move every position after it.
+  // WHY: matched in the text itself: lowercasing can change its length and move every position after it.
   const found = words.map((w) => {
     const re = new RegExp(w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu')
     const at: { index: number; end: number }[] = []
-    // One word needs only its first place.
     const seek = words.length > 1 ? SNIPPET_SEEK : 1
     for (let m = re.exec(text); m && at.length < seek; m = re.exec(text)) {
       at.push({ index: m.index, end: m.index + m[0].length })
@@ -1114,10 +1026,6 @@ export function snippetOf(text: string, words: string[]): string | undefined {
   return `${start > 0 ? '…' : ''}${body}${end < text.length ? '…' : ''}`
 }
 
-/**
- * How much a match in the title lifts a Session: the whole query in the title most, then every word, then a share
- * of the words. A title is what people remember a Session by, and bm25 over trigrams hardly tells it from a mention.
- */
 export function titleBoost(title: string, words: string[], query: string): number {
   const t = title.toLowerCase()
   const n = words.filter((w) => t.includes(w.toLowerCase())).length
@@ -1126,12 +1034,10 @@ export function titleBoost(title: string, words: string[], query: string): numbe
   return n === words.length ? 5 : 1 + (2 * n) / words.length
 }
 
-/** The share of a search score a Session keeps at its age: half at 30 days, a third at 60, never nothing. */
 export const recency = (ageMs: number): number => 1 / (1 + Math.max(0, ageMs) / RECENCY)
 
 const NAMES = new WeakMap<HistoryIndex, { version: number; names: Map<string, string> }>()
 
-/** Project names, worked out again only after the index changed. */
 function namesOf(idx: HistoryIndex): Map<string, string> {
   const before = idx.version
   const kept = NAMES.get(idx)
@@ -1142,7 +1048,6 @@ function namesOf(idx: HistoryIndex): Map<string, string> {
   return names
 }
 
-/** The command that resumes Session `id` in `account` itself. */
 function accountResumeCommand(rt: Runtime, family: string, account: string, id: string): string {
   const custom = historyReader(family, rt.families)?.resumeArgs?.(id)
   const args = custom ? custom.map(shq).join(' ') : hostResumeArgs(family, id)
@@ -1173,7 +1078,6 @@ function toSession(
   extra: { children?: number; snippet?: string; live?: boolean },
 ): HistorySession {
   const accountLabel = labels.get(r.account) ?? r.accountLabel
-  // The Account of this row, not Resume Routing's pick: the same Session may be kept by another Account too.
   const { resumeCommand, continueCommand } = continueCommands(rt, {
     ...r,
     cwd: r.cwdGone ? undefined : r.cwd,
@@ -1223,15 +1127,9 @@ function toSession(
   return out
 }
 
-/** The words of a search; `"two words"` in double quotes is one phrase, matched as written. */
 export const splitWords = (q: string | undefined): string[] =>
   [...(q ?? '').matchAll(/"([^"]*)"?|(\S+)/g)].map((m) => (m[1] ?? m[2] ?? '').trim()).filter(Boolean)
 
-/**
- * Sessions matching `q`, best first (relevance times a recency boost that is half at 30 days), or newest first
- * without words. Answers from what is built; `wait` waits for the current sync first (the CLI's first run).
- * `live` names Sessions running now, as `<account>\0<sessionId>`.
- */
 export type CategoriesLookup = (projects: string[]) => Promise<ProjectCategories | undefined>
 
 export async function searchHistory(
@@ -1394,7 +1292,6 @@ async function search(
     if (words.length) {
       const now = Date.now()
       const hits = ended ? ended.keep(idx.match(words, f)) : idx.match(words, f)
-      // WHY: match() already returns Outline fields from its sessions join, eliminating a second outlineOf() SQL round-trip.
       items = hits.map((h) => ({
         id: h.id,
         updatedAt: h.updatedAt,
@@ -1460,7 +1357,6 @@ async function search(
         return snippetOf(t.prompts, words) ?? snippetOf(t.replies, words)
       }
       snippet = of(r.id)
-      // Matched by a subagent Session only: show what that one said, so the row says why it is listed.
       if (!snippet && (children.get(r.id) ?? 0) > 0) {
         const child = idx.childMatch(r, words)
         if (child !== undefined) snippet = of(child)
@@ -1490,7 +1386,6 @@ async function search(
   return result
 }
 
-/** The Project Categories of every Project in the index, asked of the Plugin only when `need` is set. */
 async function categoriesOf(
   rt: Runtime,
   names: Map<string, string>,
@@ -1510,7 +1405,6 @@ const DAY_LABELS: Record<string, string> = {
   older: 'Older',
 }
 
-/** The English label of a group; the Panel shows its own words for days and for the group without a key. */
 function groupLabel(
   rt: Runtime,
   group: GroupBy,
@@ -1533,11 +1427,9 @@ export interface ProjectEntry {
   sessions: number
   updatedAt: string
   gone?: boolean
-  /** Its Project Category, when a Plugin sorts Projects into categories. */
   category?: string
 }
 
-/** ADR-0133: the Projects of these Sessions only, the one with the last closed first. */
 function projectsIn<P extends { project: string; sessions: number; updatedAt: number }>(
   rows: Outline[],
   all: P[],
@@ -1552,7 +1444,6 @@ function projectsIn<P extends { project: string; sessions: number; updatedAt: nu
     .sort((a, b) => b.updatedAt - a.updatedAt)
 }
 
-/** Every Project with its number of Sessions, most recent first. */
 export async function historyProjects(
   rt: Runtime,
   q: Pick<HistoryQuery, 'family' | 'account' | 'since' | 'scripts' | 'closed'> = {},
@@ -1632,7 +1523,6 @@ export interface ShownMessage {
 export interface HistoryShow {
   session: HistorySession
   messages: ShownMessage[]
-  /** Pass as `before` for the messages before these; absent when these start at the first one. */
   before?: number
 }
 
@@ -1644,10 +1534,6 @@ export async function historyRows(rt: Runtime, id: string): Promise<SessionRow[]
   })
 }
 
-/**
- * One Session's messages, oldest first: the newest `limit` (default 200) before message `before`. `id` is the
- * Session id or its first eight characters or more.
- */
 export async function historyShow(
   rt: Runtime,
   id: string,
@@ -1682,7 +1568,6 @@ async function show(
       `"${id}" matches ${ids.size} sessions (${[...ids].slice(0, 5).join(', ')}); ${accounts.size > 1 && new Set(found.map((r) => r.sessionId)).size === 1 ? 'add --account <account> to pick one' : 'give more of the id'}`,
     )
   }
-  // The same Session kept by two Accounts (a shared folder) reads the same file; take the newest.
   const r = found.sort((a, b) => b.updatedAt - a.updatedAt)[0]!
   const reader = historyReader(r.family, rt.families)
   if (!reader)
@@ -1707,7 +1592,6 @@ async function show(
     }
   }
   if (!window) {
-    // WHY: ring buffer keeps the last `limit` messages in O(N), while caching full message list on initial open makes "Load earlier" instant.
     const ring: ShownMessage[] = new Array(limit)
     let ringLen = 0
     let ringPos = 0
@@ -1745,7 +1629,6 @@ async function show(
       }
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code
-      // Forget the gone file now, so the list refreshed after this error no longer shows it.
       if (code === 'ENOENT') {
         SHOW_CACHE.delete(r.path)
         try {
@@ -1796,14 +1679,11 @@ async function sizeOf(path: string): Promise<number> {
   return n
 }
 
-/** The History Index's state; with `clear` it is deleted first (and rebuilt by the next listing when on). */
 export async function historyIndexInfo(
   rt: Runtime,
   opts: { clear?: boolean; wait?: boolean; rebuild?: boolean } = {},
 ): Promise<IndexInfo> {
   const cleared = opts.clear ? await clearHistory(rt) : undefined
-  // Cleared without a rebuild (the CLI): nothing is opened again, so the command ends and the file stays deleted
-  // until the next listing builds it.
   if (opts.clear && opts.rebuild === false)
     return {
       enabled: enabled(rt),
@@ -1836,10 +1716,6 @@ export async function historyIndexInfo(
   })
 }
 
-/**
- * A snippet when every word appears, case-insensitively, in the Session's tool calls and tool results, else
- * undefined. Only the reader's tool text is searched, never the record's other fields; nothing read is kept.
- */
 async function findWords(
   reader: HistoryReader,
   path: string,
@@ -1860,9 +1736,7 @@ async function findWords(
       }
       if (!missing.size) return snippet ?? ''
     }
-  } catch {
-    // A file that went away or cannot be read is skipped.
-  }
+  } catch {}
   return undefined
 }
 
@@ -1871,10 +1745,6 @@ export interface ToolHit {
   snippet: string
 }
 
-/**
- * Reads the record files of the Sessions in scope, newest first, for `words` anywhere in them (tool output included),
- * and yields each Session in which every word appears. Nothing read is kept. Stops when `signal` aborts.
- */
 export async function* scanToolOutput(
   rt: Runtime,
   q: HistoryQuery,
@@ -1890,7 +1760,6 @@ export async function* scanToolOutput(
   const words = splitWords(q.q)
   if (!words.length) return
   const s = stateOf(rt)
-  // Counted as a read for as long as the scan runs, so the index stays open under it.
   let end!: () => void
   const running = new Promise<void>((r) => (end = r))
   s.reads.add(running)
@@ -1949,7 +1818,6 @@ async function* scan(
     : all
   const labels = accountLabels(rt, await rt.accounts())
   const names = namesOf(idx)
-  // Sessions are known by Account and id: a row is written again (with a new number) when its file changes mid-scan.
   const yielded = new Set<string>()
   let done = 0
   for (const file of files) {

@@ -1,5 +1,3 @@
-// WHY: ADR-0150: the rules of a side chat that only the page can break live between its awaits, so these tests run the
-// page's own code (the side chat part of the page script) over a small stand-in for the DOM and the Panel's helpers.
 import assert from 'node:assert/strict'
 import { it } from 'node:test'
 import { MESSAGES } from './i18n.ts'
@@ -7,7 +5,6 @@ import { applySideProgress, mdBlocks } from './page-logic.ts'
 import { PAGE_SCRIPT } from './page-script.ts'
 import * as pure from './sidechat-page.ts'
 
-/** WHY: a move ends when the test says so, and a cancelled one fails as in a browser, so no test waits for one. */
 class Move {
   done: () => void = () => {}
   fail: (e: unknown) => void = () => {}
@@ -245,7 +242,6 @@ const turnOf = (id: string, status: string, answer = '') => ({
 })
 const chatOf = (...turns: object[]) => ({ id: 'c1', title: 'Q', turns })
 
-/** As typed in the box, then sent. */
 const say = (p: Page, tab: Tab, words: string) => {
   tab.text = words
   return p.sideAsk(tab, words)
@@ -253,15 +249,14 @@ const say = (p: Page, tab: Tab, words: string) => {
 
 async function page(answers: Record<string, Answer>, over: object = {}, more: object = {}) {
   const storage = new Map<string, string>()
-  const start = PAGE_SCRIPT.indexOf('// ---------- side chats (spec')
-  const end = PAGE_SCRIPT.indexOf('// ---------- send to a session')
+  const start = PAGE_SCRIPT.indexOf("const SIDE_KEY = 'sideby.sidechats'")
+  const end = PAGE_SCRIPT.indexOf('let sd = null', start)
   assert.ok(start > 0 && end > start)
   const asked: [string, Record<string, unknown>][] = []
   const all: Record<string, Answer> = {
     accounts: () => ACCOUNTS,
     list: () => ({ chats: [], open: [] }),
     models: () => ({ models: [], efforts: [] }),
-    // ADR-0161: sideby keeps a choice when it is made, and says it with the accounts from then on.
     choose: ({ for: _, follow, ...what }) => {
       if (what.read) read = what.read === 'part' ? { read: 'part' } : {}
       else pin = follow ? {} : { pin: what }
@@ -338,7 +333,6 @@ async function page(answers: Record<string, Answer>, over: object = {}, more: ob
     clearTimeout: () => {},
     ...more,
   }
-  // WHY: the list of side chats folds a removed row away with the page's own helper, which lives outside this part.
   const shrink = /\n {2}function uaShrink\(el\) \{[\s\S]*?\n {2}\}\n/.exec(PAGE_SCRIPT)?.[0]
   assert.ok(shrink)
   const quiet = () => undefined
@@ -795,7 +789,6 @@ it('a question goes with its quotes and files beside it, and comes back the same
     up,
   )
   await say(box.p, box.tab, 'why?')
-  // WHY: some systems name no type; what the bytes are is for the core to say (ADR-0161).
   box.p.sideAttach(box.tab, [new File([new Uint8Array(300_000)], 'a.png')])
   const again = box.p.sideAsk(box.tab, 'why?')
   assert.equal(box.tab.files.length, 1, 'a retry leaves a file on its way')

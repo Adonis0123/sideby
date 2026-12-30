@@ -19,7 +19,6 @@ import { MENUBAR_SCRIPT } from './script.ts'
 const LAUNCHER = { node: '/bin/sh', entry: '/usr/bin/env' }
 const PLIST = 'Library/LaunchAgents/dev.sideby.menubar.plist'
 
-/** The calls that change launchd; `print` only asks. */
 const changes = (calls: string[][]) => calls.filter((c) => c[1] !== 'print')
 
 function ctxFor(home: string, calls: string[][]): AutostartContext {
@@ -32,7 +31,6 @@ function ctxFor(home: string, calls: string[][]): AutostartContext {
     launcher: LAUNCHER,
     uid: 501,
     loginHome: home,
-    // A fake launchctl that remembers what it holds: `print` exits 113 for a job it does not hold.
     exec: async (file, args) => {
       calls.push([file, ...args])
       const label = (args[1] ?? '').split('/').pop()!
@@ -64,13 +62,11 @@ describe('menu bar LaunchAgent', () => {
       assert.match(content, /Written by `sideby menubar`/)
       assert.match(content, /<key>KeepAlive<\/key>\s*<dict>\s*<key>SuccessfulExit<\/key>\s*<false\/>/)
       assert.doesNotMatch(content, /AbandonProcessGroup/)
-      // launchd's own PATH lacks most Hosts: the PATH and the XDG folders of whoever turned it on go along.
       assert.match(
         content,
         /<key>EnvironmentVariables<\/key>\s*<dict>\s*<key>PATH<\/key>\s*<string>\/opt\/fake\/bin:\/usr\/bin<\/string>\s*<key>XDG_STATE_HOME<\/key>\s*<string>\/fake\/state<\/string>\s*<\/dict>/,
       )
       assert.doesNotMatch(content, /XDG_CONFIG_HOME/)
-      // The script survives the XML round trip unchanged, so `stale` and `current` compare like for like.
       assert.deepEqual(parseProgramArguments(content), [
         '/usr/bin/osascript',
         '-l',
@@ -83,12 +79,10 @@ describe('menu bar LaunchAgent', () => {
       assert.deepEqual(changes(calls), [['launchctl', 'bootstrap', 'gui/501', h.path(PLIST)]])
       const status = await autostartStatus(ctx, MENUBAR_AGENT)
       assert.deepEqual([status.state, status.current], ['on', true])
-      // The Panel's own login item is a separate file, untouched.
       assert.equal((await autostartStatus(ctx, PANEL_AGENT)).state, 'off')
       assert.equal((await planAutostart(ctx, 'on', MENUBAR_AGENT)).changed, false)
 
       calls.length = 0
-      // The file is gone before bootout, which ends the whole job, the process running `off` included ("Hide").
       let fileAtBootout: boolean | null = null
       const watching = {
         ...ctx,
@@ -113,7 +107,6 @@ describe('menu bar LaunchAgent', () => {
       const ctx = ctxFor(h.home, calls)
       await applyAutostart(ctx, await planAutostart(ctx, 'on', MENUBAR_AGENT), MENUBAR_AGENT)
       calls.length = 0
-      // `launchctl print` exits 113 for a job launchd does not hold.
       const gone: AutostartContext = {
         ...ctx,
         exec: async (file, args) => {
@@ -121,11 +114,9 @@ describe('menu bar LaunchAgent', () => {
           return { code: args[0] === 'print' ? 113 : 0, output: '' }
         },
       }
-      // On, but not running: the status says so, and `on` only loads it again.
       const s = await autostartStatus(gone, MENUBAR_AGENT)
       assert.deepEqual([s.state, s.loaded], ['on', false])
       assert.equal((await autostartStatus(ctx, MENUBAR_AGENT)).loaded, true)
-      // The Panel's login item exits once the Panel runs, so whether launchd holds it says nothing; it is not asked.
       assert.equal((await autostartStatus(gone, PANEL_AGENT)).loaded, undefined)
       const plan = await planAutostart(gone, 'on', MENUBAR_AGENT)
       assert.equal(plan.changed, true)
@@ -135,7 +126,6 @@ describe('menu bar LaunchAgent', () => {
       assert.equal(r.loaded, true)
       assert.equal(await readFile(h.path(PLIST), 'utf8'), before)
       assert.deepEqual(calls.at(-1), ['launchctl', 'bootstrap', 'gui/501', h.path(PLIST)])
-      // A HOME that is not the login home never asks launchd, so it never plans a load.
       calls.length = 0
       const demo = { ...gone, loginHome: '/some/other/home' }
       assert.equal((await planAutostart(demo, 'on', MENUBAR_AGENT)).changed, false)
@@ -147,7 +137,6 @@ describe('menu bar LaunchAgent', () => {
     await withFakeHome(async (h) => {
       const calls: string[][] = []
       const moved = { ...ctxFor(h.home, calls), launcher: { node: '/bin/sh', entry: '/no/such/sideby' } }
-      // A missing entry is not refused at write time only when it is not in a temporary folder.
       await applyAutostart(moved, await planAutostart(moved, 'on', MENUBAR_AGENT), MENUBAR_AGENT)
       const ctx = ctxFor(h.home, calls)
       const stale = await autostartStatus(ctx, MENUBAR_AGENT)
@@ -196,16 +185,11 @@ describe('menu bar script', () => {
     assert.match(MENUBAR_SCRIPT, /ask \? \['--ask', ask\] : \[\]/)
     assert.match(MENUBAR_SCRIPT, /var ask = !force && askDue \? askNext : ''/)
     assert.match(MENUBAR_SCRIPT, /if \(askNext\) \{ askDue = true;/)
-    // The cache-only snapshot says when a manual refresh started; one during an automatic read says nothing more.
     assert.match(MENUBAR_SCRIPT, /\.concat\(manual \? \['--refreshing-since', refreshSince\] : \[\]\)/)
     assert.equal([...MENUBAR_SCRIPT.matchAll(/stringWithContentsOfFile/g)].length, 1)
     assert.doesNotMatch(MENUBAR_SCRIPT, /\/bin\/sh|doShellScript|\$\{/)
-    // JXA hands enum constants such as NSAlertFirstButtonReturn over as strings: never compare them with === or !==.
     assert.doesNotMatch(MENUBAR_SCRIPT, /[!=]==\s*\$\.NS\w+/)
-    // JXA hands a JavaScript null over as NSNull, and AppKit then throws (-[NSNull window]): the menu opened below
-    // the menu bar takes nil, $(), for no item and no view (tried with macOS 27.2 on 2026-11-16).
     assert.match(MENUBAR_SCRIPT, /popUpMenuPositioningItemAtLocationInView\(\$\(\), at, \$\(\)\)/)
-    // The key monitor makes AppKit throw inside a modal loop, so every alert lifts it first and puts it back after.
     const modals = [...MENUBAR_SCRIPT.matchAll(/\.runModal\b/g)].length
     assert.ok(modals > 0)
     assert.equal(

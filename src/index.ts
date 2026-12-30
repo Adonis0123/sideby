@@ -1,4 +1,3 @@
-// Library entry: the Panel handler for embedding, the Runtime for tools built on sideby, and Plugin types.
 export {
   createPanelHandler,
   type PanelFamily,

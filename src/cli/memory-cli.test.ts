@@ -28,7 +28,6 @@ function checkSchema(name: string, text: string) {
   return data as Record<string, unknown>
 }
 
-/** claude:main and claude:work; claude:work wrote memory of `code/app` in a session sideby did not start. */
 async function setup(h: FakeHome) {
   const app = await h.mkdir('code/app')
   const name = claudeProjectDirName(app)
@@ -107,7 +106,6 @@ describe('sideby memory', () => {
       ).accounts
         .flatMap((a) => a.findings)
         .find((f) => f.code === 'memory.unfolded')
-      // A warning: it never makes Doctor fail on its own.
       assert.equal(found?.level, 'warn')
 
       const fixed = await sideby(h, ['doctor', 'claude', '--fix', '--json'], app)
@@ -125,12 +123,10 @@ describe('sideby memory', () => {
         '- [Build](build.md) — how to build\n- [Build](build.work.md) — how to build\n- [Tests](tests.md) — how to test\n',
       )
       assert.equal(await exists(h.path('.claude-work/projects', name, 'memory')), false)
-      // A fake HOME never reaches the real trash: the emptied folder is kept in sideby's state folder.
       const kept = await readdir(h.path('.local/state/sideby/memory/trash'))
       assert.equal(kept.length, 1)
 
       const st = checkSchema('memory', (await sideby(h, ['memory', '--json'], app)).out)
-      // Two notes reached the main account (one under a new name); MEMORY.md is merged, not counted.
       assert.deepEqual(st.projects, [
         { name, main: 4, pending: [], folded: [{ account: 'claude:work', files: 2 }] },
       ])

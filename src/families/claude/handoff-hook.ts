@@ -1,14 +1,9 @@
-// Claude Code for the handoff hook (spec §3.17): the Quota windows from the status line tap's cache, and a used-up
-// Quota told apart from a transient rate limit. Leaf module: the hook runs on every tool call.
 import { openWindows } from '../../core/quota-levels.ts'
 import { field, type HookReader } from '../../handoff/reader.ts'
 import { saysLoginLost } from './login-text.ts'
 import { accountNameFromEnv, cacheStateDir, readQuotaCache } from './quota-cache.ts'
 
-/**
- * Claude Code's wording when a subscription window is used up (as opposed to an overloaded server or a throttle).
- * Since 2.1.312 it says "You've hit your 5-hour limit" or "You've hit your weekly limit"; "rate limit" is a throttle.
- */
+// WHY: in Claude Code's messages "rate limit" is a passing throttle, not a used-up window.
 const USED_UP =
   /usage[ _]limit|(?<!rate )limit reached|out of (?:extra )?usage|hit your [\w -]{0,24}(?<!rate )limit/i
 

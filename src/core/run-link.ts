@@ -12,32 +12,25 @@ import { UserError } from './errors.ts'
 import { readRegularFile } from './fs-safe.ts'
 import { earlierHops, readHandoffChains } from './session-handoffs.ts'
 
-/** One Run a Session works for, as the index names it. */
 export interface RunEntry {
   title: string
   laneTitle?: string
   role?: string
-  /** The Run Board file (absolute path). */
   board: string
-  /** `file://<board>`, with `#lane-<id>` for a lane. */
   url: string
 }
 
-/** What a Live Session shows of its Run: the first by role, and the other Runs it also works for. */
 export interface SessionRun extends RunEntry {
   others?: Pick<RunEntry, 'title' | 'laneTitle' | 'role' | 'board'>[]
 }
 
-/** The largest Session Index sideby reads; a bigger one is ignored. */
 export const INDEX_MAX_BYTES = 256 * 1024
 const MAX_TEXT = 120
 // Built from a string: a regex literal with control characters reads as a typo to linters.
 // biome-ignore lint/complexity/useRegexLiterals: the literal form is what noControlCharactersInRegex rejects
 const CONTROL = new RegExp(String.raw`[\x00-\x1f\x7f-\x9f]+`, 'g')
-/** Which entry a Session shows first when it works for several Runs; any other role comes after these. */
 export const ROLE_ORDER = ['coordinator', 'write', 'review', 'research']
 
-/** The orchestrator's state folder: `AGENT_DISPATCH_STATE_DIR`, else `$XDG_STATE_HOME/agent-dispatch`, else `~/.local/state/agent-dispatch`. */
 export function dispatchStateDir(env: Env, home: string): string {
   const own = env.AGENT_DISPATCH_STATE_DIR
   if (own && isAbsolute(own)) return own
@@ -48,7 +41,6 @@ export function dispatchStateDir(env: Env, home: string): string {
 export const sessionIndexPath = (env: Env, home: string): string =>
   join(dispatchStateDir(env, home), 'session-index.json')
 
-// Titles come from another program: one line, no control characters, a sane length.
 function text(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
   const one = value.replace(CONTROL, ' ').trim()
@@ -67,11 +59,6 @@ function entry(raw: unknown): RunEntry | undefined {
   return { title, ...(laneTitle ? { laneTitle } : {}), ...(role ? { role } : {}), board: r.board, url: r.url }
 }
 
-/**
- * Parses a Session Index: `{ schemaVersion: 1, revision?, generatedAt?, sessions: { <id>: { entries: [...] } } }`,
- * each entry `{ run, runTitle, board, lane, laneTitle, role, url }`. Undefined when it is not version 1; entries
- * without a title, `board` or `url` are left out. The board files are checked by `checkedEntry`.
- */
 export function parseSessionIndex(json: string): Map<string, RunEntry[]> | undefined {
   let doc: unknown
   try {
@@ -94,28 +81,23 @@ export function parseSessionIndex(json: string): Map<string, RunEntry[]> | undef
   return out
 }
 
-/** Reads the Session Index; undefined when there is none or it cannot be used. Never follows a link at the file. */
 export async function readSessionIndex(path: string): Promise<Map<string, RunEntry[]> | undefined> {
   const res = await readRegularFile(path, { maxBytes: INDEX_MAX_BYTES, encoding: 'utf8' })
   return res.ok ? parseSessionIndex(res.data) : undefined
 }
 
 export interface BoardCheck {
-  /** The real path of `<state>/boards`. */
   boardsDir: string
   uid: number | undefined
-  /** The boards folder's device and inode when it was checked. */
   dev: number
   ino: number
 }
 
-/** A board file's device and inode when it was checked. */
 export interface BoardIdentity {
   dev: number
   ino: number
 }
 
-/** The orchestrator's boards folder, when it is a real folder of the current user. */
 export async function boardsCheck(
   env: Env,
   home: string,
@@ -133,15 +115,10 @@ export async function boardsCheck(
 
 const LANE = /^#lane-[A-Za-z0-9%._~-]+$/
 
-/**
- * The entry when its board is a regular `.html` file of the current user, not a link, right inside the boards
- * folder, and its `url` is exactly `file://<board>` with an optional `#lane-<id>`; undefined otherwise.
- */
 export async function checkedEntry(e: RunEntry, check: BoardCheck): Promise<RunEntry | undefined> {
   return (await inspectEntry(e, check))?.entry
 }
 
-/** `checkedEntry`, with the board file's identity at the time of the check. */
 async function inspectEntry(
   e: RunEntry,
   check: BoardCheck,
@@ -165,11 +142,7 @@ async function inspectEntry(
   return { entry: e, id: { dev: st.dev, ino: st.ino } }
 }
 
-/**
- * True while `board` and its boards folder are still the files that were checked: neither is a link, both belong to
- * the user, their device and inode are unchanged, and the board's real path is still right inside the folder. Asked
- * right before the board is opened, so a file swapped after the check is not opened.
- */
+// WHY: asked right before the board is opened, so a file swapped after the first check is not opened.
 export async function stillTheBoard(board: string, check: BoardCheck, id: BoardIdentity): Promise<boolean> {
   try {
     const dir = await lstat(dirname(board))
@@ -189,7 +162,6 @@ const rank = (role?: string) => {
   return i === -1 ? ROLE_ORDER.length : i
 }
 
-/** The entries in the order a Session shows them: coordinator, write, review, research, then any other role. */
 export function byRole(list: readonly RunEntry[]): RunEntry[] {
   return list
     .map((e, i) => ({ e, i }))
@@ -202,7 +174,6 @@ async function checkedRuns(entries: readonly RunEntry[], check: BoardCheck): Pro
   return byRole(ok.filter((e): e is RunEntry => e !== undefined))
 }
 
-/** The Run each of `sessionIds` works for; an empty map when there is no index, no boards folder or no match. */
 export async function runsForSessions(
   env: Env,
   home: string,
@@ -224,7 +195,6 @@ export async function runsForSessions(
   return out
 }
 
-/** The first checked entry as the Session's Run, the rest as its `others`; undefined when none checked out. */
 function sessionRun([first, ...rest]: readonly RunEntry[]): SessionRun | undefined {
   if (!first) return undefined
   const others = rest.map((e) => ({
@@ -236,16 +206,11 @@ function sessionRun([first, ...rest]: readonly RunEntry[]): SessionRun | undefin
   return { ...first, ...(others.length ? { others } : {}) }
 }
 
-/** A Session's own id, then the ids an Auto Handoff chain passed it from, newest first (ADR-0057). */
 const linkIds = (s: { sessionId: string; handedOverFrom?: readonly string[] }): string[] => [
   s.sessionId,
   ...[...(s.handedOverFrom ?? [])].reverse(),
 ]
 
-/**
- * The one rule a Run Link follows, for listing and opening alike: the entries of the first id in `ids` that has an
- * entry whose board checks out, those that check out ordered by role, each with its board's identity at the check.
- */
 async function linkedEntries(
   index: Map<string, RunEntry[]>,
   check: BoardCheck,
@@ -262,11 +227,6 @@ async function linkedEntries(
   return []
 }
 
-/**
- * The same Sessions, each with `run` where the Session Index ties it to a Run: by its own id, else by the ids it was
- * handed over from, newest first, so a Run Board stays linked after its coordinator moves to another Account. An id
- * whose boards all fail the checks is passed over, as `openRunBoard` passes it over.
- */
 export async function withRuns<T extends { sessionId: string; handedOverFrom?: readonly string[] }>(
   env: Env,
   home: string,
@@ -288,11 +248,6 @@ export async function withRuns<T extends { sessionId: string; handedOverFrom?: r
   )
 }
 
-/**
- * Opens the Run Board of `sessionId` with the system's default program. The path comes only from the Session Index,
- * read and checked again here, and checked once more right before the program starts; returns the board and the
- * command that opened it.
- */
 export async function openRunBoard(
   rt: Runtime,
   sessionId: string,

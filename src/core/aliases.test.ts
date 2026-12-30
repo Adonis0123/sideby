@@ -1,4 +1,3 @@
-// Short commands: writing config aliases and keeping the shell-init files in sync (Panel and `new --alias`).
 import assert from 'node:assert/strict'
 import { chmod, lstat, readFile, stat, symlink } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -195,7 +194,6 @@ describe('Runtime createAccount with an alias', () => {
       assert.match(file, /^function dm008 \{ command sideby run 'dm008' -- "\$@"; \}$/m)
       assert.match(file, /^sideby-demo-008\(\) /m)
       assert.equal(fresh.config.aliases?.dm008, 'demo:008')
-      // Without an alias the file still gains the new Account's function.
       await rt.createAccount('demo', '009')
       assert.match(await readFile(h.path('.sideby.zsh'), 'utf8'), /^sideby-demo-009\(\) /m)
     })
@@ -235,7 +233,6 @@ describe('Runtime createAccount with an alias', () => {
       await seedDemoMain(h.write)
       await h.write(CONFIG, JSON.stringify({}))
       const rt = await rtFor(h.env)
-      // The config breaks after the Runtime loaded it (someone is editing it).
       await h.write(CONFIG, '{ "aliases": ')
       const r = await rt.createAccount('demo', 'work', { alias: 'dw' })
       assert.equal(r.ok, false)
@@ -268,7 +265,6 @@ describe('renameAlias and the Shell Init Stamp', () => {
         dm: 'demo:main',
         'dm-k': value,
       })
-      // The stamp holds the generation the fresh script carries, so open terminals reload exactly once.
       const stamp = (await readFile(join(rt.paths.stateDir, 'shell-init.stamp'), 'utf8')).trim()
       const script = await (await rtFor(h.env)).shellInitScript('zsh')
       assert.ok(script.includes(`__sideby_gen='${stamp}'`), script)

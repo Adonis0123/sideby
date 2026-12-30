@@ -139,11 +139,9 @@ describe('Launch', () => {
           const hooks = JSON.parse(await readFile(file, 'utf8')).hooks
           assert.deepEqual(Object.keys(hooks).sort(), ['PreToolUse', 'UserPromptSubmit'])
           assert.match(hooks.UserPromptSubmit[0].hooks[0].command, /network-hook claude UserPromptSubmit$/)
-          // Claude Code's own 30-second default for prompts is shorter than the check's retries, and lets the prompt through.
           assert.equal(hooks.UserPromptSubmit[0].hooks[0].timeout, 60)
           assert.ok(hooks.UserPromptSubmit[0].hooks[0].timeout * 1000 >= 2 * RETRY_BUDGET_MS)
           assert.equal(hooks.PreToolUse[0].hooks[0].timeout, 60)
-          // A prompt Claude Code made itself is held while it is blocked, by a background hook that can wake the session.
           const held = hooks.UserPromptSubmit[0].hooks[1]
           assert.match(held.command, /network-hook claude Held$/)
           assert.equal(held.asyncRewake, true)
@@ -160,7 +158,6 @@ describe('Launch', () => {
         assert.deepEqual(asked, [TRACE.chatgpt])
         assert.ok(p.args.some((a) => a.startsWith('hooks.UserPromptSubmit=')))
         assert.ok(p.args.some((a) => a.startsWith('hooks.PreToolUse=')))
-        // Codex has no background hook that can wake a session: nothing is held there.
         assert.ok(!p.args.some((a) => a.includes('Held') || a.includes('asyncRewake')))
         assert.match(p.notice ?? '', /\/hooks/)
         const again = await rt.prepareLaunch('codex:main', [], 'run')
@@ -294,7 +291,6 @@ describe('the decided-by mark (ADR-0099)', () => {
         await rt.prepareLaunch('claude:001', [], 'run', { ignoreNetwork: true }),
         (await rt.resumeLaunch('claude', [], { ignoreNetwork: true })).launch,
       ]
-      // The Host's parent is this process: another guard ties the mark to it (network-portal decidedBySideby).
       for (const p of launches) assert.equal(p.env[DECIDED_BY_ENV], `sideby:${process.pid}`)
       assert.deepEqual(asked, [])
     })
@@ -456,7 +452,6 @@ describe('settings', () => {
   })
 })
 
-/** `sideby network <argv>` in this process, against `rt`. */
 async function network(rt: Runtime, argv: string[]) {
   const out: string[] = []
   const code = await cmdNetwork(

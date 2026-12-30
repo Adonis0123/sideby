@@ -42,7 +42,6 @@ interface World {
 }
 const STARTED = { ok: true, result: { send: { accepted: true, prompt: { stages: ['turn_started'] } } } }
 
-/** `later` changes the world once sideby holds the lock, so it is what the second look finds. */
 function fake(
   over: Partial<World> = {},
   o: { later?: Partial<World>; answer?: unknown; after?: string[] } = {},

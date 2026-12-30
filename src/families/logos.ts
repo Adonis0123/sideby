@@ -1,12 +1,7 @@
-// Built-in Family marks for the Panel (FamilyDef.logo): 24x24 single-path SVG icons, drawn inline because the page CSP
-// allows no external images.
-// Sources: Claude, OpenAI and pi from Simple Icons (CC0 1.0, https://simpleicons.org; OpenAI from v15.0.0, the last release
-// that ships it; pi is the mark from https://pi.dev). Grok and Antigravity (v1.95.1) from LobeHub Icons (MIT, Copyright (c) 2023 LobeHub,
-// https://github.com/lobehub/lobe-icons). The marks are trademarks of their owners and only identify each Host.
-
 import type { FamilyLogo } from '../types.ts'
 
-/** Logos of the built-in Families, by Family id; each Family sets its own as `logo`. */
+// WHY: license notice. Claude, OpenAI, pi: Simple Icons (CC0 1.0). Grok, Antigravity: LobeHub Icons (MIT,
+// Copyright (c) 2023 LobeHub, https://github.com/lobehub/lobe-icons). Marks belong to their owners.
 export const BUILTIN_LOGOS = {
   claude: {
     title: 'Claude',
@@ -28,7 +23,6 @@ export const BUILTIN_LOGOS = {
   },
   agy: {
     title: 'Antigravity',
-    // The mark is a blue base with green, yellow and red washing in from the top, as in LobeHub's colour version.
     color: '#3186FF',
     gradients: [
       { from: [4, 8], to: [10, 15], color: '#00B95C' },

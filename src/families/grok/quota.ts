@@ -10,22 +10,17 @@ import { grokQuota, grokUsageQuota } from './quota-log.ts'
 
 export const GROK_QUOTA_ARGS = ['agent', '--no-leader', 'stdio'] as const
 export const GROK_BILLING_METHOD = '_x.ai/billing'
-/** How long Grok may take to exit after its stdin closes before sideby ends it. */
 const EXIT_GRACE_MS = 10_000
 
-/** How long to wait before asking again after a failed answer, while Grok refreshes an expired token. */
 const RETRY_MS = 1500
 const METHOD_NOT_FOUND = -32601
 /** `_x.ai/billing` is gone (Grok Build 2.0.15, 2026-12-12): the Quota comes from `grok usage --json` (ADR-0124). */
 const NO_BILLING = Symbol('no-billing')
 export const GROK_USAGE_ARGS = ['usage', '--json'] as const
-/** How long `grok usage --json` may take; the check's own deadline (`FETCH_TIMEOUT_MS`) may end it sooner. */
 const USAGE_TIMEOUT_MS = 15_000
-/** How long Grok may take to exit after SIGTERM before sideby sends SIGKILL. */
 const KILL_GRACE_MS = 5_000
 const AUTH_REQUIRED = -32000
 
-/** WHY: the unavailable variant, the only one that may carry `loginExpired` (ADR-0071). */
 type FailedQuota = Extract<QuotaResult, { status: 'unavailable' }>
 
 const failed = (detail: string): FailedQuota => ({ status: 'unavailable', reason: 'fetch-failed', detail })
@@ -36,7 +31,6 @@ const mentionsGrokCom = (error: { data?: unknown; message?: unknown }): boolean 
     'grok.com',
   )
 
-/** Why an error answer gave no Quota, and what to do. Grok's own message is never repeated (only matched). */
 function errorDetail(account: Account, error: { code?: unknown; data?: unknown; message?: unknown }): string {
   if (error.code === METHOD_NOT_FOUND)
     return 'this Grok version cannot report the quota; update Grok, then refresh'
@@ -62,7 +56,6 @@ async function askBilling(
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM')
   }
   const finish = () => {
-    // Grok exits by itself once its stdin closes; it is ended only when it does not.
     child.stdin.end()
     const timer = setTimeout(stop, EXIT_GRACE_MS)
     timer.unref()
@@ -89,7 +82,7 @@ async function askBilling(
           ),
         ),
       )
-      // `close` comes after the last stdout line, so an answer written just before exiting still counts.
+      // WHY: `close`, not `exit`: it comes after the last stdout line, so a last-moment answer counts.
       child.on('close', () => settle(failed('Grok exited without answering; sideby asks again later')))
       ctx.signal.addEventListener('abort', () => settle(failed('the quota check was stopped')), {
         once: true,

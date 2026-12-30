@@ -1,6 +1,3 @@
-// `sideby unattended …` and `--unattended` end to end (spec §3.37), as real child processes against a fake HOME and
-// fake Host binaries: JSON output against its schema, errors that say what to do, undo commands that run, the hook
-// entry, and a plugin that gets `unattended.ended`.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
@@ -38,10 +35,6 @@ async function cliSpawn(h: FakeHome, args: string[], extra: { input?: string } =
   return { status: r.code, stdout: r.out, stderr: r.err }
 }
 
-/**
- * `sideby unattended <args>` in this process, with the fake HOME as process.env (cmdUnattended builds its own
- * Runtime). main() exits 2 for the UsageError it may reject with and 1 for any other error.
- */
 async function inProcess(h: FakeHome, args: string[]): Promise<number> {
   const env = process.env
   process.env = { ...h.env } as NodeJS.ProcessEnv
@@ -63,7 +56,6 @@ async function json(h: FakeHome, args: string[], schema = 'unattended', env: Rec
   const r = await cli(h, ['unattended', ...args, '--json'], { env })
   assert.equal(r.status, 0, r.stderr || r.stdout)
   const value = JSON.parse(r.stdout)
-  // Checked on a second parse, so the guard does not narrow `value` to the schema's static type (unknown).
   assert.ok(
     Value.Check(OUTPUT_SCHEMAS[schema]!, JSON.parse(r.stdout)),
     `${schema}: ${JSON.stringify([...Value.Errors(OUTPUT_SCHEMAS[schema]!, value)].slice(0, 3))}`,
@@ -157,7 +149,6 @@ export default { name: 'notify', register(api) {
           usageMatching(/use|choose|run|add|give|usage/i),
           args.join(' '),
         )
-      // A Slot or a decision that is not there is not a malformed command line: exit 1, with what to do.
       const notUsage = (re: RegExp) => (e: unknown) =>
         e instanceof UserError && !(e instanceof UsageError) && re.test(e.message)
       await assert.rejects(inProcess(h, ['pending', 'done', 'abcdefgh', '--json']), notUsage(/pending --all/))
@@ -167,7 +158,6 @@ export default { name: 'notify', register(api) {
 
   it('sets the Answer Wait, the Schedule, ask-while-here, when-away and pause, each with an undo that runs and valid JSON (ADR-0094)', async () => {
     await withFakeHome(async (h) => {
-      // 10 minutes until someone changes it, also before the feature is set up.
       assert.equal((await json(h, [])).answerWait, 10)
       const set = await json(h, ['wait', '30'])
       assert.deepEqual(
@@ -189,7 +179,6 @@ export default { name: 'notify', register(api) {
       const human = await cli(h, ['unattended', 'wait'])
       assert.match(human.stdout, /after 30 minutes with Unattended Mode on, the session goes on/)
       assert.match((await cli(h, ['unattended'])).stdout, /If nobody answers: after 30 minutes/)
-      // What went on without an answer says how long it waited.
       await addPendingDecision(resolvePaths(h.env).stateDir, {
         kind: 'question',
         family: 'claude',
@@ -370,7 +359,6 @@ export default { name: 'notify', register(api) {
           origin: { kind: 'human' },
           message: { role: 'user', content: text },
         })
-      // shop: the user replied in session 1; session 2 got nothing after its decision. blog: replied too.
       await h.write(`.claude/projects/-code-shop/${sid(1)}.jsonl`, `${human(sid(1), 20, 'Ship it.')}\n`)
       await h.write(`.claude/projects/-code-shop/${sid(2)}.jsonl`, `${human(sid(2), 0, 'Start.')}\n`)
       await h.write(`.claude/projects/-code-blog/${sid(3)}.jsonl`, `${human(sid(3), 30, 'Publish it.')}\n`)
@@ -410,19 +398,16 @@ export default { name: 'notify', register(api) {
       assert.match(text, /shop\s+1 untouched · 1 you wrote in afterwards/)
       assert.match(text, /you wrote in the session afterwards \(\d+[mhd] ago\)/)
       assert.ok(text.indexOf(shopOpen.id) < text.indexOf(shopReplied.id), 'open ones first')
-      // Writing in the session afterwards is not finishing it: the hint marks checked ones, never all replied ones.
       assert.doesNotMatch(text, /done --replied|probably/)
       assert.match(text, /not that it was finished/)
       assert.match(text, /reopen <id>/)
 
-      // Only the replied one of shop.
       const done = await json(h, ['pending', 'done', '--replied', '--project', 'shop'], 'unattended-pending')
       assert.deepEqual(done.done, [shopReplied.id])
       assert.deepEqual(
         done.pending.map((d: { id: string }) => d.id).sort(),
         [shopOpen.id, blogReplied.id].sort(),
       )
-      // Then the rest of shop, and the replied ones anywhere.
       assert.deepEqual((await json(h, ['pending', 'done', '--project', 'shop'], 'unattended-pending')).done, [
         shopOpen.id,
       ])
@@ -431,7 +416,6 @@ export default { name: 'notify', register(api) {
       ])
       assert.match((await cli(h, ['unattended', 'pending', 'done', '--replied'])).stdout, /Nothing to mark/)
 
-      // Reopen one marked by mistake; a list reopens only the done ones and says which.
       const back = await json(h, ['pending', 'reopen', shopReplied.id], 'unattended-pending')
       assert.deepEqual(back.reopened, [shopReplied.id])
       assert.ok(
@@ -449,7 +433,6 @@ export default { name: 'notify', register(api) {
         (await cli(h, ['unattended', 'pending', 'reopen', shopOpen.id])).stdout,
         /Nothing to reopen/,
       )
-      // --ids marks only the ones still open; the text answer reads no session record and names reopen.
       const marked = await json(
         h,
         ['pending', 'done', '--ids', `${shopOpen.id},${blogReplied.id}`],
@@ -498,7 +481,6 @@ export default { name: 'notify', register(api) {
       const [d] = (await json(h, ['pending'], 'unattended-pending')).pending
       assert.equal(d.sessionId, 's1')
       assert.equal(d.text, 'Which?\n- A\n- B')
-      // A permission request is answered on stdout, which Claude Code reads once the process has exited.
       const request = JSON.stringify({
         hook_event_name: 'PermissionRequest',
         tool_name: 'Bash',
@@ -547,13 +529,11 @@ describe('--unattended', () => {
       assert.ok(!rec!.argv.includes('--unattended'))
       assert.ok(rec!.argv.includes('hello'))
       assert.deepEqual(diffSnapshots(before, await snapshot(h.path('.claude-001'))), [])
-      // A short command passes its arguments after `--`, as its shell function does.
       assert.equal((await cli(h, ['alias', 'add', 'cc1', 'claude:001'])).status, 0)
       assert.equal((await cli(h, ['run', 'cc1', '--', '--unattended'])).status, 0)
       const second = (await readHostLog(h, 'claude'))[1]
       assert.equal(second?.env.SIDEBY_UNATTENDED, '1')
       assert.ok(!second!.argv.includes('--unattended'))
-      // Without it, and before the feature is used, the session gets nothing.
       assert.equal((await cli(h, ['run', 'claude:001'])).status, 0)
       const third = (await readHostLog(h, 'claude'))[2]
       assert.equal(third?.env.SIDEBY_UNATTENDED, undefined)

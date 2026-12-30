@@ -1,5 +1,3 @@
-// The command a Host runs for sideby's session hooks: this Node and this sideby by absolute path, through the path
-// the process was started by when that leads to this sideby, so a session follows the copy installed there now.
 import assert from 'node:assert/strict'
 import { mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'

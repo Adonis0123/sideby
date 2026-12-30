@@ -1,6 +1,3 @@
-// The Panel page: one self-contained HTML document with inline CSS and JS, no external resources. The parts live in
-// sibling modules: page-styles.ts (tokens and CSS), page-script.ts (behaviour, with page-logic.ts helpers) and
-// i18n.ts (English and Chinese text); this module assembles them under the CSP nonce.
 import { createHash } from 'node:crypto'
 import { FAVICON_SVG, MARK_IMG } from '../core/brand-mark.ts'
 import { commandListForPage } from '../core/cli-commands.ts'
@@ -22,11 +19,9 @@ import { pageStyles } from './page-styles.ts'
 import { type ResolvedTheme, resolveTheme } from './theme.ts'
 import { BUILTIN_THEMES, DEFAULT_THEME_ID } from './themes.ts'
 
-/** GitHub's mark, from Simple Icons (CC0 1.0, https://simpleicons.org); a trademark of GitHub that only names the site. */
 const GITHUB_MARK =
   'M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12'
 
-/** Browsers keep a favicon past `no-cache`; a link that changes with the mark makes them fetch the new one. */
 export const FAVICON_VERSION = createHash('sha256').update(FAVICON_SVG).digest('hex').slice(0, 10)
 
 export { pageStyles }
@@ -34,31 +29,16 @@ export { pageStyles }
 export interface PageOptions {
   basePath: string
   token: string
-  /** CSP nonce for the inline style and script. */
   nonce?: string
   version?: string
-  /** buildId() of the serving process; the page reloads when /api/state reports another one. */
   build?: string
-  /** localBuild() of the serving process (ADR-0024): the version pill names the commit. */
   local?: LocalBuild | null
   readOnly?: boolean
-  /** Host theme from resolveTheme(); the default look when absent. */
   theme?: ResolvedTheme
-  /** Host language from createPanelHandler's `lang`; `auto` (the default) lets the viewer choose. */
   lang?: 'auto' | 'en' | 'zh'
-  /** createPanelHandler's `updates`: false hides everything about sideby updates. */
   updates?: boolean
-  /**
-   * createPanelHandler's `ask`: with the bridge, inside a frame, AI Task entries post to the Portal and the page script
-   * hides the header button; opened on its own, the Panel keeps both.
-   */
   ask?: { bridge: 'postMessage' }
-  /**
-   * createPanelHandler's `open`: with the bridge, inside a frame, "Open settings.json" posts the file's real path to
-   * the Portal, which opens it; opened on its own, the Panel's server opens it.
-   */
   open?: { bridge: 'postMessage' }
-  /** Config `panel` (spec §3.29): the theme and language saved for the Panel. */
   panel?: { theme?: string; language?: string }
 }
 
@@ -70,7 +50,6 @@ const SCRIPT_JSON_ESCAPE: Record<string, string> = {
   '\u2029': '\\u2029',
 }
 
-/** JSON that is safe inside a `<script>` element: no `</script>`, `<!--` or line separators survive. */
 export function jsonForScript(value: unknown): string {
   return JSON.stringify(value).replace(/[<>&\u2028\u2029]/g, (ch) => SCRIPT_JSON_ESCAPE[ch]!)
 }
@@ -79,15 +58,10 @@ function attr(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
 }
 
-// The layout band (page-logic.ts widthTier) is set in the head, so the first paint already has the narrow-screen
-// layout; the page script then follows the width as it changes.
 const SKELETON_ROW = `<div class="sk-row"><span class="sk sk-badge"></span><span class="sk sk-title"></span><span class="sk sk-bar"></span><span class="sk sk-bar"></span></div>`
 const SKELETON_STAT = `<div class="stat"><span class="sk sk-stat w70"></span></div>`
-/** The "Best to use now" card's place (spec §3.45), so the summary opens at its final size. */
 const SKELETON_PICK = `<div class="stat stat-pick"><span class="sk sk-pick"></span></div>`
 
-// WHY: catalog, commands, i18n, theme names and inline CSS are static per process/theme; lazy memoization avoids
-// re-serializing ~300 KB of JSON and rebuilding 1.4 MB of static markup on every GET / without slowing module load.
 let defaultThemeMemo: ResolvedTheme | undefined
 let staticThemeNamesMemo: Record<string, { en: string; zh: string }> | undefined
 let staticReservedAliasesMemo: string[] | undefined
@@ -202,7 +176,6 @@ export function renderPage(opts: PageOptions): string {
     colorScheme: theme.colorScheme,
     lang,
     panel: opts.panel ?? {},
-    // Built-in Theme names and the default, for the Theme row in Settings before /api/themes answers.
     themes: {
       default: DEFAULT_THEME_ID,
       names: themeNames,
@@ -212,12 +185,9 @@ export function renderPage(opts: PageOptions): string {
     longWarn: QUOTA_LONG_WARN_PERCENT,
     longFail: QUOTA_LONG_FAIL_PERCENT,
     usageDays: USAGE_DAYS,
-    // The alias rules of the config, so the new-account dialog checks a short command as sideby will.
     aliasPattern: ALIAS_NAME.source,
     reservedAliases,
-    // The command that installs the sideby Agent Skill, which the Panel offers so an AI assistant can do the same.
     skillInstall: SKILL_INSTALL,
-    // sideby's repository for the header link, set by the script: the page itself names no outside address.
     repoUrl: REPO_URL,
   })
   return (

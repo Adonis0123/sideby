@@ -1,6 +1,3 @@
-// App Profiles (spec §3.20 "Grok Bot 窗口", ADR-0019): named windows of a desktop app that signs in apart from every
-// Account, each with its own App Data under ~/Library/Application Support/sideby/<app>/<name>/. Opening and focusing
-// work as for a Family's Desktop App (core/desktop-app.ts); every program still goes through `DesktopDeps.exec`.
 import { chmod, mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { PROFILE_APPS, type ProfileAppDef } from '../families/desktop.ts'
@@ -25,18 +22,13 @@ import { UserError } from './errors.ts'
 import { lstatOrNull } from './fs-safe.ts'
 
 export interface AppProfileStatus {
-  /** `grok-bot:<name>`; the Main Profile is `grok-bot:main`. */
   ref: string
-  /** The app as messages name it, for example `Grok Bot`. */
   app: string
   name: string
   isMain: boolean
-  /** The Profile's app data folder; absent for the Main Profile, which uses the app's default. */
   appData?: string
   installed: boolean
-  /** That Profile's own window runs now. */
   running: boolean
-  /** What the app last wrote about its sign-in; absent when unknown. */
   signedIn?: boolean
 }
 
@@ -44,13 +36,11 @@ export interface AppProfileRemoveResult {
   ref: string
   app: string
   appData: string
-  /** False when only the plan was shown (no `--yes`). */
   removed: boolean
 }
 
 const MAIN = 'main'
 
-/** The app and Profile name a ref names, or undefined when it is not an App Profile ref. */
 export function parseProfileRef(ref: string): { def: ProfileAppDef; name: string } | undefined {
   for (const def of PROFILE_APPS) {
     if (ref === def.id) return { def, name: MAIN }
@@ -59,7 +49,6 @@ export function parseProfileRef(ref: string): { def: ProfileAppDef; name: string
   return undefined
 }
 
-/** Where the App Profiles of an app live: `~/Library/Application Support/sideby/<app>`. */
 export function profilesRoot(home: string, def: ProfileAppDef): string {
   return join(home, 'Library', 'Application Support', 'sideby', def.id)
 }
@@ -68,7 +57,6 @@ function appDataOf(home: string, def: ProfileAppDef, name: string): string | nul
   return name === MAIN ? null : join(profilesRoot(home, def), name)
 }
 
-/** `signedIn` from the app's own status file: a boolean next to a version, a pid and a start time, not a credential. */
 async function signedIn(file: string): Promise<boolean | undefined> {
   try {
     const v: unknown = JSON.parse(await readFile(file, 'utf8'))
@@ -79,7 +67,6 @@ async function signedIn(file: string): Promise<boolean | undefined> {
   }
 }
 
-/** Profile names: the real folders under the app's root with a valid name, sorted. Links and files are skipped. */
 async function profileNames(root: string): Promise<string[]> {
   let entries: string[]
   try {
@@ -101,10 +88,6 @@ function checkName(def: ProfileAppDef, name: string): void {
     )
 }
 
-/**
- * Every App Profile with its state, for `sideby list` and the Panel: only on macOS, and per app only when it is
- * installed or has Profiles. The Main Profile first. Never throws.
- */
 export async function listAppProfiles(rt: Runtime): Promise<AppProfileStatus[]> {
   const deps = depsFor(rt)
   if (deps.platform !== 'darwin') return []
@@ -133,9 +116,7 @@ export async function listAppProfiles(rt: Runtime): Promise<AppProfileStatus[]> 
         })
       }
     }
-  } catch {
-    // A display nicety: a failure shows no Profiles.
-  }
+  } catch {}
   return out
 }
 
@@ -154,10 +135,6 @@ async function located(
   return { deps, def, name, app, appData: appDataOf(rt.paths.home, def, name) }
 }
 
-/**
- * Opens an App Profile's window, creating its folder first when it is new, or brings its running window to the front.
- * Never starts a second window for the same Profile and never ends a process.
- */
 export async function openAppProfile(rt: Runtime, ref: string): Promise<DesktopOpenResult> {
   const { deps, def, name, app, appData } = await located(rt, ref)
   const listed = await processes(deps)
@@ -208,7 +185,6 @@ export async function openAppProfile(rt: Runtime, ref: string): Promise<DesktopO
     }
   }
 
-  // As for a Desktop App: `-n` also for the Main Profile, unless a running one cannot be ruled out.
   const args = appData ? def.openArgs(app.path, appData) : listed ? ['-n', '-a', app.path] : ['-a', app.path]
   const r = await deps.exec('/usr/bin/open', args, cleanEnv(rt.env, def.clearVars))
   if (r.code !== 0)
@@ -219,11 +195,6 @@ export async function openAppProfile(rt: Runtime, ref: string): Promise<DesktopO
   return { ...base, action: 'started', createdAppData: created, command: ['/usr/bin/open', ...args], notices }
 }
 
-/**
- * Removes a non-main App Profile's folder, which signs that window out and deletes its local data. Without `yes` it
- * only returns what would go. Refuses the Main Profile, a running window, a missing folder and anything that is not a
- * real folder inside sideby's own; never follows a link.
- */
 export async function removeAppProfile(
   rt: Runtime,
   ref: string,
@@ -253,7 +224,7 @@ export async function removeAppProfile(
       code: 'app-data-invalid',
     })
   const app = await findApp(def, deps, { spotlight: true })
-  // Without a process list an open window cannot be ruled out, and deleting under a running app breaks it.
+  // WHY: without a process list the app may still be running, and deleting its folder under it breaks it.
   const procs = app ? await processes(deps) : []
   if (procs === null || (app && instanceOf(app, appData, procs)))
     throw new UserError(

@@ -26,7 +26,6 @@ const sink = () => {
   return { lines, write: (s: string) => lines.push(s) }
 }
 
-/** The config's `unattended` section; `wait` sets `answerWait` (false: never). */
 async function configure(h: FakeHome, wait?: number | false) {
   await h.write(
     '.config/sideby/config.json',
@@ -34,7 +33,6 @@ async function configure(h: FakeHome, wait?: number | false) {
   )
 }
 
-/** Unattended Mode turned on by hand from `from` for 12 hours. */
 async function turnOn(h: FakeHome, from = T0 - MIN) {
   await writeUnattendedOverride(resolvePaths(h.env).stateDir, {
     mode: 'on',
@@ -43,7 +41,6 @@ async function turnOn(h: FakeHome, from = T0 - MIN) {
   })
 }
 
-/** Unattended Mode paused by hand at `at` for 12 hours: off. */
 async function turnOff(h: FakeHome, at: number) {
   await writeUnattendedOverride(resolvePaths(h.env).stateDir, {
     mode: 'pause',
@@ -52,11 +49,9 @@ async function turnOff(h: FakeHome, at: number) {
   })
 }
 
-/** Someone typed into session `s1` just before `T0`: an Attended Session, so its questions are shown. */
 const attend = (h: FakeHome) =>
   markAttended(resolvePaths(h.env).stateDir, { sessionId: 's1', family: 'claude' }, new Date(T0 - MIN))
 
-/** Claude Code's record of the session process, as 2.1.325 writes it while a dialog is on screen (`waiting`). */
 const screen = (h: FakeHome, status: string, at: number, session = 's1') =>
   h.write(
     `.claude/sessions/${PID}.json`,
@@ -81,7 +76,6 @@ const QUESTION = {
   ],
 }
 
-/** A permission request as Claude Code 2.1.325 sends it for the ask tool or a Bash command. */
 const request = (tool: 'AskUserQuestion' | 'Bash', extra: Record<string, unknown> = {}) =>
   JSON.stringify({
     session_id: 's1',
@@ -94,7 +88,6 @@ const request = (tool: 'AskUserQuestion' | 'Bash', extra: Record<string, unknown
     ...extra,
   })
 
-/** A turn's end as Claude Code sends it to the background `Stop` entry. */
 const stop = (message: string, active = false) =>
   JSON.stringify({
     session_id: 's1',
@@ -105,10 +98,6 @@ const stop = (message: string, active = false) =>
     background_tasks: [],
   })
 
-/**
- * Runs the hook with a fake clock that each wait moves on; `at(t)` runs at every wait, so a test can change the record
- * or the config at a moment. Past `cap` minutes the wait throws, as Claude Code's `timeout` would end the hook.
- */
 async function run(
   h: FakeHome,
   argv: string[],
@@ -246,7 +235,6 @@ describe('Answer Wait: a question shown in a session', () => {
         await attend(h)
         await screen(h, 'waiting', T0)
         const next = await run(h, ['claude', 'PermissionRequest'], request('Bash'), {
-          // Answered, and the next prompt is on screen at once: still `waiting`, with a new time.
           at: async (t) => {
             if (t >= T0 + 2 * MIN) await screen(h, 'waiting', T0 + 2 * MIN)
           },
@@ -267,14 +255,12 @@ describe('Answer Wait: a question shown in a session', () => {
           await configure(h)
           await turnOn(h)
           await attend(h)
-          // Answered between the last look and the answer: the record no longer shows the dialog.
           await screen(h, 'waiting', T0)
           const late = await run(h, ['claude', 'PermissionRequest'], request('AskUserQuestion'), {
             beforeAct: () => screen(h, 'busy', T0 + 10 * MIN),
           })
           assert.deepEqual([late.code, late.out, late.err], [0, '', ''])
           assert.deepEqual(await pending(h), [])
-          // Answered while the Pending Decision was being kept: it is taken back and nothing is answered.
           await screen(h, 'waiting', T0)
           const saving = await run(h, ['claude', 'PermissionRequest'], request('Bash'), {
             afterKeep: () => screen(h, 'busy', T0 + 10 * MIN),
@@ -291,7 +277,6 @@ describe('Answer Wait: a question shown in a session', () => {
           await configure(h)
           await turnOn(h)
           await attend(h)
-          // The person answered this request while the hook started, and the next dialog is already on screen.
           await screen(h, 'waiting', T0 + 1000)
           const r = await run(h, ['claude', 'PermissionRequest'], request('Bash'))
           assert.deepEqual([r.code, r.out, r.err], [0, '', ''])
@@ -339,7 +324,6 @@ describe('Answer Wait: a question shown in a session', () => {
           let longer = false
           const last = await run(h, ['claude', 'PermissionRequest'], request('AskUserQuestion'), {
             cap: 40,
-            // Made 30 minutes just after the watch saw 1 minute pass.
             beforeAct: async () => {
               if (!longer) await configure(h, 30)
               longer = true
@@ -359,7 +343,6 @@ describe('Answer Wait: a question shown in a session', () => {
           let saving = false
           const kept = await run(h, ['claude', 'PermissionRequest'], request('Bash'), {
             cap: 40,
-            // Made 30 minutes while the decision of the first minute was being kept: taken back, and the watch goes on.
             afterKeep: async () => {
               if (!saving) await configure(h, 30)
               saving = true
@@ -416,7 +399,6 @@ describe('Answer Wait: a question shown in a session', () => {
           await configure(h)
           await turnOn(h)
           await attend(h)
-          // A background subagent's request: Claude Code shows it only after the hooks, so holding it would hide it.
           await screen(h, 'waiting', T0)
           const sub = await run(
             h,
@@ -424,12 +406,10 @@ describe('Answer Wait: a question shown in a session', () => {
             request('Bash', { agent_id: 'a1', agent_type: 'general-purpose' }),
           )
           assert.deepEqual([sub.out, sub.waits], ['', 0])
-          // `claude -p` and a subagent's request: the record says `busy`, never `waiting`.
           await screen(h, 'busy', T0)
           const busy = await run(h, ['claude', 'PermissionRequest'], request('Bash'))
           assert.equal(busy.out, '')
           assert.ok(busy.minutes * MIN <= 2100, 'it looks for 2 seconds at most')
-          // Another session's record, or none.
           await screen(h, 'waiting', T0, 'other')
           assert.equal((await run(h, ['claude', 'PermissionRequest'], request('Bash'))).waits, 0)
           await h.write(`.claude/sessions/${PID}.json`, 'not json')
@@ -540,8 +520,6 @@ describe('Answer Wait: a turn that ended on a question written as text', () => {
           await configure(h)
           await turnOn(h)
           await attend(h)
-          // The record the hook first reads is already the end of the turn the reply started; the prompt a person typed
-          // after this Stop is noted (in the background) a moment later.
           await screen(h, 'idle', T0 + 1800)
           const r = await run(h, ['claude', 'StopWait'], stop(ASKED), {
             at: async (t) => {
@@ -566,7 +544,6 @@ describe('Answer Wait: a turn that ended on a question written as text', () => {
       await configure(h)
       await turnOn(h)
       await screen(h, 'idle', T0)
-      // Not attended: the first `Stop` entry already keeps the turn going.
       assert.deepEqual((await run(h, ['claude', 'StopWait'], stop(ASKED))).waits, 0)
       await attend(h)
       for (const input of [stop('Done: all tests pass.'), stop(ASKED, true)]) {

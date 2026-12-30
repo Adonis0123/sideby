@@ -1,4 +1,3 @@
-// `sideby app install|uninstall`: generated files, the icon, ownership checks and the launcher script's behaviour.
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import { access, constants, lstat, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
@@ -28,7 +27,6 @@ const ENTRY = '/opt/sideby/dist/src/cli/main.js'
 function ctx(h: FakeHome, platform: NodeJS.Platform, calls: string[][] = []): AppContext {
   const run: Runner = async (cmd, args) => {
     calls.push([cmd, ...args])
-    // The real iconutil on macOS; every other helper is stubbed out.
     if (cmd === 'iconutil' && process.platform === 'darwin')
       return new Promise((r) => execFile(cmd, args, (err) => r(!err)))
     return false
@@ -86,7 +84,6 @@ describe('app install on Linux', () => {
       assert.equal(again.url, 'http://accounts.localhost:17333/')
       assert.match(await readFile(launcher, 'utf8'), /^URL='http:\/\/accounts\.localhost:17333\/'$/m)
 
-      // A file someone else put there survives both install and uninstall.
       const svg = `${data}/icons/hicolor/scalable/apps/sideby.svg`
       await writeFile(svg, '<svg>mine</svg>')
       await assert.rejects(installApp(c, { node: NODE, entry: ENTRY, version: '1' }), UserError)
@@ -111,7 +108,6 @@ describe('app install refuses links and odd files', () => {
           const c = ctx(h, 'linux')
           const data = h.path('.local/share')
           const launcher = `${data}/sideby/sideby-launcher`
-          // An outside file that looks exactly like ours, reached through a symlink at the install target.
           const ours = launcherScript({ node: NODE, entry: ENTRY, platform: 'linux', xdg: {} })
           const outside = await h.write('outside/launcher', ours)
           await mkdir(dirname(launcher), { recursive: true })
@@ -130,7 +126,6 @@ describe('app install refuses links and odd files', () => {
           assert.equal(await readFile(outside, 'utf8'), ours)
           assert.ok((await lstat(launcher)).isSymbolicLink())
 
-          // A directory where a file belongs, and a file that only mentions the marker, are not ours either.
           await rm(launcher)
           const png = `${data}/icons/hicolor/256x256/apps/sideby.png`
           await mkdir(png, { recursive: true })
@@ -155,7 +150,6 @@ describe('app install refuses links and odd files', () => {
     await inCase('on macOS: refuses a symlinked bundle and links inside a marked bundle', async () => {
       await withFakeHome(async (h) => {
         const c = ctx(h, 'darwin')
-        // A genuine marked bundle elsewhere, reached through a symlink at ~/Applications/sideby.app.
         const other = await installApp(
           { ...c, home: h.path('other') },
           { node: NODE, entry: ENTRY, version: '1' },
@@ -173,7 +167,6 @@ describe('app install refuses links and odd files', () => {
         assert.ok((await lstat(app)).isSymbolicLink())
         await rm(app)
 
-        // A real bundle whose Info.plist, launcher or icon is a link to a marked file outside.
         for (const inner of [
           'Contents/Info.plist',
           'Contents/MacOS/sideby',

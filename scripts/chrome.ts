@@ -1,6 +1,3 @@
-// Shared by the scripts that retake README media (record-demo.ts, shoot-panel.ts): a demo HOME,
-// the Panel started on it and a small Chrome DevTools Protocol client over Node's built-in WebSocket.
-// Every child process is killed and the work directory removed when the calling script exits.
 import { type ChildProcess, execFileSync, spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -15,13 +12,11 @@ export function fail(message: string): never {
 }
 
 const children: ChildProcess[] = []
-/** Kill `child` when the script exits. */
 export function track(child: ChildProcess): ChildProcess {
   children.push(child)
   return child
 }
 
-/** A throwaway directory, removed with every tracked child when the script exits. */
 export function workDir(prefix: string): string {
   const work = mkdtempSync(join(tmpdir(), prefix))
   process.on('exit', () => {
@@ -35,7 +30,6 @@ export function workDir(prefix: string): string {
   return work
 }
 
-/** Build a demo HOME (scripts/demo-home.ts) in `dir` and the environment that points sideby at it. */
 export function demoHome(dir: string, variant = 'normal'): NodeJS.ProcessEnv {
   execFileSync(process.execPath, [join(root, 'scripts/demo-home.ts'), dir, variant], { stdio: 'ignore' })
   return {
@@ -47,7 +41,6 @@ export function demoHome(dir: string, variant = 'normal'): NodeJS.ProcessEnv {
   }
 }
 
-/** Start `sideby ui` on `env` and resolve to the URL it prints. */
 export async function startPanel(env: NodeJS.ProcessEnv, port: number): Promise<string> {
   const panel = track(spawn(process.execPath, [cli, 'ui', '--no-open', '--port', String(port)], { env }))
   return new Promise<string>((done) => {
@@ -66,10 +59,6 @@ export async function startPanel(env: NodeJS.ProcessEnv, port: number): Promise<
   })
 }
 
-/**
- * A page expression: true once the Panel shows claude:work's quota (and, with `lang`, its page is in that language).
- * Mid-navigation the document can have no root element yet, so every step tolerates a missing one.
- */
 export function panelLoaded(lang?: string): string {
   const quota = `/\\d+%/.test(document.querySelector('.row[data-ref="claude:work"] .quota')?.innerText ?? '')`
   if (!lang) return quota
@@ -117,18 +106,14 @@ function findChrome(): string {
 export type Reply = any
 
 export interface Chrome {
-  /** Send a CDP command to the browser itself. */
   send(method: string, params?: object): Promise<Reply>
-  /** Send a CDP command to the one page. */
   page(method: string, params?: object): Promise<Reply>
   evaluate(expression: string): Promise<Reply>
   until(expression: string, what: string): Promise<void>
-  /** A PNG of the page as it is now. */
   screenshot(): Promise<Buffer>
   close(): Promise<void>
 }
 
-/** Headless Chrome with one blank page; its profile lives under `work`. */
 export async function openChrome(work: string): Promise<Chrome> {
   const chrome = track(
     spawn(findChrome(), [
@@ -205,7 +190,6 @@ export async function openChrome(work: string): Promise<Chrome> {
       const shot = await page('Page.captureScreenshot', { format: 'png' })
       return Buffer.from(shot.data, 'base64')
     },
-    // Close Chrome before the work directory goes, or it is still writing its profile there.
     async close() {
       const closed = new Promise((done) => chrome.once('exit', done))
       await send('Browser.close').catch(() => undefined)
@@ -214,8 +198,4 @@ export async function openChrome(work: string): Promise<Chrome> {
   }
 }
 
-/**
- * Run before the Panel loads in a fresh profile: marks the Panel's one-time offers (the menu bar item, spec §3.31) as
- * answered, so README media show the Panel as people use it day to day.
- */
 export const QUIET_PANEL = `try { const k = 'sideby.panel.v2'; const p = JSON.parse(localStorage.getItem(k) || '{}'); p.mbHintDone = true; localStorage.setItem(k, JSON.stringify(p)) } catch {}`

@@ -214,7 +214,6 @@ describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
         },
       })
 
-      // Unrelated manual chat must NOT steal the pending intent (stays on pinned agy:main)
       const manualCode = await runAgyShim(
         ['acp'],
         { err: () => {} },
@@ -341,7 +340,6 @@ describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
       assert.ok(launchCall.args.includes('chat'))
       assert.ok(calls.some((c) => c.file === '/usr/bin/open' && c.args.includes('com.stablyai.orca')))
 
-      // Terminal override opens via `orca terminal create`
       calls.length = 0
       const termRes = await startAiTask(rt, {
         text: 'check in terminal',
@@ -352,7 +350,6 @@ describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
       assert.equal('surface' in termRes ? termRes.surface : undefined, 'terminal')
       assert.ok(calls.some((c) => c.args[0] === 'terminal' && c.args[1] === 'create'))
 
-      // Fail-closed for non-main agy when shim is inactive
       const noShim = await seedAgyWithShim(h, { activeShim: false })
       const rtNoShim = await createRuntime({
         env: h.env,
@@ -638,7 +635,6 @@ describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
         assert.ok(promptText.includes(sid))
         assert.ok(promptText.includes(h.path(transcriptRel)))
 
-        // Terminal surface creates a `resume` task that `cmdAsk --run` executes with `--conversation <sid>`
         const termOpen = await openHistorySession(rt, { id: sid, surface: 'terminal' })
         assert.equal(termOpen.opened, true)
         assert.equal(termOpen.surface, 'terminal')

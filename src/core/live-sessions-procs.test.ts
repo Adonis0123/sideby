@@ -1,5 +1,3 @@
-// The process helpers of Live Sessions (spec §3.32): reading one variable from `ps eww`, the directory check, and
-// which processes `ps` is asked for.
 import assert from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'

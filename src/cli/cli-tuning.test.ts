@@ -51,7 +51,6 @@ describe('remote-control (spec §3.22)', () => {
         model: 'sonnet',
         remoteControlAtStartup: true,
       })
-      // Already on: nothing to change, exit 1 (spec §3.22).
       assert.equal((await sideby(h, ['remote-control', 'on', '--yes'])).code, 1)
     })
   })
@@ -89,7 +88,6 @@ describe('advisor (spec §3.41)', () => {
       assert.deepEqual(JSON.parse(await readFile(h.path('.config/sideby/config.json'), 'utf8')).advisor, {
         unlock: true,
       })
-      // Already that model and unlocked: nothing to change, exit 1.
       assert.equal((await sideby(h, ['advisor', 'opus', '--yes'])).code, 1)
       assert.equal((await sideby(h, ['advisor', 'undo'])).code, 10)
       assert.equal((await sideby(h, ['advisor', 'undo', '--yes'])).code, 0)
@@ -120,7 +118,6 @@ describe('advisor (spec §3.41)', () => {
 })
 
 describe('tune (spec §3.18)', () => {
-  /** A Claude main Account with one session of 210 turns and an auto compaction, dated just now. */
   async function withSession(h: FakeHome): Promise<void> {
     await h.write('.claude/settings.json', '{"autoCompactWindow":190000}\n')
     await h.write('.claude.json', JSON.stringify({ oauthAccount: { id: 'x' } }), 0o600)

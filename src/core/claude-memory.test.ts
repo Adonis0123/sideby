@@ -67,7 +67,6 @@ function ctx(
   }
 }
 
-/** Claude Code's 32-bit string hash, written out independently of the code under test. */
 function javaHash(s: string): number {
   let h = 0
   for (let i = 0; i < s.length; i++) h = (Math.imul(31, h) + s.charCodeAt(i)) | 0
@@ -199,7 +198,6 @@ describe("Doctor's fold of an account's own memory", () => {
       assert.equal(r.status, 'merged')
       assert.deepEqual(r.moved, ['b.md'])
       assert.deepEqual(r.same, ['c.md'])
-      // `a.work.md` already holds other text, so the next free name is used; nothing is overwritten.
       assert.deepEqual(r.renamed, [{ from: 'a.md', to: 'a.work-2.md' }])
       const main = h.path('.claude/projects/-p/memory')
       assert.equal(await readFile(join(main, 'a.md'), 'utf8'), 'main version\n')
@@ -211,7 +209,6 @@ describe("Doctor's fold of an account's own memory", () => {
         '# Memory\n- [A](a.md) — a\n- [C](c.md) — c\n- [A](a.work-2.md) — a\n- [B](b.md) — b\n',
       )
       assert.equal(r.indexLines, 2)
-      // The Account's folder is gone from the Account and kept whole, never deleted.
       assert.equal(await exists(h.path('.claude-work/projects/-p/memory')), false)
       assert.ok(r.trashed)
       assert.deepEqual((await readdir(r.trashed!)).sort(), ['MEMORY.md', 'a.md', 'b.md', 'c.md'])
@@ -298,7 +295,6 @@ describe("Doctor's fold of an account's own memory", () => {
           ),
         )
         assert.match(f?.hint ?? '', /wait until that session ends.*do not move memory files by hand/)
-        // A Fix run anyway (another surface, or a stale list) moves nothing and says why.
         const r = await foldAccount(c, work(h))
         assert.equal(r.ok, false)
         assert.deepEqual(r.params, { form: 'waiting', waiting: holds })
@@ -363,7 +359,6 @@ describe("Doctor's fold of an account's own memory", () => {
       assert.equal(unknown.ok, false)
       assert.match(unknown.message, /moved nothing/)
       assert.equal(await exists(h.path(`.claude-work/projects/${name}/memory/a.md`)), true)
-      // The fold that happened is recorded by name and count only.
       const st = await memoryStatus(
         { mainDir: h.path('.claude'), stateDir: stateDir(h), accounts: async () => [work(h)] },
         false,
@@ -397,7 +392,6 @@ describe("Doctor's warnings about the main account's memory", () => {
       const cwd = await h.mkdir('code/app')
       const name = claudeProjectDirName(cwd)
       const line = (c: string) => `${JSON.stringify({ type: 'user', cwd: c, sessionId: 's' })}\n`
-      // Agrees: the folder is named the way sideby names the session's folder.
       await h.write(`.claude/projects/${name}/memory/a.md`, 'a\n')
       await h.write(`.claude/projects/${name}/s1.jsonl`, `{"type":"summary"}\n${line(cwd)}`)
       const accounts: Account[] = [
@@ -412,7 +406,6 @@ describe("Doctor's warnings about the main account's memory", () => {
         work(h),
       ]
       assert.deepEqual(await nameMismatches(accounts), [])
-      // Disagrees: Claude Code kept the dot of `.app` in this folder's name.
       const dotted = await h.mkdir('code/.app')
       await h.write('.claude-work/projects/odd.app/memory/a.md', 'a\n')
       await h.write('.claude-work/projects/odd.app/s2.jsonl', line(dotted))
@@ -425,9 +418,7 @@ describe("Doctor's warnings about the main account's memory", () => {
       const name = claudeProjectDirName(now)
       const line = (c: string) => `${JSON.stringify({ type: 'user', cwd: c, sessionId: 's' })}\n`
       await h.write(`.claude-work/projects/${name}/memory/a.md`, 'a\n')
-      // Resumed here: the first records keep the folder it came from, the last ones name this one.
       await h.write(`.claude-work/projects/${name}/s1.jsonl`, `${line(h.path('code/other'))}${line(now)}`)
-      // Moved: the folder its sessions name is gone, so they say nothing about Claude Code's naming.
       await h.write('.claude-work/projects/-renamed-by-hand/memory/a.md', 'a\n')
       await h.write('.claude-work/projects/-renamed-by-hand/s2.jsonl', line(h.path('code/gone')))
       await h.mkdir('code/other')
@@ -438,7 +429,6 @@ describe("Doctor's warnings about the main account's memory", () => {
   it('reads no account folder for the status while the setting is off', async () => {
     await withFakeHome(async (h) => {
       await h.write('.claude-work/projects/-p/memory/a.md', 'a\n')
-      // Finding the Accounts walks the Host folders: it must not even be asked while off.
       let asked = 0
       const spy = async () => {
         asked++
@@ -466,7 +456,6 @@ describe("Doctor's warnings about the main account's memory", () => {
 describe('review rounds: the fold never loses or mislinks memory', () => {
   const START = 'Thu Nov 20 08:00:00 2026'
   const startMs = Date.UTC(2026, 10, 20, 8, 0, 0)
-  /** A process view where `pid` runs, started at `at`; or one whose process list cannot be read. */
   const procsWith = (pid: number, at = startMs): ProcessView => ({
     list: async () => [{ pid, ppid: 1, startMs: at, command: 'claude' }],
     get: async (p) => (p === pid ? { pid, ppid: 1, startMs: at, command: 'claude' } : undefined),
@@ -534,15 +523,11 @@ describe('review rounds: the fold never loses or mislinks memory', () => {
   })
 
   interface FoldHooks {
-    /** After every copy is checked, before anything is taken out. */
     change?: (src: string) => Promise<unknown>
-    /** After a file is renamed into the stage, before its hash. */
     staged?: (name: string, src: string, stage: string) => Promise<unknown>
-    /** After every staged file is checked, right before the stage goes to the trash. */
     beforeTrash?: (src: string) => Promise<unknown>
   }
 
-  /** Main holds `a.md`; the account holds `b.md` and an index; the hooks write at the given moments. */
   async function foldHooked(h: FakeHome, hooks: FoldHooks) {
     await h.write('.claude/projects/-p/memory/MEMORY.md', '- [A](a.md) — a\n')
     await h.write('.claude/projects/-p/memory/a.md', 'a\n')
@@ -772,8 +757,6 @@ describe('review rounds: the fold never loses or mislinks memory', () => {
         trash: ctx(h).trash,
       })
       assert.equal(r.status, 'merged', r.why)
-      // `a.work.md` belongs to the account's own file, so the account's different `a.md` gets the next free name;
-      // every link that resolves to `a.md` follows it (its #fragment kept), the others stay as written.
       assert.deepEqual(r.renamed, [{ from: 'a.md', to: 'a.work-2.md' }])
       assert.deepEqual(r.moved, ['a.work.md'])
       const main = h.path('.claude/projects/-p/memory')

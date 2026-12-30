@@ -1,5 +1,3 @@
-// WHY: assembles the Panel's inline script from tested helpers (LOGIC), component-library menu helpers (MENU_LIB),
-// and the typechecked browser client in src/panel/client/main.ts.
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { advisorPending } from '../core/advisor.ts'
@@ -351,7 +349,6 @@ const LOGIC = [
   .map((fn) => fn.toString())
   .join('\n')
 
-// WHY: menu item markup from the component library so pickers (selectMenu) draw the same items as other pages.
 const MENU_LIB = [
   `const CHECK = ${JSON.stringify(CHECK)}`,
   `const esc = ${esc.toString()}`,
@@ -366,5 +363,4 @@ const MAIN = readFileSync(MAIN_PATH, 'utf8')
   .map((line) => (line ? `  ${line}` : ''))
   .join('\n')
 
-/** The page script: the tested helpers, then the page logic, in one strict-mode function. */
 export const PAGE_SCRIPT = `(() => {\n  'use strict'\n${LOGIC}\n${MENU_LIB}\n${MAIN}\n${menuScript}\n})()\n`

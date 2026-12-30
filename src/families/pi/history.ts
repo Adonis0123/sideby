@@ -1,6 +1,3 @@
-// pi's Session History (spec §3.33): one `sessions/<cwd>/<time>_<id>.jsonl` per Session under the Account's agent
-// folder (tried with pi 1.3.0 on 2026-10-20). The first line is a `session` header with `id`, `cwd` and
-// `timestamp`; `message` records hold the conversation and `session_info` records hold `--name` / `/name` titles.
 import { join } from 'node:path'
 import { mapLimit } from '../../core/live-sessions-procs.ts'
 import type { HistoryFile, HistoryMessage, HistoryReader, ParsedSession } from '../history.ts'
@@ -86,7 +83,6 @@ export const piHistory: HistoryReader = {
   async list(account) {
     const root = join(account.dir, 'sessions')
     const cwdDirs = (await dirEntries(root)).filter((c) => c.isDirectory())
-    // WHY: parallelize session directory walks and file stats with bounded concurrency instead of serial awaits.
     const paths = (
       await mapLimit(cwdDirs, 16, async (c) => {
         const cdir = join(root, c.name)
