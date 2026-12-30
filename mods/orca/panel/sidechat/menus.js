@@ -45,6 +45,7 @@ export function createMenus(side) {
     side.now.open = { kind, anchor: document.activeElement }
     if (!pop.parentNode) side.shell.main.append(pop)
     pop.className = `popover c-pop ${up ? 'up' : 'down'} c-pop-${kind}`
+    pop.style.height = ''
     pop.setAttribute('role', 'dialog')
     pop.setAttribute('aria-label', label)
     pop.replaceChildren(...body)

@@ -160,12 +160,21 @@ export function createTranscript(side) {
     return [tool && fill(phase === 'streaming' ? t.runningTool : t.ranTool, { tool })]
   }
 
+  /** WHY: the time a card stood there waiting for a click is the user's, not the answer's, and the clock stands still. */
+  function hasWaited(v, turn, want) {
+    if (want && !v.waits) Object.assign(v, { stood: workedMs(v, turn), waits: Date.now() })
+    else if (!want && v.waits)
+      Object.assign(v, { waited: (v.waited ?? 0) + Date.now() - v.waits, waits: null })
+  }
+  const workedMs = (v, turn) =>
+    v.waits ? v.stood : Date.now() - v.since - Math.max(turn.waitedMs ?? 0, v.waited ?? 0)
   /** WHY: as in Orca Chat the clock begins when the question was taken, and goes on until the last word is shown. */
   function tookOf(v, turn, growing) {
-    if (growing) return turn.sending ? '' : fill(t.workingFor, { time: lasted(Date.now() - v.since) })
+    if (growing) return turn.sending ? '' : fill(t.workingFor, { time: lasted(workedMs(v, turn)) })
     if (!(turn.totalMs > 0)) return ''
     const said = { stopped: t.stoppedAfter, failed: t.failedAfter }[turn.status] ?? t.workedFor
-    return fill(said, { time: lasted(Math.max(1000, turn.totalMs)) })
+    const ms = turn.totalMs - (turn.waitedMs ?? v.waited ?? 0)
+    return fill(said, { time: lasted(Math.max(1000, ms)) })
   }
   let ticking = null
   /** WHY: one timer for the one answer that can be growing here; it changes two texts and draws nothing. */
@@ -178,7 +187,7 @@ export function createTranscript(side) {
         v.again?.()
         tick(s)
       },
-      1000 - ((Date.now() - v.since) % 1000),
+      1000 - ((Date.now() - v.since - (v.waited ?? 0)) % 1000),
     )
   }
 
@@ -205,6 +214,7 @@ export function createTranscript(side) {
     }
     // WHY: sideby writes the question down a moment after it was sent; the clock must not go back then.
     v.since = Math.min(v.since ?? Number.POSITIVE_INFINITY, Date.parse(turn.askedAt) || Date.now())
+    hasWaited(v, turn, want)
     v.node.classList.toggle('growing', growing)
     const from = side.answerer.accountOf(turn.account)
     morph(
@@ -320,6 +330,8 @@ export function createTranscript(side) {
         message: turn.error?.message,
         command: turn.error?.command,
         url: turn.error?.url,
+        was: turn,
+        choice: turn.error?.choice,
         question: turn.question,
         ...side.draft.itemsOf(turn),
         account: turn.account,

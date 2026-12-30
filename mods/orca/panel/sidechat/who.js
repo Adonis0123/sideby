@@ -2,6 +2,8 @@ import { modelName } from './names.js'
 import { fill, MOVE_MS, modelsKey, reasonOf, serviceOf } from './rules.js'
 
 const MODELS_WAIT_MS = 150
+/** WHY: as tall as Orca Chat's with its models listed. */
+const LEAST_PX = 293
 /** ADR-0163: what the session's permission mode does without asking; of one not known here nothing is said. */
 const ACTS = { bypassPermissions: 'actsAlone', auto: 'actsAlone', acceptEdits: 'editsAlone' }
 
@@ -27,10 +29,12 @@ export function createWho(side) {
     if (!side.now.shown || current() !== s || side.now.open !== was) return
     side.menus.openPop('who', whoRows(), t.who, true)
     const { pop } = side.menus
-    const list = pop.querySelector('.c-who-list')
-    const on = pop.querySelector('.c-pick.on')
+    const list = pop.querySelector('.c-who-rows')
+    // WHY: as high as its accounts need and the panel allows, set once: nothing that comes later or is chosen resizes it.
+    pop.style.height = `${Math.max(LEAST_PX, pop.offsetHeight + list.scrollHeight - list.clientHeight)}px`
+    const on = list.querySelector('.c-pick.on')
     if (on) list.scrollTop = Math.max(0, on.offsetTop + on.offsetHeight - list.clientHeight)
-    on?.focus({ preventScroll: true })
+    ;(on ?? pop.querySelector('.c-pick.on'))?.focus({ preventScroll: true })
     side.composer.tellWho(true)
   }
   /** WHY: only for the screen: a model is asked for by its id. The Host's own list names it best. */
@@ -76,8 +80,8 @@ export function createWho(side) {
           role: 'radio',
           'aria-checked': String(isOn(a)),
           disabled: !a.canAnswer,
-          // WHY: ADR-0161: an account alone goes on with the session's model; chosen already, its model stays.
-          onclick: () => (isOn(a) ? side.answerer.stay() : side.answerer.choose({ account: a.ref })),
+          // WHY: ADR-0161: chosen already, its model stays.
+          onclick: () => (isOn(a) ? side.answerer.stay() : side.answerer.chooseAccount(a)),
         },
         familyBadge(a.family, a.ref),
         el(
@@ -150,28 +154,32 @@ export function createWho(side) {
           'div',
           { class: 'c-picks', role: 'radiogroup', 'aria-label': t.who, key: 'list' },
           follow,
-          all.filter(own).map(row),
-          got?.toolsWhy === 'folder-gone' &&
-            el('p', { class: 'c-none c-kept-note', key: 'folder' }, t.folderGone),
-          // WHY: ADR-0163: it holds for every account that can use the session's tools, and these are above it.
-          got?.mode &&
-            ACTS[got.mode] &&
-            all.some((a) => a.canAnswer && a.tools) &&
-            el('p', { class: 'c-none c-kept-note', key: 'mode' }, t[ACTS[got.mode]]),
-          others.length > 0 && [
-            el('div', { class: 'c-list-h', key: 'other' }, t.otherTools),
-            el(
-              'p',
-              { class: 'c-none', key: 'note' },
-              // WHY: ADR-0163: no other service has tools yet, so it is said once for all of them.
-              others.some((a) => a.tools === false)
-                ? `${t.otherNote}${t.fullStop.slice(1)}${t.recordOnly}${t.fullStop.trim()}`
-                : t.otherNote,
-            ),
-            others.map(row),
-          ],
+          el(
+            'div',
+            { class: 'c-who-rows', key: 'rows' },
+            all.filter(own).map(row),
+            got?.toolsWhy === 'folder-gone' &&
+              el('p', { class: 'c-none c-kept-note', key: 'folder' }, t.folderGone),
+            // WHY: ADR-0163: it holds for every account that can use the session's tools, and these are above it.
+            got?.mode &&
+              ACTS[got.mode] &&
+              all.some((a) => a.canAnswer && a.tools) &&
+              el('p', { class: 'c-none c-kept-note', key: 'mode' }, t[ACTS[got.mode]]),
+            others.length > 0 && [
+              el('div', { class: 'c-list-h', key: 'other' }, t.otherTools),
+              el(
+                'p',
+                { class: 'c-none', key: 'note' },
+                // WHY: ADR-0163: no other service has tools yet, so it is said once for all of them.
+                others.some((a) => a.tools === false)
+                  ? `${t.otherNote}${t.fullStop.slice(1)}${t.recordOnly}${t.fullStop.trim()}`
+                  : t.otherNote,
+              ),
+              others.map(row),
+            ],
+            el('p', { class: 'c-none c-kept-note', key: 'kept' }, t.keptNote),
+          ),
         ),
-        el('p', { class: 'c-none c-kept-note', key: 'kept' }, t.keptNote),
       ),
       now && modelRows(now),
       now && got.whole && readRows(now, got.whole),
@@ -439,5 +447,5 @@ export function createWho(side) {
         ),
     )
   }
-  return { openWho, drawWho, nameOf, nameBy, shortEffort }
+  return { openWho, drawWho, nameAgain, nameOf, nameBy, sayEffort, shortEffort, effortsOf }
 }

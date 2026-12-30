@@ -148,6 +148,31 @@ export function createProblems(side) {
   const codeOf = (code = '') =>
     !code.startsWith('network') ? code : code === 'network-blocked' ? 'network' : 'network-unknown'
 
+  /** ADR-0150: what is another one now, of two answers as `answerer` or sideby says them; nothing where one is not known. */
+  function sayChanges(was, now, only = ['account', 'model', 'effort', 'read', 'tools']) {
+    const by = (x) => x?.ref ?? x?.account
+    if (!by(was) || !by(now)) return []
+    const name = {
+      account: (x) => labelOf(by(x)),
+      model: (x) => side.who.nameBy(by(x), x.model) || t.modelDefault,
+      effort: (x) => side.who.sayEffort(x.effort),
+    }
+    const same = (k) => (k === 'account' ? by(was) === by(now) : (was[k] || '') === (now[k] || ''))
+    const said = {
+      read: () => was.read && t.changed[now.read],
+      tools: () => now.tools !== undefined && t.changed[now.tools ? 'tools' : 'noTools'],
+    }
+    return only.flatMap((k) => {
+      if (same(k)) return []
+      const names = name[k] && [was, now].map(name[k])
+      // WHY: two models can have one name (`opus` and the version it stands for); then only their ids tell them apart.
+      const [a, b] = names?.[0] === names?.[1] && k === 'model' ? [was.model, now.model] : (names ?? [])
+      const word = k === 'model' && !now.model ? 'ownModel' : k
+      const text = names ? fill(t.changed[word], { was: a, now: b }) : said[k]()
+      return text ? [text] : []
+    })
+  }
+
   /** WHY: a code of sideby's core is told in the panel's language; its own sentence is only for a code not known here. */
   function errorCard(s, given) {
     const code = codeOf(given.code)
@@ -159,11 +184,14 @@ export function createProblems(side) {
         tool: familyName(familyOf(err.account)),
       })
     const said = given.message?.trim()
-    const text = words
-      ? words[1]
-      : said
-        ? `${t.coreSays}${said}${/[.!?。！？]$/.test(said) ? '' : '.'}`
-        : t.errors.any[1]
+    const changes = code === 'who-changed' ? sayChanges(given.was, given.choice) : []
+    const text = changes.length
+      ? [...changes, t.changedSo].join(t.fullStop)
+      : words
+        ? words[1]
+        : said
+          ? `${t.coreSays}${said}${/[.!?。！？]$/.test(said) ? '' : '.'}`
+          : t.errors.any[1]
     const list = err.done ? [] : cures(s, err)
     return el(
       'div',
@@ -223,5 +251,5 @@ export function createProblems(side) {
   /** ADR-0161: a problem beside the box in one line; a sideby that is too old is named with what to run. */
   const sayWhy = (got, ref) =>
     got.code === 'old' ? `${t.oldTitle}${t.fullStop}${t.oldText} ${FIX.old}` : sayAll(got, ref)
-  return { errorCard, sayWhy, sayAll }
+  return { errorCard, sayWhy, sayAll, sayChanges }
 }
