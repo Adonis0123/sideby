@@ -1073,6 +1073,9 @@ test('onlyWhenActive, jitterMinutes, and serialGapMs pause idle checks, spread i
     const idleHint = { lastActive: async () => T0 - 30 * 60_000 }
     await fetchedQuota(fq, a1, ctxAt(h, 120), {}, 'wait', idleHint)
     assert.equal(asks, 0, 'idle skips both interval and passed-reset asks')
+    await fetchedQuota(fq, a1, ctxAt(h, 120), {}, 'look', idleHint)
+    assert.equal(asks, 1, 'a user who opens a view gets an idle account asked (ADR-0167)')
+    asks = 0
 
     await writeQuotaStore(file1, {
       version: 1,

@@ -101,6 +101,8 @@ export interface MenubarRow {
   refreshing?: true
   /** This refresh asked the Host for this account and it failed; the old bars stay. */
   refreshFailed?: true
+  /** The last check of this account failed: `tip` says why and what to do, and the card does not ask for a refresh. */
+  checkFailed?: true
   /** A no-quota explanation, or an old-reading warning beside the bars. */
   note: string
   /** The Limit Resets the account holds, in words (`1 reset available`, ADR-0072); left out for none or unknown. */
@@ -346,6 +348,10 @@ function drawn(quota: QuotaResult & { status: 'ok' }, now: Date, s: MenubarStrin
   }
 }
 
+/** WHY: ADR-0167 an account whose checks fail shows its last bars for a day, then only that it cannot be read. */
+const FAILED_BARS_MS = 24 * 3600_000
+const FAILED_COUNTS_MS = 3600_000
+
 /** When the numbers were read, in words: "just now", "25 min ago", or the time itself when the date is unknown. */
 function observedText(observedAt: string, now: Date, s: MenubarStrings): string {
   const at = Date.parse(observedAt)
@@ -457,7 +463,11 @@ function quotaRow(
           short: QUOTA_WARN_PERCENT,
           long: QUOTA_LONG_WARN_PERCENT,
         }) !== null
+  // WHY: ADR-0167 a check that keeps failing (such as an expired sign-in) is not mended by Refresh, and day-old bars say nothing.
+  if (quota.fetchError && !(now.getTime() - Date.parse(quota.observedAt) < FAILED_BARS_MS))
+    return { ...noted(s.cannotRead), stale, checkFailed: true, tip: [...head, '', startTip].join('\n') }
   const extra = {
+    ...(quota.fetchError ? { checkFailed: true as const } : {}),
     ...(offered
       ? {
           useReset: {
@@ -715,6 +725,7 @@ export function menubarSnapshot(
   const s = MENUBAR_STRINGS[lang]
   let worst: { use: number; value: number; level: QuotaLevel; ref: string; tool: string } | null = null
   const sections: MenubarSection[] = []
+  let unread = false
   for (const f of families) {
     if (!f.accounts.length) continue
     sections.push(section(f, now, s, lang, sort))
@@ -729,6 +740,12 @@ export function menubarSnapshot(
     const use = best?.limitUse ?? null
     if (best && use !== null && (!worst || use > worst.use)) {
       const quota = f.accounts.find((a) => a.ref === best.ref)?.quota
+      // WHY: ADR-0167 one failed check does not hide a warning; an hour without an answer makes the number no guide.
+      const read = quota?.status === 'ok' && quota.fetchError ? Date.parse(quota.observedAt) : now.getTime()
+      if (!(now.getTime() - read < FAILED_COUNTS_MS)) {
+        unread = true
+        continue
+      }
       const level = (openWindows(quota, now) ?? []).reduce<QuotaLevel>(
         (l, w) => worseLevel(l, windowLevel(w)),
         'ok',
@@ -746,13 +763,13 @@ export function menubarSnapshot(
     ? { account: worst.ref, tool: worst.tool, p: Math.round(worst.value) }
     : {}
   const low = worst !== null && worst.level !== 'ok'
-  const old = sections.some((s) => s.rows.some((r) => r.stale))
+  const isOld = (r: MenubarRow) => r.stale && !r.checkFailed
+  const old = sections.some((s) => s.rows.some(isOld))
   // "Refresh" brings new numbers only for a Family that can be asked; otherwise a session in that account must run.
   const oldSays =
     old &&
     sections.every(
-      (sec) =>
-        !sec.rows.some((r) => r.stale) || families.find((f) => f.id === sec.family)?.refreshable === false,
+      (sec) => !sec.rows.some(isOld) || families.find((f) => f.id === sec.family)?.refreshable === false,
     )
       ? s.detailOldSession
       : s.detailOld
@@ -792,10 +809,17 @@ export function menubarSnapshot(
     card: worst
       ? {
           status: old ? s.statusOld : fill(low ? s.statusLow : s.statusOk, values),
-          detail: old ? oldSays : fill(low ? s.detailLow : s.detailOk, values),
+          // WHY: ADR-0167 the card shows only in the open menu, and opening it is what starts the check.
+          detail: old
+            ? oldSays === s.detailOld
+              ? s.detailUpdating
+              : oldSays
+            : fill(low ? s.detailLow : s.detailOk, values),
           level: old ? 'none' : worst.level,
         }
-      : null,
+      : unread
+        ? { status: s.statusUnread, detail: s.detailUnread, level: 'none' }
+        : null,
     updatedAt: now.toISOString(),
     lang,
     sections,

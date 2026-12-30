@@ -42,6 +42,7 @@ const S = {
   // the quick polling after quota was turned on.
   silent: false,
   lastTry: 0,
+  lookedAt: 0,
   pending: false,
   fastUntil: 0,
   fastFamily: null,
@@ -28595,6 +28596,7 @@ async function load(opts = undefined) {
       check: Boolean(queued?.check || opts.check),
       announce: Boolean(queued?.announce || opts.announce),
       silent: Boolean((queued ? queued.silent : true) && opts.silent),
+      looking: Boolean(queued?.looking || opts.looking),
     }
     return
   }
@@ -28606,7 +28608,7 @@ async function load(opts = undefined) {
   let state = null
   let error = null
   try {
-    state = await api('/api/state')
+    state = await api('/api/state' + (opts.looking || !S.state ? '?looking=1' : ''))
   } catch (e) {
     error = e
   }
@@ -28749,8 +28751,12 @@ function wake() {
     resetReturned()
     return
   }
-  if (document.visibilityState !== 'visible' || !S.state || S.loading || conn.lost) return
-  if (Date.now() - S.lastTry > 3000) load({ silent: true })
+  if (document.visibilityState !== 'visible' || !S.state || conn.lost) return
+  // WHY: ADR-0167 focus and visibility come together; a load of the page's own rounds must not swallow the look.
+  if (Date.now() - S.lookedAt > 3000) {
+    S.lookedAt = Date.now()
+    load({ silent: true, looking: true })
+  }
 }
 
 // ---------- updates (spec §3.23, ADR-0021) ----------

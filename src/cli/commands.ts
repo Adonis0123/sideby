@@ -4438,7 +4438,7 @@ async function menubarFamilies(
         id,
         title: f.title,
         logo: f.logo ?? null,
-        refreshable: Boolean(f.fetchQuota),
+        refreshable: Boolean(f.fetchQuota) && !quotaCheckOff(f.id, rt.config, rt.env),
         ...(f.fetchQuota ? { everyMinutes: f.fetchQuota.everyMinutes } : {}),
         ...(f.limitReset?.use
           ? { limitReset: 'use' as const }
@@ -4466,8 +4466,10 @@ export async function cmdMenubar(a: ParsedArgs, io: Io): Promise<number> {
     const since = sinceFlag === undefined ? undefined : Date.parse(sinceFlag)
     const cached = a.flags.has('cached')
     const ask = a.flags.get('ask') as string | undefined
+    const looking = a.flags.has('looking')
     if (
       extra !== undefined ||
+      (looking && (cached || a.flags.has('refresh'))) ||
       (cached && a.flags.has('refresh')) ||
       (ask !== undefined && (cached || a.flags.has('refresh'))) ||
       (since !== undefined && (!cached || !Number.isFinite(since))) ||
@@ -4475,7 +4477,7 @@ export async function cmdMenubar(a: ParsedArgs, io: Io): Promise<number> {
       (icon !== undefined && icon !== 'visible' && icon !== 'hidden')
     )
       throw new UsageError(
-        'usage: sideby menubar snapshot [--refresh | --ask <account> | --cached [--refreshing-since <ISO time>]] [--lang en|zh] [--hotkey ok|taken [--hotkey-label <label>]] [--icon visible|hidden] [--json]',
+        'usage: sideby menubar snapshot [--refresh | [--looking] [--ask <account>] | --cached [--refreshing-since <ISO time>]] [--lang en|zh] [--hotkey ok|taken [--hotkey-label <label>]] [--icon visible|hidden] [--json]',
       )
     const { menubarHotkey, menubarLang, menubarSnapshot, menubarSort } = await import(
       '../menubar/snapshot.ts'
@@ -4522,7 +4524,9 @@ export async function cmdMenubar(a: ParsedArgs, io: Io): Promise<number> {
     }
     const families = await menubarFamilies(
       rt,
-      cached ? { fetch: 'never', since } : { since: refreshedSince, final: true },
+      cached
+        ? { fetch: 'never', since }
+        : { since: refreshedSince, final: true, ...(looking ? { fetch: 'look' as const } : {}) },
     )
     const { runMenubarUnattendedFast } = await import('../menubar/unattended-fast.ts')
     const { RUNTIME_DESKTOP_PRESENCE } = await import('../runtime.ts')

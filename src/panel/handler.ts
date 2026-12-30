@@ -1243,10 +1243,11 @@ function accountState(
   rt: Runtime,
   account: Account,
   familyById: ReadonlyMap<string, FamilyInfo>,
+  looking = false,
 ): { full: Promise<PanelAccount>; quick: () => Promise<PanelAccount> | null } {
   const status = settle(rt.status(account))
   // The kept answer of a Quota check shows now; a stale one is asked again behind it (spec §3.26).
-  const quota = settle(rt.quota(account, { fetch: 'background' }))
+  const quota = settle(rt.quota(account, { fetch: looking ? 'look-background' : 'background' }))
   const usage = settle(rt.usage(account))
   let restIn = false
   void Promise.all([status, quota]).then(() => {
@@ -1370,6 +1371,7 @@ async function timedAccountState(
   account: Account,
   familyById: ReadonlyMap<string, FamilyInfo>,
   readings: Readings,
+  looking = false,
 ): Promise<PanelAccount> {
   const mine = readings.going
   const fam = familyById.get(account.family)
@@ -1420,7 +1422,7 @@ async function timedAccountState(
     })
   }
   if (!r) {
-    const read = accountState(rt, account, familyById)
+    const read = accountState(rt, account, familyById, looking)
     const fresh: Reading = { promise: read.full, quick: read.quick, started: Date.now() }
     fresh.promise.then(
       (state) => {
@@ -1463,6 +1465,8 @@ async function buildState(
     readOnly: boolean
     updates: boolean
     readings: Readings
+    /** The user just opened the page or came back to it (ADR-0167). */
+    looking?: boolean
     /** The Live Sessions now, as `liveKey`s, for spreading the Next pick (ADR-0083). */
     /** Null when they are not known in time: the Next pick is then left out rather than guessed. */
     live?: () => Promise<Set<string> | null>
@@ -1539,7 +1543,7 @@ async function buildState(
   const statesP = withDesktopApps(
     rt,
     accounts,
-    Promise.all(accounts.map((a) => timedAccountState(rt, a, familyById, opts.readings))),
+    Promise.all(accounts.map((a) => timedAccountState(rt, a, familyById, opts.readings, opts.looking))),
   )
   const pickOffersP = Promise.all(
     families.map(async (f) => {
@@ -5279,7 +5283,10 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         }
         if (sub === '/api/state') {
           // WHY: coalesce concurrent /api/state polls and reuse one Runtime for both buildState and liveWithin.
-          const state = await coalesce('state', async () => {
+          // WHY: ADR-0167 the page says when the user just opened it or came back; its own rounds do not.
+          const looking = reqUrl.searchParams.get('looking') === '1'
+          if (looking) dropEarlyReadings(readings, Date.now())
+          const state = await coalesce(looking ? 'state-looking' : 'state', async () => {
             const rt = await getRuntime()
             return buildState(rt, {
               version,
@@ -5287,6 +5294,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
               readOnly,
               updates,
               readings,
+              looking,
               browser: browserCached,
               // The Next pick waits for the running sessions, so it never shows a pick that moves once they are known.
               // A scan that could not list the running programs or left Accounts out counts as not known, like one

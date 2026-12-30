@@ -419,7 +419,7 @@ Examples:
 Exit: 0 shown, done or nothing to change; 10 a change was shown and waits for --yes; 1 refused (not macOS, sideby
 in the npx cache or a temporary folder, a file that is not sideby's) or failed; 2 malformed command line.`,
   menubar: `sideby menubar [on|off] [--yes] [--json]
-sideby menubar snapshot [--refresh | --ask <account> | --cached [--refreshing-since <ISO> | --unattended-only]] [--lang en|zh] [--json]
+sideby menubar snapshot [--refresh | [--looking] [--ask <account>] | --cached [--refreshing-since <ISO> | --unattended-only]] [--lang en|zh] [--json]
 sideby menubar start <account> [--json]
 sideby menubar reset <account> [--json]
 sideby menubar hotkey [<keys>|off|default] [--json]
@@ -927,7 +927,7 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
   try: { flags: ['json', 'yes'], valued: ['model'] },
   autostart: { flags: ['json', 'yes', 'refresh'] },
   menubar: {
-    flags: ['json', 'yes', 'refresh', 'cached', 'unattended-only'],
+    flags: ['json', 'yes', 'refresh', 'cached', 'looking', 'unattended-only'],
     valued: ['lang', 'hotkey', 'hotkey-label', 'icon', 'refreshing-since', 'ask'],
   },
   config: { flags: ['json', 'yes'] },

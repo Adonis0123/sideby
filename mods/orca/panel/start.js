@@ -290,15 +290,17 @@ export function createStartView({
     if (checking.length) lookTimer = setTimeout(() => void read(true), LOOK_MS)
   }
 
-  function read(force = false) {
+  // `looking`: the user just opened the menu, so sideby also asks for idle accounts (ADR-0167).
+  function read(force = false, looking = false) {
     // WHY: a read already on its way may have started before what the caller wants to see.
-    if (reading) return force ? reading.then(() => read(true)) : reading
+    if (reading) return force ? reading.then(() => read(true, looking)) : reading
     if (force) unsupported = false
     if (unsupported || (!force && Date.now() - readAt < START_FRESH_MS)) return Promise.resolve()
+    clearTimeout(lookTimer)
     const before = answers
     triedAt = Date.now()
     if (!readAt) setTimeout(() => reading && !readAt && redraw(), FIRST_WAIT_MS + 50)
-    reading = request('start.choices')
+    reading = request('start.choices', looking ? { looking: true } : {})
       .catch((err) => ({ error: err instanceof Error ? err.message : '' }))
       .then((res) => {
         reading = null
@@ -559,7 +561,7 @@ export function createStartView({
       problemShown.text = ''
       shown = ''
       looks = 0
-      void read()
+      void read(!unsupported, true)
     },
     family: (id) => families.find((x) => x.family === id),
     refreshing: () => refreshing,

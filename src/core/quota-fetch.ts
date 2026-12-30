@@ -32,9 +32,10 @@ import { inCi } from './update.ts'
 /**
  * `wait`: ask when the kept answer is old, and wait for it (the CLI). `background`: ask when old, but show the kept
  * answer now (the Panel; with nothing kept it waits a few seconds). `force`: ask now, and wait (a refresh). `never`:
- * the kept answer only.
+ * the kept answer only. `look` and `look-background`: as `wait` and `background`, for a user who just opened a view of
+ * the Quota; that counts as use of the login, so an idle Account is asked too (ADR-0167).
  */
-export type QuotaFetchMode = 'wait' | 'background' | 'force' | 'never'
+export type QuotaFetchMode = 'wait' | 'background' | 'look' | 'look-background' | 'force' | 'never'
 
 /**
  * What decides which Account is asked first when several are due at once (spec §3.26): Pinned Accounts, then shown
@@ -596,9 +597,12 @@ export async function fetchedQuota(
   if (mode === 'never') return kept
   // WHY: pacedFetch and activeForFetch may both consult lastActive in one call; memoize it per fetchedQuota invocation.
   let lastActiveMemo: Promise<number | undefined> | undefined
-  const effectiveHint: QuotaAskHint = hint.lastActive
-    ? { ...hint, lastActive: () => (lastActiveMemo ??= hint.lastActive!()) }
-    : hint
+  const looking = !hint.hidden && (mode === 'look' || mode === 'look-background')
+  const effectiveHint: QuotaAskHint = looking
+    ? { ...hint, lastActive: async () => ctx.now.getTime() }
+    : hint.lastActive
+      ? { ...hint, lastActive: () => (lastActiveMemo ??= hint.lastActive!()) }
+      : hint
   // Every judgement below, the one under the lock and the timeout's message included, uses this read's interval.
   const fq =
     mode === 'force' ? family : await pacedFetch(family, kept, effectiveHint.local, effectiveHint, ctx.now)
@@ -648,7 +652,7 @@ export async function fetchedQuota(
     ).finally(() => inFlight.delete(file))
     inFlight.set(file, run)
   }
-  if (mode !== 'background') return run
+  if (mode !== 'background' && mode !== 'look-background') return run
   run.catch(() => {})
   if (kept) return noted(file, kept)
   return Promise.race([run, sleep(FIRST_WAIT_MS)]).then((e) => e ?? kept)

@@ -613,12 +613,13 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
   }
 
   // WHY: ADR-0164 the picker shows kept numbers at once; where nothing but Orca is open, no one else asked for newer ones.
-  let dueAskedAt = Number.NEGATIVE_INFINITY
-  const askDueQuotas = async (rt: Runtime): Promise<void> => {
-    if (Date.now() - dueAskedAt < DUE_ASK_GAP_MS) return
-    dueAskedAt = Date.now()
+  const dueAskedAt = { background: Number.NEGATIVE_INFINITY, 'look-background': Number.NEGATIVE_INFINITY }
+  const askDueQuotas = async (rt: Runtime, looking: boolean): Promise<void> => {
+    const fetch = looking ? 'look-background' : 'background'
+    if (Date.now() - dueAskedAt[fetch] < DUE_ASK_GAP_MS) return
+    dueAskedAt[fetch] = Date.now()
     const due = [...rt.families.values()].filter((f) => f.fetchQuota && !f.noHandoff)
-    const started = Promise.all(due.map((f) => rt.handoff(f.id, { fetch: 'background' }).catch(() => null)))
+    const started = Promise.all(due.map((f) => rt.handoff(f.id, { fetch }).catch(() => null)))
     // WHY: a Family with nothing kept waits seconds for its first answer; the menu does not.
     await Promise.race([started, new Promise((r) => setTimeout(r, DUE_ASK_WAIT_MS).unref())])
   }
@@ -1241,7 +1242,7 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
 
       case 'start.choices': {
         await freshConfig(rt)
-        const asked = askDueQuotas(rt)
+        const asked = askDueQuotas(rt, params.looking === true)
         const [choices, chats] = await Promise.all([startChoices(rt), agyChats(rt)])
         await asked
         const checking = await quotaChecking(rt)

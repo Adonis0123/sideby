@@ -949,6 +949,11 @@ const MenubarRow = Type.Object({
       description: 'This refresh asked the Host for this account and the answer failed.',
     }),
   ),
+  checkFailed: Type.Optional(
+    Type.Literal(true, {
+      description: 'The last check of this account failed; `tip` says why and what to do.',
+    }),
+  ),
   note: Type.String({
     description: 'A no-quota explanation, or an old-reading warning beside the bars.',
   }),

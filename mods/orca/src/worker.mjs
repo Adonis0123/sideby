@@ -5333,8 +5333,10 @@ export default function activate(orca) {
     return { ...rest, orcaChat: same ? lastSnapshot.orcaChat : await takeOrcaChat(rawChat) }
   }
 
-  orca.panels.handle('start.choices', async () =>
-    withOrcaChat(await deps.start('choices', {}, controller.signal)),
+  orca.panels.handle('start.choices', async (input) =>
+    withOrcaChat(
+      await deps.start('choices', input?.looking === true ? { looking: true } : {}, controller.signal),
+    ),
   )
   orca.panels.handle('start.refresh', async (input) =>
     withOrcaChat(await deps.start('refresh', { family: startText(input?.family) }, controller.signal)),

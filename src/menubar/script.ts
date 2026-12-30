@@ -20,6 +20,8 @@ export const SNAPSHOT_TIMEOUT_SECONDS = 60
  * numbers show as soon as its answer is kept instead of all at once at the end (spec §3.31).
  */
 export const PEEK_SECONDS = 2
+/** WHY: ADR-0167 opening the menu again within this time starts no other snapshot of its own. */
+export const LOOK_SECONDS = 60
 /**
  * Hours after which an idle item starts itself again. Over many hours the menu took longer and longer to open (1.6 to
  * 2 s after 18 hours on macOS 27, 2026-10-30, against about 0.1 s fresh), with no cause found in the script.
@@ -32,7 +34,7 @@ ObjC.import('Carbon');
 ObjC.import('stdlib');
 function run(argv) {
   var node = argv[0], entry = argv[1];
-  var SNAPSHOT = ${SNAPSHOT_SECONDS}, TICK = ${TICK_SECONDS}, IDLE_TICK = ${IDLE_TICK_SECONDS}, STALE = ${STALE_SECONDS}, TIMEOUT = ${SNAPSHOT_TIMEOUT_SECONDS}, PEEK = ${PEEK_SECONDS};
+  var SNAPSHOT = ${SNAPSHOT_SECONDS}, TICK = ${TICK_SECONDS}, IDLE_TICK = ${IDLE_TICK_SECONDS}, STALE = ${STALE_SECONDS}, TIMEOUT = ${SNAPSHOT_TIMEOUT_SECONDS}, PEEK = ${PEEK_SECONDS}, LOOK = ${LOOK_SECONDS};
   var lang = 'en';
   try { lang = ObjC.unwrap($.NSLocale.preferredLanguages.firstObject) || 'en'; } catch (e) {}
   var app = $.NSApplication.sharedApplication;
@@ -89,6 +91,8 @@ function run(argv) {
   // The account whose "Use a reset…" was clicked, and whether the menu has opened since: the first snapshot after
   // that asks it once. A manual refresh asks every account, so it settles this too.
   var askNext = '', askDue = false;
+  // WHY: ADR-0167 opening the menu counts as use, so its snapshot also asks Hosts of idle accounts; once a minute at most.
+  var lookDue = false, looking = false, lookedAt = 0;
   function startPeekTimer() {
     if (peekTimer) return;
     peekTimer = $.NSTimer.timerWithTimeIntervalTargetSelectorUserInfoRepeats(PEEK, target, 'peek:', $(), true);
@@ -98,7 +102,7 @@ function run(argv) {
     if (peekTimer) { peekTimer.invalidate; peekTimer = null; }
   }
   function desiredTick() {
-    if (menuOpen || task || actions.length || forceNext || askDue) return TICK;
+    if (menuOpen || task || actions.length || forceNext || askDue || lookDue) return TICK;
     if (iconSeen !== iconStable || hotkeyReport() !== hotkeyReported || iconStable !== iconReported) return TICK;
     return IDLE_TICK;
   }
@@ -116,11 +120,14 @@ function run(argv) {
     forceNext = false;
     var ask = !force && askDue ? askNext : '';
     if (force || ask) { askNext = ''; askDue = false; }
+    looking = !force && lookDue;
+    lookDue = false;
+    if (looking) lookedAt = now();
     if (force) refreshSince = new Date().toISOString();
     $.NSFileManager.defaultManager.createFileAtPathContentsAttributes(out, $(), $());
     hotkeyReported = hotkeyReport();
     iconReported = iconStable;
-    var t = sideby(['menubar', 'snapshot', '--json', '--lang', lang].concat(force ? ['--refresh'] : [], ask ? ['--ask', ask] : [], hotkeyReported ? ['--hotkey', hotkeyStatus, '--hotkey-label', hotkeyWant.label] : [], iconReported ? ['--icon', iconReported] : []));
+    var t = sideby(['menubar', 'snapshot', '--json', '--lang', lang].concat(force ? ['--refresh'] : looking ? ['--looking'] : [], ask ? ['--ask', ask] : [], hotkeyReported ? ['--hotkey', hotkeyStatus, '--hotkey-label', hotkeyWant.label] : [], iconReported ? ['--icon', iconReported] : []));
     handle = $.NSFileHandle.fileHandleForWritingAtPath(out);
     t.standardOutput = handle;
     lastStart = now();
@@ -406,7 +413,7 @@ function run(argv) {
   function footerText() {
     if (!snap) return LOADING;
     var l = snap.labels;
-    if (task && (manual || !lastOk)) return l.refreshing;
+    if (task && (manual || !lastOk || (looking && now() - lastStart >= PEEK))) return l.refreshing;
     if (failed) return l.refreshFailed;
     var minutes = Math.floor((now() - lastOk) / 60);
     return minutes < 1 ? l.updatedJustNow : l.updatedMinutes.replace('{n}', String(minutes));
@@ -903,7 +910,9 @@ function run(argv) {
           syncTick();
           try { unregisterHotkey(); } catch (e) {}
           // After "Use a reset…": ask that one account once, now that the menu is looked at again.
-          if (askNext) { askDue = true; try { startSnapshot(); } catch (e) {} }
+          if (askNext) { askDue = true; }
+          if (now() - lookedAt >= LOOK) lookDue = true;
+          if (askDue || lookDue) try { startSnapshot(); } catch (e) {}
           try { startUaPeek(); } catch (e) {}
         },
       },
@@ -946,7 +955,7 @@ function run(argv) {
           // Not in menuDidClose, which may come before the clicked item's action, and that still reads refs.
           if (!menuOpen && latest && snap !== latest) { snap = latest; refreshMenu(); }
           // A shortcut that just registered or failed, and an icon that just showed or went, are told at once.
-          if (!task && (forceNext || askDue || (!screenLocked && now() - lastStart >= SNAPSHOT) || hotkeyReport() !== hotkeyReported || iconStable !== iconReported)) startSnapshot();
+          if (!task && (forceNext || askDue || lookDue || (!screenLocked && now() - lastStart >= SNAPSHOT) || hotkeyReport() !== hotkeyReported || iconStable !== iconReported)) startSnapshot();
           // The bars are pictures in the colours of the moment; redraw them when light or dark mode changes.
           var curApp = ObjC.unwrap(app.effectiveAppearance.name);
           if (curApp !== appearance) {
