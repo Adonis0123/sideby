@@ -10,8 +10,8 @@ export default {
   zh: {
     effortWord: { none: '无', off: '关闭', minimal: '最低', ultra: '极限', persistent: '持续' },
     effortShort: { minimal: '最低', medium: '中', xhigh: '很高' },
-    followShort: '始终用这个会话正在用的模型。',
+    followShort: '始终用会话当前的模型。',
     keptShort: '已记住你的选择',
-    keptNote: '选了账号后，对这家服务的所有会话都有效，直到你选「跟随这个会话」。',
+    keptNote: '选好的账号会一直用在这家服务的所有会话上，直到你选「跟随这个会话」。',
   },
 }

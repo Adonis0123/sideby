@@ -1,4 +1,19 @@
 /* Classes of this feature start with `f-find-`. Sizes and colours are those of the find bar in Orca Chat (Orca 1.4.323). */
+@keyframes f-find-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.f-find-open {
+  flex-shrink: 0;
+  animation: f-find-in 150ms var(--c-ease);
+}
+
+.c-strip .f-find-open[aria-expanded="true"] {
+  background: var(--c-tab-on);
+}
+
 .f-find-bar {
   position: absolute;
   top: 8px;

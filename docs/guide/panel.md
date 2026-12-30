@@ -77,6 +77,11 @@ While a session works, you can ask about it without interrupting it. **Side chat
 - **Show what you mean**: paste a screenshot, drop a file, or use **+** beside the account to choose a file or, on a Mac, take a screenshot. Up to 4 per question: pictures (PNG, JPEG, GIF, WebP) and text files. Follow-ups still see them. They go to the same company as the question, and are deleted with the side chat. Antigravity CLI cannot take pictures; the pane says so before you send.
 - **Give to the session** under an answer saves it as a conclusion: choose which answers to include, edit the text, save. sideby sends nothing. Copy the line it shows and paste it into the session, which then reads the conclusion once, as something to consider. The pane says when it was read; you can edit or delete the conclusion at any time.
 
+In the **Orca plugin** (not yet in this panel), Side chat works like Orca's own Chat:
+
+- **Find**: the magnifier beside the clock, or Cmd+F (Ctrl+F on Windows and Linux) while you are in Side chat, searches the questions and answers on screen. Enter goes to the next match, Shift+Enter to the one before, Esc closes it.
+- **What answers can show**: tables, checklists, nested lists, quotes, notes and code in color. A picture in an answer is shown as a link, and HTML as plain text, so an answer cannot load anything by itself.
+
 A read-only panel does not show Side chat. In a terminal: `sideby sidechat ask <session> "<question>"`.
 
 ### History

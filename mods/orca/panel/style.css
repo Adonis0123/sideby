@@ -870,6 +870,21 @@ button:active:not(:disabled) {
   display: none;
 }
 
+@container panel (max-width: 339px) {
+  .sb-filters {
+    flex-wrap: wrap;
+  }
+
+  .sb-filters .f-chip {
+    padding: 0 7px;
+  }
+
+  .sb-filters .f-menu-btn {
+    padding: 0 5px 0 7px;
+    gap: 3px;
+  }
+}
+
 .scope-pill {
   height: 24px;
   padding: 0 9px;

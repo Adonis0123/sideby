@@ -30,6 +30,7 @@ Keep state inside the function, never at module level: one page can hold two vie
 | `tray` | a box above the question field | `{ id, order, at: 'over' \| 'box', node, draw(s, a) }`; `over` is above the frame of the box, `box` (as when left out) in it. `side.kit.fillBox(node, s, about, rows)` redraws and moves it only when `about` changed |
 | `tool` | a control beside Send, or in the line under the box | `{ id, order, at: 'box' \| 'under', node, draw?(s, a) }` |
 | `key` | a key pressed in the question field | `{ id, order, take(ev, s) }`; the first to return `true` has it. Not asked while an input method is composing. Enter sends at 90 |
+| `strip` | a button at the end of the row of tabs, before the list of chats | `{ id, order, draw(sub) }`; `sub.on` is the tab in front. A button of `side.kit.iconButton` with a `key`, or nothing |
 | `menu` | how `side.menus.openPop(id, rows, label, up)` places a popover | `{ id, over?(), under?(), align?: 'start' \| 'end', closed?() }`; `over` gives the button it stands above, `under` what it hangs from. The button that opens it needs `aria-haspopup="dialog"` and `side.menus.togglePop(id, open)`, or the press that should close it opens it again |
 | `attach` | a row of the `+` menu; with one row the button does it at once | `{ id, order, icon, label, run(), off?(s) }` |
 | `row` | a line under an answer | `{ id, order, draw(s, turn, { phase, growing, isLast }) }`, a node with a `key`, or nothing |

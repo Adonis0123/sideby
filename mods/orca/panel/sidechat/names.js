@@ -5,6 +5,9 @@
 const VENDORS = /^[a-z]+(-(?=.*\d)[a-z0-9.-]+)?(\[\d+[km]\])?$/
 
 /**
+ * WHY: ported from Orca 1.4.323 (`src/shared/agent-session/options/model-catalog/model-id-label.ts`), MIT License,
+ * Copyright (c) 2026 Lovecast Inc.; its text is in `../vendor/markdown/LICENSES.txt`.
+ *
  * WHY: a model that no list names is called as Orca Chat 1.4.323 calls it, by a rule, so a new one needs no change here:
  * `claude-opus-5-6` is Opus 5.6. Numbers of two digits only are a date (`preview-10-20`) and stay apart. OpenAI's own
  * names keep their dashes (GPT-6.2-Sol), and so do these.

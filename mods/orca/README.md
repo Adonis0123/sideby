@@ -28,7 +28,7 @@ It brings sideby's unified Live Sessions, cross-account Session History, read-on
   - **Only when you call it** lists the skills the AI does not pick by itself: yours first, then those whose own `SKILL.md` keeps the AI from calling them (**Set by the skill itself**). With more than 8 it starts folded. They stay in the other parts too, marked with a crossed eye. Point at any skill and click the eye at the end of its row to add it or take it out: the row first says what will change, and has **Undo** after. From the next session you open with sideby on, Claude Code no longer sees a skill you added, and a click on it works as before. Codex, Grok Build, pi and Antigravity CLI still see it. The same from a terminal: `sideby skills manual <name>`.
   - Every click also copies the call. A small grey `$` or `/` at the end of a row copies the form another AI uses.
   - When nothing was typed, the row says why.
-- **Side chat tab**: ask about a session while it works. One of your accounts answers beside it from the session's record, without interrupting it. Each side chat is a tab; the session's own account and model answer unless you pick others, which is kept at once. Paste a screenshot, drop a file, or add one with **+**. A Claude Code session can be answered from as a whole, by a copy of it that can use no tool. Select text in an answer or in a conversation to quote it in a question. **Give to the session** saves an answer as a conclusion and gives you one line to paste into the session, which then reads it; the plugin sends nothing to the session.
+- **Side chat tab**: ask about a session while it works. One of your accounts answers beside it from the session's record, without interrupting it. Each side chat is a tab; the session's own account and model answer unless you pick others, which is kept at once. Paste a screenshot, drop a file, or add one with **+**. A Claude Code session can be answered from as a whole, by a copy of it that can use no tool. Select text in an answer or in a conversation to quote it in a question. The magnifier beside the clock, or Cmd/Ctrl+F, finds words in the questions and answers. **Give to the session** saves an answer as a conclusion and gives you one line to paste into the session, which then reads it; the plugin sends nothing to the session.
 
 ## Requirements
 
@@ -103,9 +103,10 @@ orca plugin test mods/orca --json
 
 ## Third-party code
 
-Answers in Side chat are drawn with the libraries Orca Chat uses, shipped as plain files in `panel/vendor/` with their licences:
+Answers in Side chat are drawn with the libraries Orca Chat uses, shipped as plain files in `panel/vendor/` with their licences, and one rule taken from Orca:
 
 - `panel/vendor/highlights/`: [`@pierre/highlights`](https://www.npmjs.com/package/@pierre/highlights) 0.7.0, unchanged (Apache-2.0; `LICENSE.md`, `NOTICE.md`).
 - `panel/vendor/markdown/`: micromark, mdast, remend and a few files of [Orca](https://github.com/stablyai/orca), bundled into one readable file (MIT, remend Apache-2.0; every package and its licence is in `LICENSES.txt`).
+- `panel/sidechat/names.js`: the rule that makes a model's name from its id is ported from [Orca](https://github.com/stablyai/orca) 1.4.323 (`model-id-label.ts`, MIT, Copyright (c) 2026 Lovecast Inc.; the licence text is at the top of `panel/vendor/markdown/LICENSES.txt`).
 
-`node scripts/build-orca-vendor.ts` in the sideby repository writes both from pinned versions; the bundle's source is in `scripts/orca-vendor/`.
+`node scripts/build-orca-vendor.ts` in the sideby repository writes both vendor folders from pinned versions; the bundle's source is in `scripts/orca-vendor/`.

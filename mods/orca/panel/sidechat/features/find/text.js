@@ -12,7 +12,7 @@ export default {
     findBefore: '上一个结果',
     findNext: '下一个结果',
     findClose: '关闭',
-    findNone: '没有结果',
-    findNoneShown: '显示出来的问题里没有结果',
+    findNone: '没有找到',
+    findNoneShown: '已显示的问题里没有找到',
   },
 }

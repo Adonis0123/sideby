@@ -1,5 +1,4 @@
 import { MOVE_MS, SAID_MS } from './rules.js'
-import { SIDE_TEXT } from './text.js'
 
 /** WHY: Lucide shapes as Orca Chat draws them (Orca 1.4.323), for what `svgIcon` has no shape or another one for. */
 const LUCIDE = {
@@ -45,17 +44,6 @@ export function createKit(side) {
       { class: 'c-act c-act-icon', type: 'button', title: label, 'aria-label': label, onclick, ...extra },
       icon(name, 14),
     )
-  const clock = new Intl.DateTimeFormat(t === SIDE_TEXT.zh ? 'zh-CN' : [], {
-    hour: 'numeric',
-    minute: '2-digit',
-  })
-  const clockOf = (at) =>
-    at &&
-    el(
-      'time',
-      { class: 'c-time', key: 'time', datetime: new Date(at).toISOString() },
-      clock.format(new Date(at)),
-    )
   const textButton = (label, onclick, extra = {}) =>
     el('button', { class: 'c-act', type: 'button', key: label, onclick, ...extra }, label)
 
@@ -68,7 +56,6 @@ export function createKit(side) {
     btn._back = setTimeout(() => btn.replaceChildren(icon('copy', 14)), SAID_MS)
   }
 
-  const seconds = (ms) => (ms > 0 ? `${Math.max(1, Math.round(ms / 1000))} s` : '')
   function commandBox(command) {
     return el(
       'div',
@@ -151,8 +138,6 @@ export function createKit(side) {
     iconButton,
     iconAct,
     copyShown,
-    clockOf,
-    seconds,
     actions,
     textButton,
     commandBox,

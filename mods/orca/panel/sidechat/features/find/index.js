@@ -1,4 +1,4 @@
-import { MAC } from '../../rules.js'
+import { isDraft, MAC } from '../../rules.js'
 import { fold, placesOf, wordOf } from './match.js'
 
 /** WHY: text of two of these is never one phrase; within one it is, whatever is bold or coloured in it. */
@@ -16,10 +16,30 @@ const FADE_PX = 24
 export default function find(side) {
   const { el, text: t } = side.host
   const { thread } = side.transcript
-  const { icon } = side.kit
+  const { icon, iconButton } = side.kit
   side.add('icon', { id: 'find-before', path: 'm18 15-6-6-6 6' })
   side.add('icon', { id: 'find-next', path: 'm6 9 6 6 6-6' })
   side.add('icon', { id: 'find-close', path: 'M18 6 6 18M6 6l12 12' })
+
+  const isOpen = () => bar.classList.contains('on')
+  const tellOpen = () =>
+    side.tabs.strip.querySelector('.f-find-open')?.setAttribute('aria-expanded', String(isOpen()))
+  // WHY: a new side chat has nothing to find in, so its first screen stays without this button.
+  side.add('strip', {
+    id: 'find',
+    order: 10,
+    draw: (sub) =>
+      !isDraft(sub.on) &&
+      iconButton('search', t.find, () => (isOpen() ? close() : open()), {
+        key: 'find',
+        class: 'ic-btn f-find-open',
+        title: `${t.find} (${MAC ? '⌘F' : 'Ctrl+F'})`,
+        'aria-keyshortcuts': MAC ? 'Meta+F' : 'Control+F',
+        'aria-expanded': String(isOpen()),
+        // WHY: the focus stays where it was, so closing the bar gives it back to the question field.
+        onmousedown: (ev) => ev.preventDefault(),
+      }),
+  })
 
   const kept = new WeakMap()
   let now = null
@@ -301,6 +321,7 @@ export default function find(side) {
   function show() {
     bar.classList.add('on')
     bar.inert = false
+    tellOpen()
     if (typeof MutationObserver !== 'function') return
     watch ??= new MutationObserver(changed)
     watch.observe(thread, { subtree: true, childList: true, characterData: true })
@@ -311,6 +332,7 @@ export default function find(side) {
   function hide() {
     bar.classList.remove('on')
     bar.inert = true
+    tellOpen()
     watch?.disconnect()
     size?.disconnect()
     clearTimeout(later)
@@ -377,7 +399,7 @@ export default function find(side) {
         ev.preventDefault()
         ev.stopPropagation()
         if (!ev.repeat) open()
-      } else if (ev.key === 'Escape' && bar.classList.contains('on')) {
+      } else if (ev.key === 'Escape' && isOpen()) {
         // WHY: a list that is open closes first, also the one of the question field.
         if (side.now.open || at.getAttribute?.('aria-expanded') === 'true') return
         ev.preventDefault()

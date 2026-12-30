@@ -1,5 +1,18 @@
 /** WHY: every place a feature can add to, so a feature stands in its own folder and edits no other part; README.md says what each takes. */
-const PLACES = ['item', 'tray', 'tool', 'key', 'menu', 'attach', 'row', 'act', 'icon', 'problem', 'cure']
+const PLACES = [
+  'item',
+  'tray',
+  'tool',
+  'key',
+  'strip',
+  'menu',
+  'attach',
+  'row',
+  'act',
+  'icon',
+  'problem',
+  'cure',
+]
 const MOMENTS = ['shown', 'hidden', 'tab', 'typed', 'sent', 'ended']
 
 /** WHY: made anew for each view: one page can hold two, and what one adds must not show in the other. */

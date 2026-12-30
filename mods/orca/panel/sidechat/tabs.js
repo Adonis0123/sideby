@@ -152,6 +152,7 @@ export function createTabs(side) {
         sub && el('div', { class: 'c-tabs', role: 'tablist' }, sub.tabs.map(tab)),
         sub && iconButton('plus', t.newChat, () => side.places.fresh(), { key: 'new' }),
         sub && el('span', { class: 'c-gap' }),
+        sub && side.all('strip').map((x) => x.draw(sub)),
         sub &&
           iconButton('clock', t.allChats, () => side.menus.togglePop('chats', side.history.openChats), {
             key: 'all',

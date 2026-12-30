@@ -27,18 +27,46 @@ const orca = globalThis.orca
 // ADR-0139: the panel speaks Orca's language; only an Orca that does not say it leaves this to the Panel's setting, kept
 // from the last answer so the first frame has it, and then to the system.
 const LANG_KEY = 'sideby.orcaPanel.lang'
-const savedLang = () => {
+const LOCALE_KEY = 'sideby.orcaPanel.locale'
+const LOCALE_MS = 1000
+const readKept = (key) => {
   try {
-    return localStorage.getItem(LANG_KEY) ?? ''
+    return localStorage.getItem(key) ?? ''
   } catch {
     return ''
   }
 }
+const writeKept = (key, value) => {
+  try {
+    localStorage.setItem(key, value)
+  } catch {}
+}
+const savedLang = () => readKept(LANG_KEY)
+/**
+ * WHY: every text is chosen once, and until Orca's first message is in, `orca.locale` is the system's language. That
+ * message also tells the theme, and the answer to any call comes after it, so one of the two says when it is in. Nothing
+ * is drawn before; when it takes too long, the language Orca had last time is the best guess.
+ */
+const orcaSpoke = Promise.withResolvers()
+const listens = orca?.on?.('theme', orcaSpoke.resolve)
+let localeIn = !listens || orca.locale !== globalThis.navigator?.language
+if (localeIn) orcaSpoke.resolve()
+else orca.host.call('editor.readTypography').then(orcaSpoke.resolve, orcaSpoke.resolve)
+const localeCame = orcaSpoke.promise.then(() => {
+  localeIn = true
+  if (listens) writeKept(LOCALE_KEY, orca.locale)
+})
+if (!localeIn) await Promise.race([localeCame, new Promise((r) => setTimeout(r, LOCALE_MS))])
 const isZh = (saved) =>
   (orca?.locale
-    ? panelLang('', '', orca.locale)
+    ? panelLang('', '', (localeIn ? '' : readKept(LOCALE_KEY)) || orca.locale)
     : panelLang(saved, '', globalThis.navigator?.languages?.[0] ?? '')) === 'zh'
 const ZH = isZh(savedLang())
+document.documentElement.lang = ZH ? 'zh-CN' : 'en'
+// WHY: only a kept language may start the page again, or it never ends.
+void localeCame.then(() => {
+  if (listens && readKept(LOCALE_KEY) === orca.locale && isZh(savedLang()) !== ZH) location.reload()
+})
 const PREFS_KEY = 'sideby.orcaPanel.prefs.v2'
 const PAGE_SIZE = 40
 const READER_CLIP = 3000
@@ -51,6 +79,7 @@ const LIVE_HOLD_MS = 5 * 60_000
 const KEPT_PREFS_MS = 800
 const SIDEBY_URL = 'https://github.com/Adonis0123/sideby'
 const INSTALL_COMMAND = 'npm install -g sideby'
+const FIND_KEY = /mac/i.test(globalThis.navigator?.platform ?? '') ? '⌘F' : 'Ctrl+F'
 
 const STR = ZH
   ? {
@@ -100,6 +129,8 @@ const STR = ZH
       since7d: '近 7 天',
       since30d: '近 30 天',
       sinceAll: '全部时间',
+      timeRange: '时间范围',
+      findIn: '在对话中查找',
       grpProject: '按项目',
       grpCategory: '按分类',
       grpDay: '按时间',
@@ -346,6 +377,8 @@ const STR = ZH
       since7d: '7 days',
       since30d: '30 days',
       sinceAll: 'All time',
+      timeRange: 'Time range',
+      findIn: 'Find in conversation',
       grpProject: 'By project',
       grpCategory: 'By category',
       grpDay: 'By time',
@@ -1880,7 +1913,8 @@ function buildShell() {
     {
       class: 'f-chip f-menu-btn',
       type: 'button',
-      'aria-label': 'Time range',
+      'aria-label': STR.timeRange,
+      title: STR.timeRange,
       'aria-haspopup': 'listbox',
       'aria-expanded': 'false',
       onclick: (ev) => {
@@ -1898,7 +1932,8 @@ function buildShell() {
     {
       class: 'f-chip f-menu-btn',
       type: 'button',
-      'aria-label': 'Group by',
+      'aria-label': STR.groupBy,
+      title: STR.groupBy,
       'aria-haspopup': 'listbox',
       'aria-expanded': 'false',
       onclick: (ev) => {
@@ -5094,8 +5129,8 @@ function renderReader(scrollToBottom = false) {
             {
               class: `ic-btn${state.readerFindOpen ? ' active' : ''}`,
               type: 'button',
-              title: 'Find (⌘F)',
-              'aria-label': 'Find in conversation',
+              title: `${STR.findIn} (${FIND_KEY})`,
+              'aria-label': STR.findIn,
               onclick: () => {
                 state.readerFindOpen = !state.readerFindOpen
                 renderReader(false)
@@ -6968,9 +7003,7 @@ async function init() {
         state.meta = res.meta
         const lang = res.meta.language
         if (typeof lang === 'string' && lang !== savedLang()) {
-          try {
-            localStorage.setItem(LANG_KEY, lang)
-          } catch {}
+          writeKept(LANG_KEY, lang)
           // WHY: every text is chosen once, at the start; only a kept setting may start the page again, or it never ends.
           if (savedLang() === lang && isZh(lang) !== ZH) location.reload()
         }
