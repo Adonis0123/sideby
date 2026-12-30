@@ -128,6 +128,13 @@ These continue the **Invariants** in `AGENTS.md`, and only hold what no check ca
 - Use Orca's own client only for `session.tabs.list`, and change nothing in it. Never read, copy or log Orca's token or the file it is in.
 - Keep `orca-panel.json` at mode 600.
 
+## Orca Chats through `agy-shim`
+
+- Only sideby's own state may refuse a Chat: an unreadable binding, or an Account that is off, gone or signed out (ADR-0166).
+- The relay reads a request's method, id, `sessionId` and `cwd` until the session is accepted, keeps only the handshake lines, and logs none of it.
+- Find the Account of a conversation by file name only. Never open Orca's database or a conversation file.
+- Write a binding only after Antigravity accepted the session. Only `sideby orca rebind` replaces one.
+
 ## Messages (`sideby send`)
 
 - Deliver only into a session that already runs, through its Host's own channel or Orca. Never resume, copy or start a session to deliver.
@@ -199,4 +206,3 @@ These continue the **Invariants** in `AGENTS.md`, and only hold what no check ca
 - Write a linked login file at its target, and refuse one that is not a regular file.
 - The shim never runs a `/usage` probe at launch.
 - Never open the files in `orca-sessions/`, only list their names: they hold Orca's tokens.
-- To tell a Chat that was switched to Antigravity from another AI (ADR-0096), read only the four fields `core/orca-chat-record.ts` names of that Chat's one record in Orca's `agent-session-domain.db`, never the whole record: it holds the last prompt and lease tokens. Open the database read-only, and only while its `-wal` and `-shm` files exist.

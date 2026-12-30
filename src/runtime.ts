@@ -192,6 +192,8 @@ import {
   importLegacyOrcaBindings,
   lookupOrcaChatBinding,
   orcaChatSessionId,
+  readOrcaChatBinding,
+  rebindOrcaChat,
   snapshotPreExistingChats,
   writeOrcaSetupMeta,
 } from './core/orca-chat-bindings.ts'
@@ -541,6 +543,14 @@ export interface BoundQuotaSetup {
   plan(): Promise<QuotaSetupPlan>
   apply(): Promise<QuotaSetupPlan>
   teardown(): Promise<{ ok: boolean; message: string; diff?: string }>
+}
+
+export interface OrcaRebindPlan {
+  sessionId: string
+  previous?: string
+  account: string
+  accountLabel: string
+  changed: boolean
 }
 
 export interface Runtime {
@@ -1117,6 +1127,8 @@ export interface Runtime {
     nextTitle: string
     changed: boolean
   }>
+  orcaRebindPlan(chatRef: string, target: string): Promise<OrcaRebindPlan>
+  orcaRebindApply(chatRef: string, target: string): Promise<OrcaRebindPlan>
   orcaTagApply(chatRef: string): Promise<{
     sessionId: string
     accountRef: string
@@ -2602,6 +2614,60 @@ export async function createRuntime(
       })),
     ]
     return { target, options, agyAccounts, labels, ...(quotaUpdatedAt ? { quotaUpdatedAt } : {}) }
+  }
+
+  const findOrcaAgyChat = async (chatRef: string, known?: (id: string) => Promise<boolean>) => {
+    const needle = chatRef.trim()
+    if (!needle)
+      throw new UserError('give an Orca Chat id or short id (from `sideby sessions`)', {
+        code: 'bad-value',
+      })
+    const all = await accounts()
+    const agyAll = all.filter((a) => a.family === 'agy')
+    const { accountLabels } = await import('./core/live-sessions.ts')
+    const labels = accountLabels(rt, all)
+    const [agentsMap, liveRes] = await Promise.all([
+      orcaAgents(env, opts.orcaShim?.orcaAgents ? { run: opts.orcaShim.orcaAgents } : {}),
+      import('./core/live-sessions.ts')
+        .then((m) => m.listLiveSessions(rt, { only: 'agy', deadlineMs: 2_500 }))
+        .catch(() => null),
+    ])
+    const candidates = new Map<string, { title?: string; liveAccount?: Account }>()
+    if (agentsMap) {
+      for (const [id, entry] of agentsMap) {
+        if (entry.kind === 'chat' && (!entry.agent || entry.agent === 'antigravity')) {
+          candidates.set(id, { ...(entry.title ? { title: entry.title } : {}) })
+        }
+      }
+    }
+    for (const s of liveRes?.sessions ?? []) {
+      if (!s.orcaSessionId) continue
+      const acc = agyAll.find((a) => a.ref === s.account)
+      const prev = candidates.get(s.orcaSessionId)
+      candidates.set(s.orcaSessionId, {
+        ...(prev?.title || s.title ? { title: prev?.title || s.title } : {}),
+        ...(acc ? { liveAccount: acc } : {}),
+      })
+    }
+    const bareNeedle = needle.startsWith('orca_session_id:')
+      ? needle.slice('orca_session_id:'.length)
+      : needle
+    const matches = [...candidates.entries()].filter(([id]) => bareNeedle && id.startsWith(bareNeedle))
+    let sessionId: string
+    if (matches.length === 1) sessionId = matches[0]![0]
+    else if (matches.length > 1) {
+      throw new UserError(`multiple Orca Chats match "${needle}"; pass more characters of the id`, {
+        code: 'ambiguous',
+      })
+    } else if (
+      /^[A-Za-z0-9._-]{8,128}$/.test(bareNeedle) &&
+      (known ? await known(bareNeedle) : agentsMap === null)
+    ) {
+      sessionId = bareNeedle
+    } else {
+      throw new UserError(`no Orca Antigravity Chat found matching "${needle}"`, { code: 'not-found' })
+    }
+    return { sessionId, meta: candidates.get(sessionId), agyAll, labels }
   }
 
   const orcaInspectDeps =
@@ -4950,57 +5016,61 @@ export async function createRuntime(
       config.orca = r.after
       return { previous: plan.current, surface, changed: r.changed }
     },
-    async orcaTagPlan(chatRef) {
-      const needle = chatRef.trim()
-      if (!needle)
-        throw new UserError('give an Orca Chat id or short id (from `sideby sessions`)', {
-          code: 'bad-value',
-        })
-      const all = await accounts()
-      const agyAll = all.filter((a) => a.family === 'agy')
-      const { accountLabels } = await import('./core/live-sessions.ts')
-      const labels = accountLabels(rt, all)
-      const [agentsMap, liveRes] = await Promise.all([
-        orcaAgents(env, opts.orcaShim?.orcaAgents ? { run: opts.orcaShim.orcaAgents } : {}),
-        import('./core/live-sessions.ts')
-          .then((m) => m.listLiveSessions(rt, { only: 'agy', deadlineMs: 2_500 }))
-          .catch(() => null),
-      ])
-      const candidates = new Map<string, { title?: string; liveAccount?: Account }>()
-      if (agentsMap) {
-        for (const [id, entry] of agentsMap) {
-          if (entry.kind === 'chat' && (!entry.agent || entry.agent === 'antigravity')) {
-            candidates.set(id, { ...(entry.title ? { title: entry.title } : {}) })
-          }
-        }
-      }
-      for (const s of liveRes?.sessions ?? []) {
-        if (!s.orcaSessionId) continue
-        const acc = agyAll.find((a) => a.ref === s.account)
-        const prev = candidates.get(s.orcaSessionId)
-        candidates.set(s.orcaSessionId, {
-          ...(prev?.title || s.title ? { title: prev?.title || s.title } : {}),
-          ...(acc ? { liveAccount: acc } : {}),
-        })
-      }
-      const bareNeedle = needle.startsWith('orca_session_id:')
-        ? needle.slice('orca_session_id:'.length)
-        : needle
-      const matches = [...candidates.entries()].filter(
-        ([id]) => id === bareNeedle || id.startsWith(bareNeedle),
+    async orcaRebindPlan(chatRef, target) {
+      const chat = await findOrcaAgyChat(chatRef, async (id) =>
+        Boolean(await readOrcaChatBinding(paths.stateDir, id, 'agy')),
       )
-      let sessionId: string
-      if (matches.length === 1) sessionId = matches[0]![0]
-      else if (matches.length > 1) {
-        throw new UserError(`multiple Orca Chats match "${needle}"; pass more characters of the id`, {
-          code: 'ambiguous',
-        })
-      } else if (/^[A-Za-z0-9._-]{8,128}$/.test(bareNeedle) && agentsMap === null) {
-        sessionId = bareNeedle
-      } else {
-        throw new UserError(`no Orca Antigravity Chat found matching "${needle}"`, { code: 'not-found' })
+      const from = await readOrcaChatBinding(paths.stateDir, chat.sessionId, 'agy')
+      const held = await lookupOrcaChatBinding(paths.stateDir, chat.sessionId, 'agy', {
+        accounts: chat.agyAll,
+        checkGen: true,
+      })
+      const view = await orcaTargetView()
+      // ADR-0166: with no room anywhere by cached Quota, the first Account that can start still opens the Chat.
+      const usable = view.options.find((o) => o.ref && o.state !== 'disabled' && o.state !== 'signed-out')
+      const wanted = target === 'auto' ? (view.options.find((o) => o.autoPicked) ?? usable)?.value : target
+      const ref = wanted && (aliasRefs(config.aliases)[wanted] ?? wanted)
+      const account = chat.agyAll.find((a) => a.ref === ref || a.name === ref)
+      if (!account)
+        throw new UserError(
+          target === 'auto'
+            ? 'no agy account is enabled and signed in; check `sideby list`'
+            : `there is no agy account "${target}"; run \`sideby list agy\``,
+          { code: 'not-found' },
+        )
+      const state = view.options.find((o) => o.ref === account.ref)?.state
+      if (state === 'disabled' || state === 'signed-out')
+        throw new UserError(
+          state === 'disabled'
+            ? `${account.ref} is disabled; run \`sideby enable ${account.ref}\` first`
+            : `${account.ref} is not signed in; run \`sideby login ${account.ref}\` first`,
+          { code: state },
+        )
+      return {
+        sessionId: chat.sessionId,
+        ...(from ? { previous: from } : {}),
+        account: account.ref,
+        accountLabel: chat.labels.get(account.ref) ?? account.ref,
+        changed: !(held.state === 'bound' && held.account.ref === account.ref),
       }
-      const meta = candidates.get(sessionId)
+    },
+    async orcaRebindApply(chatRef, target) {
+      const plan = await rt.orcaRebindPlan(chatRef, target)
+      if (!plan.changed) return plan
+      const account = (await accounts()).find((a) => a.ref === plan.account)
+      if (!account)
+        throw new UserError(`${plan.account} was just removed; run \`sideby list agy\` and pick another`, {
+          code: 'not-found',
+        })
+      const saved = await rebindOrcaChat(paths.stateDir, plan.sessionId, account, plan.previous, now())
+      if (!saved.ok)
+        throw new UserError(`could not save the Chat's account (${saved.reason}); try again`, {
+          code: 'write-failed',
+        })
+      return plan
+    },
+    async orcaTagPlan(chatRef) {
+      const { sessionId, meta, agyAll, labels } = await findOrcaAgyChat(chatRef)
       const freshCfg = await loadConfig(paths.configFile).catch(() => null)
       if (freshCfg) config.disabled = freshCfg.disabled
       const lookup = await lookupOrcaChatBinding(paths.stateDir, sessionId, 'agy', {

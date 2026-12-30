@@ -283,6 +283,21 @@ async function readPrivateIntent(file: string): Promise<OrcaChatIntent | null> {
   return res.ok ? parseIntent(res.data) : null
 }
 
+/** WHY: when Orca cannot tell a Chat's prompt, an AI Task still waiting for its Chat may be this one (ADR-0166). */
+export async function aiTaskIntentWaits(stateDir: string, now: Date): Promise<boolean> {
+  const dir = await ownedFolder(stateDir, [ORCA_CHAT_DIR, INTENTS_DIR], {
+    create: false,
+    private: true,
+  }).catch(() => null)
+  const names = dir ? await readdir(dir).catch(() => [] as string[]) : []
+  for (const name of names) {
+    if (!/^[a-f0-9]{64}\.json$/.test(name)) continue
+    const intent = await readPrivateIntent(join(dir!, name))
+    if (intent?.aiTask && now.getTime() <= Date.parse(intent.expiresAt)) return true
+  }
+  return false
+}
+
 async function tryClaimIntentFile(file: string, nowMs: number): Promise<OrcaChatIntent | null> {
   const st = await lstat(file).catch(() => null)
   const uid = process.getuid?.()

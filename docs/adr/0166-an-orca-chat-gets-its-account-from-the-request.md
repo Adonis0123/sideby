@@ -1,0 +1,32 @@
+# ADR-0166: An Orca Chat gets its Account from the request Orca sends
+
+Status: accepted (2026-12-30). Amends ADR-0096 §3 and ADR-0091.
+
+## Context
+
+`agy-shim` had to name an Account before `agy acp` started, so for a Chat with no binding it judged from signs whether the Chat was new: `orca agent show` and `orca agent read`, the setup snapshot, files in the Chat's slot, a record in Orca's database. Each sign had a case it read wrongly, and the answer to doubt was to refuse, so the Chat did not start. Examples: a Chat switched to Antigravity from another AI, which shows that AI's replies.
+
+Orca says what it wants one step later, over ACP. Tried with Orca 1.4.327 and Antigravity CLI 1.6.6 on 2026-12-30: Orca sends `initialize`, then `session/new` for a Chat with no Antigravity conversation, or `session/resume` with the conversation's id. `agy acp` answers `initialize` in about 0.1 s, before any sign-in.
+
+## Decision
+
+1. **Only sideby's own state refuses a Chat**: a binding that cannot be read, or an Account that is off, gone or signed out. What Orca's CLI answers is a hint for the launch intent and the title, never a gate.
+2. A bound Chat starts its Account directly, as before.
+3. A Chat with no binding goes through a relay (`cli/agy-chat-relay.ts`). A first process under the likely Account answers the handshake. At `session/new` the Account is picked as before (launch intent, then the New Chat default). At `session/resume`, `session/load` or `session/fork` it is the Account whose folder holds that conversation, or `agy:main` when the Chat's own slot does. When that is another Account, the process is ended, a new one started and the handshake sent again.
+4. The binding is written when Antigravity accepts the session, before Orca hears so. From then on every byte passes through.
+5. A Chat whose conversation Antigravity will not open keeps that conversation's Account for the new one Orca then asks for. A full Quota by sideby's cached reading does not refuse a new Chat either: Antigravity says so itself.
+6. A conversation no Account holds is passed on: Antigravity refuses it, and Orca then asks for a new one.
+7. `sideby orca rebind <chat> <auto|account>` and **Use another account** in the Orca sidebar are the way out where point 1 refuses. The new Account starts a fresh conversation.
+
+## Consequences
+
+- The relay reads Orca's ACP stream until the session is accepted. It looks at a request's method, id, `sessionId` and `cwd`, keeps only the handshake lines for the restart, and logs none of it.
+- Orca's database is not read.
+- Still able to change under us: Orca finding `agy` through PATH, the shape of the slot arguments, the folders Antigravity keeps conversations in. A miss there starts the Chat under the default Account or with a fresh conversation.
+- Orca's own account switching (`selectedAccountId`) still pauses sideby's routing (ADR-0096 §1).
+
+## Considered
+
+- **More signs, or Orca's database**: each covers one case, and the database is private to Orca.
+- **Always starting under `agy:main` when unsure**: silently leaves an extra Account's conversation behind and binds the Chat to the wrong Account.
+- **The proxy for the process Orca shares between Chats** (`cli/agy-acp-proxy.ts`): it renumbers every message for many sessions; one Chat needs one process and unchanged lines.

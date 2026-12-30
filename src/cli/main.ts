@@ -864,6 +864,7 @@ Exit: 0 shown, unchanged or written; 1 unknown family; 10 change shown and waits
        sideby orca fill-chat [off] [--yes] [--json]
        sideby orca surface [chat|terminal] [--yes] [--json]
        sideby orca tag <chat-id> [--yes] [--json]
+       sideby orca rebind <chat-id> <auto|account> [--yes] [--json]
        sideby orca chats --ids-stdin [--json]
        sideby orca open <account|family> --name <worktree> [--title <text>] [--branch <name>] [--repo <folder>] [--brief <file>] [--dry-run] [--json]
        sideby orca open <account|family> --here [--repo <folder>] [--dry-run] [--json]
@@ -883,6 +884,9 @@ Manage Antigravity CLI (agy) account routing and labels for Orca Chats, and open
   fill-chat [off]     No longer used: in an Orca Chat a click on a skill copies it. Shows the old setting, or clears it.
   surface [chat|terminal] Show or set whether Orca opens agy AI Tasks and history in Chat or Terminal mode.
   tag <chat-id>       Add or update the [agy00x] prefix in an Orca Chat title via \`orca chat rename\`.
+  rebind <chat-id> <auto|account>
+                      Open an Antigravity Chat with another account from its next start, when its own is off, gone
+                      or signed out. The new account starts a fresh conversation.
   chats --ids-stdin   Batch resolve Orca Chat bindings from stdin JSON \`{"ids":[...]}\` (up to 100 ids).
   open <account|family> --name <worktree>
                       Create an Orca worktree of this repository (or --repo) and start the account, or the family's

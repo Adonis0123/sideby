@@ -809,6 +809,17 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     example: 'sideby orca tag 61230c3d --yes',
   },
   {
+    id: 'orca.rebind',
+    group: 'sessions',
+    usage: 'sideby orca rebind <chat-id> <auto|account> [--yes]',
+    help: 'open an Orca Antigravity Chat with another account from its next start, when its own is off, gone or signed out',
+    summary: {
+      en: 'Open an Orca Antigravity Chat with another account',
+      zh: '换个账号打开 Orca 的 Antigravity Chat',
+    },
+    example: 'sideby orca rebind 61230c3d auto --yes',
+  },
+  {
     id: 'progress',
     group: 'sessions',
     usage: 'sideby progress [on|off]',

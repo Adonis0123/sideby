@@ -480,6 +480,8 @@ test('does not guess current Chat when a workspace has both an active and an idl
   let autoTag = false
   let taggedTitle = 'Sleep chat'
   let agyAccountCount = 2
+  let stuck = ''
+  const rebinds = []
   main.setWorkerDepsForTest({
     readSessions: async () => ({ sessions: SAMPLE_RAW, error: null }),
     readOrcaCliAgents: async () => [
@@ -501,7 +503,25 @@ test('does not guess current Chat when a workspace has both an active and an idl
         worktreeId: 'ws-1::/work/demo-repo',
         title: 'Claude tab',
       },
+      ...(stuck
+        ? [
+            {
+              orcaSessionId: 'stuck-agy-4444',
+              kind: 'chat',
+              agent: 'antigravity',
+              state: 'done',
+              hostId: 'local',
+              worktreeId: 'ws-1::/work/demo-repo',
+              title: 'Stuck chat',
+            },
+          ]
+        : []),
     ],
+    rebindOrcaChat: async (id) => {
+      rebinds.push(id)
+      stuck = 'fixed'
+      return { ok: true, data: { accountLabel: 'agy002' } }
+    },
     readOrcaChats: async (ids, _signal, titles) => {
       queriedBatches.push(ids)
       queriedTitles.push(titles)
@@ -510,15 +530,25 @@ test('does not guess current Chat when a workspace has both an active and an idl
         bindings: ids.map((id) =>
           id === 'orca-chat-1'
             ? { found: true, state: 'bound', account: 'agy:main', accountLabel: 'agy:main', canTag: true }
-            : id === 'sleep-agy-2222'
-              ? {
-                  found: true,
-                  state: 'bound',
-                  account: 'agy:002',
-                  accountLabel: 'agy002',
-                  canTag: !taggedTitle.startsWith('[agy002]'),
-                }
-              : { found: false, state: 'unbound', canTag: false },
+            : id === 'stuck-agy-4444'
+              ? stuck === 'fixed'
+                ? { found: true, state: 'bound', account: 'agy:002', accountLabel: 'agy002', canTag: false }
+                : {
+                    found: true,
+                    state: 'bound-missing',
+                    account: 'agy:003',
+                    missingReason: 'removed',
+                    canTag: false,
+                  }
+              : id === 'sleep-agy-2222'
+                ? {
+                    found: true,
+                    state: 'bound',
+                    account: 'agy:002',
+                    accountLabel: 'agy002',
+                    canTag: !taggedTitle.startsWith('[agy002]'),
+                  }
+                : { found: false, state: 'unbound', canTag: false },
         ),
         target: currentTarget,
         options: [
@@ -638,6 +668,20 @@ test('does not guess current Chat when a workspace has both an active and an idl
   const taggedRow = afterTag.sessions.find((s) => s.sessionId === sleepingBound.sessionId)
   assert.equal(taggedRow.title, '[agy002] Sleep chat')
   assert.equal(Boolean(taggedRow.canTag), false)
+
+  // ADR-0166: only a Chat whose Account is off or gone offers another one, and the panel never gets Orca's id.
+  assert.equal(taggedRow.canRebind, undefined)
+  stuck = 'gone'
+  await activeWorker.request('sessions.refresh')
+  const row = async () =>
+    (await activeWorker.request('sessions.list')).sessions.find((s) => s.title === 'Stuck chat')
+  const stuckRow = await row()
+  assert.equal(stuckRow.canRebind, true)
+  const moved = await activeWorker.request('orca.rebindChat', { sessionId: stuckRow.sessionId })
+  assert.deepEqual(moved, { ok: true, accountLabel: 'agy002' })
+  assert.deepEqual(rebinds, ['stuck-agy-4444'])
+  assert.equal((await row()).canRebind, undefined)
+  assert.equal((await activeWorker.request('orca.rebindChat', { sessionId: 'other' })).ok, false)
 
   agyAccountCount = 1
   await activeWorker.request('sessions.refresh')

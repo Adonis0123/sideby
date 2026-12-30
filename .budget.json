@@ -421,7 +421,7 @@
     }
   },
   "tests": {
-    "total": 987,
+    "total": 989,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/leak-check.test.ts": 1,
@@ -429,6 +429,7 @@
       "scripts/orca-plugin-move.test.ts": 1,
       "scripts/release.test.ts": 1,
       "src/agy/statusline.test.ts": 3,
+      "src/cli/agy-chat-relay.test.ts": 2,
       "src/cli/args.test.ts": 2,
       "src/cli/ask-input.test.ts": 7,
       "src/cli/ask-tasks.test.ts": 4,
@@ -1299,6 +1300,12 @@
         "reason": "ADR-0165: a chosen skill, a project's file and a kept draft beside the tools of ADR-0163: no text leaves its fence, comes through a link or acts by itself, drafts are written and removed in order (permissions, data writes), the stages and Claude's model list (pure logic)",
         "from": 972,
         "to": 987
+      },
+      {
+        "date": "2026-12-30",
+        "reason": "relay between Orca and agy: a wrong or orphaned process would bind a Chat to the wrong Account (data write); both reproduce review findings",
+        "from": 987,
+        "to": 989
       }
     ]
   },

@@ -322,6 +322,10 @@ const STR = ZH
       restartConfirm: '确认重启该空闲会话？',
       restartGo: '立即重启',
       tagChat: (b) => `给标签页加上 [${b}]`,
+      rebind: '换个账号打开',
+      rebindTip: '这个 Chat 的账号现在用不了，换一个账号继续',
+      rebound: (b) => `已换成 ${b}，回到 Chat 重新发送消息即可`,
+      rebindFailed: '没能换账号，请点刷新后再试',
       justNow: '刚刚',
       minAgo: (n) => `${n} 分钟前`,
       hAgo: (n) => `${n} 小时前`,
@@ -572,6 +576,10 @@ const STR = ZH
       restartConfirm: 'Restart this idle session?',
       restartGo: 'Restart now',
       tagChat: (b) => `Add [${b}] to tab title`,
+      rebind: 'Use another account',
+      rebindTip: "This Chat's account cannot be used now. Go on with another one.",
+      rebound: (b) => `Now opens with ${b}. Send your message in the Chat again.`,
+      rebindFailed: 'The account was not changed. Press Refresh and try again.',
       justNow: 'just now',
       minAgo: (n) => `${n}m ago`,
       hAgo: (n) => `${n}h ago`,
@@ -2938,6 +2946,21 @@ async function doTagChat(tagKey) {
   }
 }
 
+async function doRebindChat(row) {
+  if (state.busyKey) return
+  state.busyKey = `rebind:${row.sessionId}`
+  renderList(true)
+  try {
+    const res = await orca.plugin.request('orca.rebindChat', { sessionId: row.sessionId })
+    toast(res?.ok ? STR.rebound(res.accountLabel) : res?.error || STR.rebindFailed)
+  } catch {
+    toast(STR.rebindFailed)
+  } finally {
+    state.busyKey = null
+    renderList(true)
+  }
+}
+
 async function copyPlainText(text, fallbackTitle, anchor = null) {
   if (!text) return false
   let copied = false
@@ -3800,6 +3823,24 @@ function buildLiveRow(s, words, inProject) {
       ? el('div', { class: `s-said${attention ? '' : ' one-line'}`, title: said.text, text: said.text })
       : null,
     el('div', { class: 's-meta' }, ...metaNodes),
+    s.canRebind
+      ? el(
+          'div',
+          { class: 's-rebind' },
+          el('button', {
+            key: 'rebind',
+            class: 'act-pill act-rebind',
+            type: 'button',
+            disabled: Boolean(state.busyKey?.startsWith('rebind:')),
+            text: STR.rebind,
+            title: STR.rebindTip,
+            onclick: (ev) => {
+              ev.stopPropagation()
+              void doRebindChat(s)
+            },
+          }),
+        )
+      : null,
     chipLine(s),
   )
 }
@@ -4213,7 +4254,11 @@ function projectNodes(list, words) {
     if (folded) continue
     const inProject = g.kind !== 'asleep'
     for (const s of g.rows) nodes.push(buildLiveRow(s, words, inProject))
-    if (!g.asleep.length) continue
+    // ADR-0166: the Chat in front that cannot start keeps its way out in sight.
+    const stuck = g.kind === 'asleep' ? [] : g.asleep.filter((s) => s.canRebind && s.isCurrent)
+    for (const s of stuck) nodes.push(buildLiveRow(s, words, inProject))
+    const asleep = g.asleep.filter((s) => !stuck.includes(s))
+    if (!asleep.length) continue
     const open = g.kind === 'asleep' || !g.rows.length || state.asleepOpen.has(g.key)
     if (g.kind !== 'asleep' && g.rows.length) {
       const more = el(
@@ -4228,12 +4273,12 @@ function projectNodes(list, words) {
           },
         },
         el('span', { class: 'grp-chev' }, svgIcon('chevDown', 11)),
-        STR.nAsleep(g.asleep.length),
+        STR.nAsleep(asleep.length),
       )
       more._key = `asleep:${g.key}`
       nodes.push(more)
     }
-    if (open) for (const s of g.asleep) nodes.push(buildLiveRow(s, words, inProject))
+    if (open) for (const s of asleep) nodes.push(buildLiveRow(s, words, inProject))
   }
   return nodes
 }

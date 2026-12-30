@@ -9241,7 +9241,11 @@ export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
     }
     return 0
   }
-  if (!['status', 'setup', 'teardown', 'target', 'auto-tag', 'fill-chat', 'surface', 'tag'].includes(sub)) {
+  if (
+    !['status', 'setup', 'teardown', 'target', 'auto-tag', 'fill-chat', 'surface', 'tag', 'rebind'].includes(
+      sub,
+    )
+  ) {
     throw new UsageError(`unknown \`sideby orca\` subcommand "${sub}"; run \`sideby orca --help\``)
   }
   const rt = await createRuntime()
@@ -9720,6 +9724,29 @@ export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
       io.out(`${c.green('✓')} Orca launch surface for agy is now ${applied.surface}.`)
     }
     return 0
+  }
+
+  if (sub === 'rebind') {
+    const [target, ...more] = extra
+    if (!arg1 || !target || more.length || idsStdin)
+      throw new UsageError('usage: sideby orca rebind <chat-id> <auto|account> [--yes] [--json]')
+    const { sessionId: _id, ...plan } = yes
+      ? await rt.orcaRebindApply(arg1, target)
+      : await rt.orcaRebindPlan(arg1, target)
+    if (asJson) json(io, { schemaVersion: 1, ...plan, applied: yes && plan.changed })
+    else if (!plan.changed) io.out(`This Chat already opens with ${plan.accountLabel}.`)
+    else if (yes)
+      io.out(
+        `${c.green('✓')} This Chat opens with ${plan.accountLabel} from its next start. Send your message again.`,
+      )
+    else {
+      io.out(
+        `Open this Chat with ${plan.accountLabel}${plan.previous ? ` instead of ${plan.previous}` : ''}.`,
+      )
+      io.out(c.dim('The new account starts a fresh conversation; what you see in the Chat stays.'))
+      io.out(c.cyan(`Run \`sideby orca rebind ${arg1} ${target} --yes\` to apply.`))
+    }
+    return plan.changed && !yes ? EXIT_PREVIEW : 0
   }
 
   if (sub === 'tag') {

@@ -1738,6 +1738,10 @@ button:active:not(:disabled) {
   color: var(--sb-muted-fg);
 }
 
+.s-rebind {
+  padding: 6px 0 0 23px;
+}
+
 /* ADR-0136: the line under a row that waits for its next prompt; always one line high, so what stands in it moves nothing. */
 .s-chips {
   display: flex;

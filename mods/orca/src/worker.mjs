@@ -1974,6 +1974,9 @@ const defaultSetOrcaAutoTag = (enabled, signal) =>
 const defaultTagOrcaChat = (orcaSessionId, signal) =>
   runSidebyJsonCommand(['orca', 'tag', String(orcaSessionId), '--yes', '--json'], signal)
 
+const defaultRebindOrcaChat = (orcaSessionId, signal) =>
+  runSidebyJsonCommand(['orca', 'rebind', String(orcaSessionId), 'auto', '--yes', '--json'], signal)
+
 const defaultSearchHistory = (words, signal) =>
   bridgeListHistory({ q: words.join(' '), limit: HISTORY_LIMIT }, signal)
 
@@ -2312,6 +2315,7 @@ let deps = {
   platform: process.platform,
   findSideby: resolveSidebyExec,
   tagOrcaChat: bridgeTagOrcaChat,
+  rebindOrcaChat: defaultRebindOrcaChat,
   launchOrcaChat: bridgeLaunchOrcaChat,
   refreshOrcaQuota: bridgeRefreshOrcaQuota,
   start: bridgeStart,
@@ -2451,6 +2455,7 @@ export function setWorkerDepsForTest(overrides) {
     platform: overrides?.platform ?? process.platform,
     findSideby: overrides?.findSideby ?? (overrides ? async () => null : resolveSidebyExec),
     tagOrcaChat: overrides?.tagOrcaChat ?? bridgeTagOrcaChat,
+    rebindOrcaChat: overrides?.rebindOrcaChat ?? defaultRebindOrcaChat,
     launchOrcaChat: overrides?.launchOrcaChat ?? bridgeLaunchOrcaChat,
     refreshOrcaQuota: overrides?.refreshOrcaQuota ?? bridgeRefreshOrcaQuota,
     start: overrides?.start ?? (overrides ? async () => ({ ok: false, unsupported: true }) : bridgeStart),
@@ -2514,6 +2519,7 @@ export default function activate(orca) {
   let targetBarHidden = false
   let copyTargets = new Map()
   let tagTargets = new Map()
+  let rebindTargets = new Map()
   let openTargets = new Map()
   let revealTargets = new Map()
   const historyTargets = new Map()
@@ -3144,6 +3150,7 @@ export default function activate(orca) {
     for (const id of hostAgentStateDupes) hostAgentStateById.delete(id)
     const nextCopyTargets = new Map()
     const nextTagTargets = new Map()
+    const nextRebindTargets = new Map()
     const nextOpenTargets = new Map()
     const nextRevealTargets = new Map()
     const nextOpenAccounts = new Map()
@@ -3240,6 +3247,12 @@ export default function activate(orca) {
       }
     }
 
+    const signedOut = new Set(
+      (Array.isArray(chatsInfo?.options) ? chatsInfo.options : [])
+        .filter((o) => o?.state === 'signed-out' && o.ref)
+        .map((o) => o.ref),
+    )
+
     const agentByChat = new Map()
     for (const a of Array.isArray(cliAgents) ? cliAgents : [])
       if (a?.kind === 'chat' && isHere(a.hostId, a.worktreeId))
@@ -3305,9 +3318,11 @@ export default function activate(orca) {
       let tagKey = ''
       if (s.family === 'agy') {
         if (b?.state === 'bound') {
-          accountBadge = b.accountLabel || rawAccount
+          // WHY: a Chat given another Account still runs in the old one until it starts again.
+          const moved = b.account && s.account && b.account !== s.account
+          accountBadge = (!moved && b.accountLabel) || rawAccount
           bindingState = 'bound'
-          canTag = Boolean(b.canTag)
+          canTag = !moved && Boolean(b.canTag)
         } else if (b?.state === 'bound-disabled') {
           accountBadge = `${b.accountLabel || b.account || rawAccount} (disabled)`
           bindingState = 'bound-disabled'
@@ -3565,6 +3580,15 @@ export default function activate(orca) {
       )
       orderById.set(entry.panelSession.sessionId, sleepCreated)
       nextCopyTargets.set(entry.panelSession.sessionId, entry.copyTarget)
+      // ADR-0166: only a Chat whose Account is off or gone cannot start; this is its way out.
+      if (
+        bindingState === 'bound-disabled' ||
+        bindingState === 'bound-missing' ||
+        signedOut.has(bindingState === 'pre-existing' ? 'agy:main' : b?.account)
+      ) {
+        entry.panelSession.canRebind = true
+        nextRebindTargets.set(entry.panelSession.sessionId, bareId)
+      }
       if (canTag) {
         nextTagTargets.set(entry.panelSession.sessionId, {
           orcaSessionId: bareId,
@@ -3596,6 +3620,7 @@ export default function activate(orca) {
     const sessions = sortSessions(mapped, orderById)
     copyTargets = nextCopyTargets
     tagTargets = nextTagTargets
+    rebindTargets = nextRebindTargets
     openTargets = nextOpenTargets
     revealTargets = nextRevealTargets
     openAccounts = nextOpenAccounts
@@ -5201,6 +5226,18 @@ export default function activate(orca) {
       accountLabel: res.data?.accountLabel ?? target.accountLabel,
       title: res.data?.title ?? '',
     }
+  })
+
+  orca.panels.handle('orca.rebindChat', async (input) => {
+    const chat = rebindTargets.get(input?.sessionId)
+    if (!chat) return { ok: false, gone: true }
+    const res = await deps.rebindOrcaChat(chat, controller.signal)
+    // WHY: the panel never gets Orca's id, also not inside an error.
+    if (!res?.ok) return { ok: false, error: String(res?.error || '').replaceAll(chat, 'this Chat') }
+    lastOrcaChatsAt = 0
+    lastOrcaChatsById = null
+    await refresh(true, undefined, true)
+    return { ok: true, accountLabel: res.data?.accountLabel ?? '' }
   })
 
   orca.panels.handle('orca.launchChat', async (input) => {

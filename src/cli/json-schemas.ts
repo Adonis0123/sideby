@@ -5624,6 +5624,17 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
     },
     { title: 'sideby history open --json' },
   ),
+  'orca-rebind': Type.Object(
+    {
+      schemaVersion: Version,
+      previous: Type.Optional(Str),
+      account: Str,
+      accountLabel: Str,
+      changed: Type.Boolean(),
+      applied: Type.Boolean(),
+    },
+    { title: 'sideby orca rebind --json' },
+  ),
   'orca-tag': Type.Object(
     {
       schemaVersion: Version,

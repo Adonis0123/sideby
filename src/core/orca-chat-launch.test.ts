@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, it } from 'node:test'
 import { fakeHost, readHostLog, withFakeHome } from '../../testing/index.ts'
-import { runAgyShim } from '../cli/agy-shim.ts'
+import { runOrcaChat as runAgyShim } from '../cli/agy-chat-test-helpers.ts'
 import { checkSchema, sideby } from '../cli/cli-test-helpers.ts'
 import { cmdAsk } from '../cli/commands.ts'
 import { createPanelHandler } from '../panel/handler.ts'
@@ -232,6 +232,40 @@ describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
       assert.equal(spawned[0]?.account, 'agy:main')
       assert.ok(spawned[0]?.args.includes('--dangerously-skip-permissions'))
 
+      // WHY: a Chat whose prompt Orca cannot tell yet may be the waiting AI Task, so it starts without the flags too.
+      const conv = 'a1111111-2222-4333-8444-555555555555'
+      await h.write(`.gemini/antigravity-cli-002/conversations/${conv}.db`, 'sqlite')
+      const again = { method: 'session/new', params: { cwd: '/tmp' } }
+      let asked = 0
+      for (const [n, orca] of [makeInspect(''), { findBin: async () => null }].entries()) {
+        asked = 0
+        const unsure = await runAgyShim(
+          ['acp'],
+          { err: () => {} },
+          {
+            env: { ...h.env, ORCA_STRUCTURED_SESSION: '1', ORCA_AGENT_SESSION_ID: `chat-unsure-${n}` },
+            now: () => now,
+            inspectOrca: orca,
+            // WHY: refused, sent back to a conversation of agy:002, refused again, then a new one there.
+            requests: [again, { method: 'session/resume', params: { sessionId: conv } }, again],
+            answer: (req) =>
+              req.method.startsWith('session/') && ++asked < 3
+                ? { error: { code: -32602 } }
+                : { result: { sessionId: 'x' } },
+            spawnHost: async (_bin, args, env) => {
+              spawned.push({ args, account: env.SIDEBY_ACCOUNT })
+              return 0
+            },
+          },
+        )
+        assert.equal(unsure, 0)
+        assert.deepEqual(
+          spawned.slice(-2).map((x) => x.account),
+          ['agy:main', 'agy:002'],
+        )
+        for (const x of spawned.slice(-2)) assert.ok(!x.args.includes('--dangerously-skip-permissions'))
+      }
+
       // Matching AI Task chat claims intent, routes to agy:002, and strips --dangerously-skip-permissions (ADR-0031)
       const aiCode = await runAgyShim(
         ['acp'],
@@ -247,9 +281,9 @@ describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
         },
       )
       assert.equal(aiCode, 0)
-      assert.equal(spawned[1]?.account, 'agy:002')
-      assert.ok(spawned[1]?.args.includes('--app_data_dir=antigravity-cli-002'))
-      assert.ok(!spawned[1]?.args.includes('--dangerously-skip-permissions'))
+      assert.equal(spawned.at(-1)?.account, 'agy:002')
+      assert.ok(spawned.at(-1)?.args.includes('--app_data_dir=antigravity-cli-002'))
+      assert.ok(!spawned.at(-1)?.args.includes('--dangerously-skip-permissions'))
       assert.equal(await readOrcaChatBinding(stateDir, 'chat-ai-1', 'agy'), 'agy:002')
     })
   })

@@ -78,7 +78,7 @@ export interface AgyAcpProxyOpts {
 
 const RPC_SERVER_ERROR = -32000
 
-function defaultSpawnBackend(bin: string, args: readonly string[], env: Env): AcpBackendProcess {
+export function defaultSpawnBackend(bin: string, args: readonly string[], env: Env): AcpBackendProcess {
   const child = spawn(bin, [...args], {
     env: env as NodeJS.ProcessEnv,
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -142,29 +142,29 @@ function paramSessionId(params: unknown): string | undefined {
 export async function findAgyConversationOwner(
   accounts: readonly Account[],
   sessionId: string,
+  opts: { filesOnly?: boolean } = {},
 ): Promise<Account | undefined> {
   const safeId = normalizeOrcaSessionId(sessionId)
   if (!safeId || safeId.includes('..')) return undefined
   const checks = await Promise.all(
     accounts.map(async (account) => {
-      let best = -1
-      for (const rel of [
-        join('conversations', `${safeId}.db`),
-        join('conversations', `${safeId}.pb`),
-        join('brain', safeId),
-      ]) {
-        try {
-          const st = await stat(join(account.dir, rel))
-          if (st.mtimeMs > best) best = st.mtimeMs
-        } catch {}
+      const timeOf = async (rel: string, file: boolean): Promise<number> => {
+        const st = await stat(join(account.dir, rel)).catch(() => null)
+        return st && st.isFile() === file ? st.mtimeMs : -1
       }
-      return best >= 0 ? { account, mtimeMs: best } : null
+      const held = Math.max(
+        await timeOf(join('conversations', `${safeId}.db`), true),
+        await timeOf(join('conversations', `${safeId}.pb`), true),
+      )
+      if (held >= 0) return { account, file: true, mtimeMs: held }
+      const brain = opts.filesOnly ? -1 : await timeOf(join('brain', safeId), false)
+      return brain >= 0 ? { account, file: false, mtimeMs: brain } : null
     }),
   )
-  let winner: { account: Account; mtimeMs: number } | undefined
+  let winner: { account: Account; file: boolean; mtimeMs: number } | undefined
   for (const hit of checks) {
     if (!hit) continue
-    if (!winner || hit.mtimeMs > winner.mtimeMs) winner = hit
+    if (!winner || (hit.file === winner.file ? hit.mtimeMs > winner.mtimeMs : hit.file)) winner = hit
   }
   return winner?.account
 }
