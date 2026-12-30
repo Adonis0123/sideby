@@ -63,7 +63,6 @@ export interface ChatRunOptions {
   ignoreNetwork?: boolean
   unattended?: boolean
   wake?: typeof wakeChat
-  /** The user's `--settings`, read before the Chat moved here: the file may be gone since. */
   settings?: Record<string, unknown>
 }
 
@@ -105,13 +104,11 @@ function startsWithoutLogin(l: string): boolean {
   }
 }
 
-/** ADR-0157: follows the Host's stream-json output: whether a turn is running, and how turns ended. */
 export function turnWatcher(onResult: (ok: boolean) => void, onNoLogin?: () => void) {
   const decoder = new StringDecoder('utf8')
   let rest = ''
   let open = false
   let ended: number[] = []
-  // The last thing the turns said about the Quota: when it ran out, or that a turn succeeded since.
   let quota: { at: number; out: boolean } | undefined
   let failedAt = 0
   let changed: (() => void)[] = []
@@ -156,7 +153,6 @@ export function turnWatcher(onResult: (ok: boolean) => void, onNoLogin?: () => v
     },
     endedSince: (iso: string) => since(iso).length,
     running: () => open,
-    /** Whether the session works again after it stopped at `iso`. */
     recoveredSince: (iso: string) => quota !== undefined && !quota.out && quota.at >= Date.parse(iso),
     failedAt: () => failedAt,
     outAt: () => (quota?.out ? new Date(quota.at).toISOString() : undefined),
@@ -199,7 +195,6 @@ function settingsArg(args: readonly string[]): string | undefined {
   return value
 }
 
-/** ADR-0157: the object `--settings` gives, undefined without one, null when it is unreadable. */
 async function givenSettings(args: readonly string[]): Promise<Record<string, unknown> | null | undefined> {
   const value = settingsArg(args)
   if (value === undefined) return undefined
@@ -257,7 +252,6 @@ export async function wakeChat(
   })
 }
 
-/** ADR-0157: Runs one Host for the Chat; returns its exit code, or null when the caller should run it as usual. */
 export async function runChatWithHandoff(
   rt: Runtime,
   ref: string,

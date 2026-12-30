@@ -114,7 +114,7 @@ export async function accountGeneration(dir: string): Promise<string | undefined
   }
 }
 
-function sameAccountGeneration(stored: string, current: string): boolean {
+export function sameAccountGeneration(stored: string, current: string): boolean {
   if (stored === current) return true
   const s = stored.split(':')
   const c = current.split(':')

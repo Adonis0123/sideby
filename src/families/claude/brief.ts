@@ -1,4 +1,3 @@
-// A Brief from a Claude Code session file (`projects/<dir>/<id>.jsonl`), for when the session could not write one.
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { lstatOrNull, readRegularFile, realpathOrNull } from '../../core/fs-safe.ts'
@@ -25,9 +24,7 @@ async function findSession(dir: string, id: string): Promise<string | undefined>
       const st = await lstatOrNull(p)
       if (st?.isFile() && !st.isSymbolicLink()) return p
     }
-  } catch {
-    // no projects yet
-  }
+  } catch {}
   return undefined
 }
 

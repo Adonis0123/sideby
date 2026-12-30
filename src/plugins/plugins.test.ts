@@ -86,9 +86,6 @@ describe('account-script', () => {
         return true
       })
     })
-    // Guard against going back to a pipe plus a short drain timer, which dropped the tail on a loaded runner. Busy
-    // chunks longer than such a timer run while the script writes and exits; in-process load alone does not
-    // reliably reproduce the race, so the script also checks that its stderr is a regular file, the contract.
     await withFakeHome(async (h) => {
       const lines = Array.from({ length: 30 }, (_, i) => `echo line${i} >&2`).join('\n')
       const rt = await prepared(
@@ -136,7 +133,6 @@ describe('account-script', () => {
 })
 
 describe('account.create.before', () => {
-  // Allows one non-main subscription Account, like the Cursor plugin; API Accounts always pass.
   const oneSubscription = demoPlugin(demoFamily(), (api) => {
     api.on('account.create.before', { family: 'demo' }, (ctx) => {
       if (ctx.api) return
@@ -248,7 +244,6 @@ describe('limitReset (ADR-0072)', () => {
           },
         },
       }
-      // Without `identity` sideby cannot tell which login would be charged, so it never calls `use`.
       const blind = await only(h, demoFamily(parts))
       const noWho = await blind.limitResetPlan(await blind.resolve('demo:main'))
       assert.equal(noWho.canUse, false)
@@ -262,7 +257,6 @@ describe('limitReset (ADR-0072)', () => {
       const plan = await rt.limitResetPlan(main)
       assert.equal(plan.canUse, true)
       assert.deepEqual(calls, [], 'a plan calls nothing')
-      // The account signs in as someone else before the plan is confirmed: `use` is not called for that plan.
       who = 'other@example.com'
       await assert.rejects(rt.limitResetUse(main, plan.operationId!), (err: unknown) => {
         assert.ok(err instanceof UserError)
@@ -271,7 +265,6 @@ describe('limitReset (ADR-0072)', () => {
       })
       assert.deepEqual(calls, [])
       who = 'me@example.com'
-      // The request never left: nothing was spent, and the operation ends.
       answer = async () => {
         throw Object.assign(new Error('demo is not installed'), { sent: false })
       }
@@ -280,7 +273,6 @@ describe('limitReset (ADR-0072)', () => {
         assert.equal(err.code, 'not-sent')
         return true
       })
-      // An answer sideby does not know is not an outcome: unresolved, and retried with the same key.
       const second = await rt.limitResetPlan(main)
       answer = async () => 'maybe'
       await assert.rejects(rt.limitResetUse(main, second.operationId!), (err: unknown) => {
@@ -357,7 +349,6 @@ describe('limitReset (ADR-0072)', () => {
       const text = await run(['demo:main', '--open'])
       assert.equal(text.code, 0)
       assert.match(text.out, /Opened https:\/\/demo\.example\.com\/usage/)
-      // Opening a page uses nothing and keeps no operation.
       assert.equal(uses, 0)
       assert.deepEqual(await listLimitResetRecords(rt.paths.stateDir), [])
     })

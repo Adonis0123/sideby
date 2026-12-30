@@ -1,9 +1,6 @@
+// WHY: only a whole-line header counts; a line of a multi-line array such as `  ["a"],` looks like one.
 const TABLE_HEADER = /^\s*\[\[?[^\]\s][^\]]*\]\]?\s*(#.*)?$/
 
-/**
- * `key = "value"` among the top-level keys of a TOML file, i.e. before the first `[table]` header.
- * Only a whole-line header ends the top level, so a multi-line array line such as `  ["a"],` does not.
- */
 export function topLevelTomlString(text: string, key: string): string | undefined {
   const pattern = new RegExp(`^\\s*${key}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`)
   for (const line of text.split(/\r?\n/)) {
@@ -14,10 +11,6 @@ export function topLevelTomlString(text: string, key: string): string | undefine
   return undefined
 }
 
-/**
- * A string or boolean `key` in `[table]`, or as `table.key = …` at the top level; `table` '' means the top level.
- * Enough for the few policy keys sideby reads (Grok's sandbox profile); not a TOML parser.
- */
 export function tomlValue(text: string, table: string, key: string): string | boolean | undefined {
   const value = /^\s*(?:"([^"]*)"|'([^']*)'|(true|false))\s*(#.*)?$/
   let current = ''

@@ -1,5 +1,5 @@
 // WHY: a ratchet on comment lines, test cases, subprocess starts and long waits in tests, so all only shrink unless a
-// test or subprocess is deliberately justified (AGENTS.md "Tests"). Baseline lives in .budget.json; a total above it
+// test or subprocess is deliberately justified. Baseline lives in .budget.json; a total above it
 // fails `pnpm check`.
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'

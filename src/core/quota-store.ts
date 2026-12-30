@@ -1,6 +1,3 @@
-// The kept answers of `FamilyDef.fetchQuota` (spec §3.26): one file per Account in sideby's state directory, with the
-// Quota numbers, reset times and plan name only. The handoff hook reads it, so this module imports only Node
-// built-ins and leaf modules (never the Runtime, a Family index or core/accounts.ts).
 import { mkdir, readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { LimitResets, QuotaResult, QuotaWindow } from '../types.ts'
@@ -10,7 +7,6 @@ export type FetchedQuota = Extract<QuotaResult, { status: 'ok' }>
 
 export interface QuotaStoreEntry {
   version: 1
-  /** When the latest fetch finished, good or not; the next one waits `everyMinutes` (`activeEveryMinutes` in use) from here. */
   attemptedAt: string
   /**
    * When that fetch began asking the Host (the real clock). What it answers is the Quota of some moment after this,
@@ -19,9 +15,7 @@ export interface QuotaStoreEntry {
    * change.
    */
   startedAt?: string
-  /** The latest good answer, kept while later fetches fail. */
   quota?: FetchedQuota
-  /** Why the latest fetch failed, when it did. */
   error?: string
   /**
    * When a fetch answered that the login expired (ADR-0071). Kept through later generic failures, a repeated cost
@@ -65,7 +59,6 @@ export const API_ACCOUNT_DETAIL = 'this account uses an API key, which has no su
 
 const isTime = (v: unknown): v is string => typeof v === 'string' && Number.isFinite(Date.parse(v))
 
-/** The Limit Resets of a reading with only the fields sideby keeps, or undefined when it is not a count. */
 export function keptLimitResets(v: unknown): LimitResets | undefined {
   const r = v as Partial<LimitResets> | null
   if (typeof r !== 'object' || r === null) return undefined
@@ -77,7 +70,7 @@ export function keptLimitResets(v: unknown): LimitResets | undefined {
   }
 }
 
-/** Only the fields a Quota reading may carry, so a plugin's extra fields never reach the file. */
+// WHY: copies known fields only, so whatever else a plugin returns never reaches the file.
 export function keptQuota(q: FetchedQuota): FetchedQuota {
   const limitResets = keptLimitResets(q.limitResets)
   return {
@@ -99,7 +92,6 @@ export function keptQuota(q: FetchedQuota): FetchedQuota {
   }
 }
 
-/** The kept answer, or null when there is none or the file is not one sideby wrote. */
 export async function readQuotaStore(file: string): Promise<QuotaStoreEntry | null> {
   let data: unknown
   try {

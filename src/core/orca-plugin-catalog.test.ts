@@ -178,7 +178,6 @@ describe('one Orca plugin, from the catalog or from sideby (ADR-0152)', () => {
         )
         await rm(o.plugins, { recursive: true, force: true })
       }
-      // An approval given for the catalog copy is not used for the other one.
       const o = await setup(h, 'download-fails')
       const r = await applyOrcaPluginInstall(h.home, o.env, { ...o.opts, fingerprint: FP })
       assert.deepEqual([r.status, r.approval?.approvalFingerprint], ['approval-required', FOLDER_FP])

@@ -20,9 +20,7 @@ async function setup(
   opts: {
     wslMount?: string
     code?: number
-    /** config `editor`, written before the Runtime reads the config. */
     editor?: string
-    /** Exit codes by program; any other program exits with `code` (0 by default). */
     codes?: Record<string, number>
     appDirs?: string[]
   } = {},
@@ -41,8 +39,6 @@ async function setup(
       return { code: 0, stdout: `\\\\wsl.localhost\\Fake${args[1]?.replaceAll('/', '\\')}\n`, stderr: '' }
     return { code: opts.codes?.[cmd] ?? opts.code ?? 0, stdout: '', stderr: '' }
   }
-  // Only the fake HOME's bin on PATH and its own Applications folder, so no editor of the machine running the test
-  // is found.
   const rt = await createRuntime({
     env: { ...h.env, PATH: h.bin },
     desktop: {
@@ -56,7 +52,6 @@ async function setup(
 }
 
 const CONFIG = '.config/sideby/config.json'
-/** An editor's command line inside a fake app bundle, as macOS has it. */
 const bundled = (h: FakeHome, app: string, rel: string) =>
   h.write(`Applications/${app}.app/${rel}`, '', 0o755)
 async function onPath(h: FakeHome, name: string) {
@@ -111,7 +106,6 @@ describe('sideby edit', () => {
       assert.deepEqual(diffSnapshots(before, await snapshot(h.home)), [])
       const real = h.path('.claude/settings.json')
       const cli = h.path('Applications/Cursor.app/Contents/Resources/app/bin/cursor')
-      // Cursor opens a lone file in its Agent Window; --classic with the folder opens an editor window on it.
       const args = ['--classic', h.path('.claude'), real]
       assert.deepEqual(calls, [{ cmd: cli, args }])
       assert.deepEqual(r.command, [cli, ...args])
@@ -127,7 +121,6 @@ describe('sideby edit', () => {
       assert.deepEqual(r.command, [code, file])
     })
     await withFakeHome(async (h) => {
-      // The bundle's command line fails: open -a gets the file instead.
       await bundled(h, 'Windsurf', 'Contents/Resources/app/bin/windsurf')
       const cli = h.path('Applications/Windsurf.app/Contents/Resources/app/bin/windsurf')
       const { rt, calls } = await setup(h, 'darwin', { editor: 'windsurf', codes: { [cli]: 1 } })
@@ -151,7 +144,6 @@ describe('sideby edit', () => {
       ])
     })
     await withFakeHome(async (h) => {
-      // Not installed at all: open -a fails too, and the message says what to do.
       const { rt } = await setup(h, 'darwin', { editor: 'cursor', code: 1 })
       await refused(editSettings(rt, 'claude:solo'), 'open-failed')
     })

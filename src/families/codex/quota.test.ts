@@ -113,12 +113,10 @@ describe('Codex fetched quota', () => {
       const run = async (...args: string[]) =>
         JSON.parse((await cli(h, ['menubar', 'snapshot', '--json', ...args])).stdout)
       const calls = async () => (await readHostLog(h, 'codex').catch(() => [])).filter((r) => r.argv).length
-      // Nothing kept yet: a cache-only snapshot asks no Host, so it has no quota to show.
       const before = new Date().toISOString()
       const empty = await run('--cached', '--refreshing-since', before)
       assert.equal(await calls(), 0)
       assert.equal(empty.sections[0].rows[0].refreshing, true)
-      // A refresh keeps answers; a cache-only snapshot after it shows them and asks nothing more.
       await run('--refresh')
       const asked = await calls()
       assert.ok(asked > 0)
@@ -126,17 +124,14 @@ describe('Codex fetched quota', () => {
       assert.equal(await calls(), asked)
       assert.equal(done.sections[0].rows[0].bars[1].percent, 42)
       assert.equal(done.sections[0].rows[0].refreshing, undefined)
-      // A refresh started after those answers still waits for them.
       const later = await run('--cached', '--refreshing-since', new Date(Date.now() + 60_000).toISOString())
       assert.equal(later.sections[0].rows[0].refreshing, true)
       assert.equal(later.sections[0].rows[0].bars[1].percent, 42)
       assert.equal(await calls(), asked)
-      // The refresh's own snapshot marks an answer that failed.
       await host(h, 'error')
       const failed = await run('--refresh')
       assert.equal(failed.sections[0].rows[0].refreshFailed, true)
       assert.equal(failed.sections[0].rows[0].refreshing, undefined)
-      // An answer the refresh could not keep is failed in its own snapshot, never still waiting.
       await host(h, 'ok', result(50))
       const kept = join(h.home, '.local', 'state', 'sideby', 'quota', 'codex')
       await chmod(kept, 0o500)
@@ -329,7 +324,6 @@ describe('Codex Limit Resets', () => {
   })
 
   it('takes the count from availableCount and the next expiry only from complete detail rows, never a guessed zero', () => {
-    // Present, with a row for every available credit: the earliest expiry among them.
     assert.deepEqual(
       limitResetsOf(
         {
@@ -340,13 +334,11 @@ describe('Codex Limit Resets', () => {
       ),
       { available: 2, observedAt: AT, nextExpiresAt: '2030-01-01T00:00:00.000Z' },
     )
-    // Details not given (null or missing): the count alone.
     assert.deepEqual(limitResetsOf({ availableCount: 2, credits: null }, AT), {
       available: 2,
       observedAt: AT,
     })
     assert.deepEqual(limitResetsOf({ availableCount: 2 }, AT), { available: 2, observedAt: AT })
-    // Details cut short (fewer available rows than the count): the expiry of the rows shown may not be the next.
     assert.deepEqual(limitResetsOf({ availableCount: 3, credits: [credit('available', 1893456000)] }, AT), {
       available: 3,
       observedAt: AT,
@@ -358,12 +350,10 @@ describe('Codex Limit Resets', () => {
       ),
       { available: 2, observedAt: AT },
     )
-    // Credits that never expire give no expiry.
     assert.deepEqual(limitResetsOf({ availableCount: 1, credits: [credit('available')] }, AT), {
       available: 1,
       observedAt: AT,
     })
-    // Zero is a count the Host told; its rows are not read.
     assert.deepEqual(limitResetsOf({ availableCount: 0, credits: [] }, AT), { available: 0, observedAt: AT })
     for (const raw of [undefined, null, 'none', [], {}, { availableCount: null }, { availableCount: '2' }])
       assert.equal(limitResetsOf(raw, AT), undefined)
@@ -448,7 +438,6 @@ describe('Codex Same Login asks', () => {
       const rt = await createRuntime({ env: h.env, builtins })
       const all = await rt.accounts()
       const quotas = await Promise.all(all.map(async (a) => [a.ref, await rt.quota(a)] as const))
-      // main and team share a workspace: one ask for both; the other workspace is asked itself.
       const asked = (await runs(h)).map((r) => r.env.CODEX_HOME ?? 'main')
       assert.deepEqual(asked.sort(), [h.path('.codex-other'), 'main'].sort())
       const by = new Map(quotas)
@@ -459,19 +448,15 @@ describe('Codex Same Login asks', () => {
       assert.equal((await rt.quotaAsker(await rt.resolve('codex:team'))).ref, 'codex:main')
       assert.equal((await rt.quotaAsker(await rt.resolve('codex:other'))).ref, 'codex:other')
 
-      // A refresh of everything asks the login once more, not once per directory.
       await rt.refreshQuota()
       assert.equal((await runs(h)).length, 4)
-      // A directory named alone is asked itself.
       await rt.refreshQuota([await rt.resolve('codex:team')])
       const last = (await runs(h)).at(-1)!
       assert.equal(last.env.CODEX_HOME, h.path('.codex-team'))
 
-      // The menu's refresh marks no directory as failed because another one asked for it.
       const snap = JSON.parse((await cli(h, ['menubar', 'snapshot', '--json', '--refresh'])).stdout)
       const rows = [...snap.sections[0].rows, ...(snap.sections[0].more?.rows ?? [])]
       assert.ok(rows.every((r: { refreshFailed?: boolean }) => !r.refreshFailed))
-      // The quota line says the Limit Resets once for the login.
       const text = (await cli(h, ['quota', 'codex'])).stdout
       assert.equal(text.match(/1 reset available/g)?.length, 2, 'the login once, the other workspace once')
       assert.match(text, /codex:team .*read from codex:main \(same login\)/)
@@ -511,7 +496,6 @@ describe('Codex Same Login asks', () => {
   })
 })
 
-// The Panel on open (spec §3.26): kept answers at once, due Hosts asked behind them, rows filled as answers land.
 describe('Panel quota on open', () => {
   it('shows what is kept, says which accounts are being asked, and has the new numbers once they land', async () => {
     await withFakeHome(async (h) => {
@@ -582,7 +566,6 @@ describe('Panel quota on open', () => {
 
 // One more ask after a published reset time passed (ADR-0073), through the Runtime's switches.
 describe('Codex quota after a reset time passed', () => {
-  /** A kept answer taken five minutes ago whose 5-hour window reset one minute ago. */
   const keepPassed = (stateDir: string, name: string) => {
     const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
     return writeQuotaStore(quotaStoreFile(stateDir, 'codex', name), {

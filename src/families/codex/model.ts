@@ -19,7 +19,6 @@ async function configured(account: Account): Promise<ModelChoice> {
   }
 }
 
-/** `-c model_reasoning_effort=…` is one of possibly many `-c` overrides: only that one is taken out. */
 function takeEffort(args: readonly string[]): { value?: string; rest: string[] } {
   const rest: string[] = []
   let value: string | undefined
@@ -43,7 +42,6 @@ function takeEffort(args: readonly string[]): { value?: string; rest: string[] }
 }
 
 export const codexModelChoice: FamilyModelChoice = {
-  // Codex: "Available levels depend on the model and client"; these are the levels its docs name.
   efforts: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
   models: [],
   configured,

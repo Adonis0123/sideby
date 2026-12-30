@@ -1,20 +1,13 @@
-// Codex's Login Key (ADR-0028): which ChatGPT workspace and user an Account is signed in as, kept only as a hash.
+// WHY: ADR-0028. Only the hash may leave this file, never the token, either id or another claim.
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Account } from '../../types.ts'
 
 const AUTH_CLAIM = 'https://api.openai.com/auth'
-// The shapes Codex writes; anything else gives no key rather than a key built from an unexpected value.
 const ACCOUNT_ID = /^[A-Za-z0-9-]{8,64}$/
 const USER_ID = /^user-[A-Za-z0-9]{8,64}$/
 
-/**
- * A hash of `chatgpt_account_id` (the workspace) and `chatgpt_user_id` under the auth claim of `tokens.id_token`,
- * cut to 16 hex characters, only for comparing two Accounts while the Runtime groups a Same Login. The payload is
- * decoded as for the email (core/identity.ts); the token, both ids and every other claim are dropped at once.
- * Undefined on any problem: the Account then simply does not group.
- */
 export async function codexLoginKey(account: Account): Promise<string | undefined> {
   try {
     const token = (

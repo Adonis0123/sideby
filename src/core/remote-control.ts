@@ -1,37 +1,24 @@
-// Remote Control at startup (spec §3.22, ADR-0017): reads and writes one key, `remoteControlAtStartup`, of each
-// Claude Account's `settings.json`. Accounts that share a file (a link to the Main Account's) form one group and one
-// write. Nothing but that key is ever read out of the file into an output, an error or the undo record; writes go
-// through `writeIfUnchanged`, keep every other key, and never create, replace or retarget a link.
+// WHY: ADR-0017. The settings file may hold secrets: nothing but `remoteControlAtStartup` may reach an
+// output, an error or the undo record.
 import type { Account, ReadContext } from '../types.ts'
 import { readSettingsGroups, type SettingsProblem, settingsKey } from './claude-settings-file.ts'
 
 export const RC_KEY = 'remoteControlAtStartup'
-// Records from before `on` existed lack `wrote` and mean `false`.
 const rc = settingsKey(RC_KEY, 'remote-control', { legacyWrote: false })
 
-/**
- * `on`: every session connects by itself; `default`: no key, so the organization's or Claude Code's default decides
- * (it may connect); `off`: never by itself; `missing`: the Account has no `settings.json`; `blocked`: see `reason`.
- */
 export type RemoteControlState = 'on' | 'default' | 'off' | 'missing' | 'blocked'
 
 export interface RemoteControlGroup {
-  /** The real settings file (canonical); for `missing`, where it would be. */
   file: string
-  /** Refs of the Accounts whose `settings.json` is `file`, in discovery order. */
   accounts: string[]
   state: RemoteControlState
-  /** For `blocked` and `missing`: why, as a code the Panel words in its language. */
   why?: SettingsProblem
-  /** For `blocked` and `missing`: why, and what to do. */
   reason?: string
-  /** sideby set it here and can put the earlier value back. */
   undo: boolean
 }
 
 export interface RemoteControlChange {
   ok: boolean
-  /** One line per group that was meant to change. */
   results: { file: string; accounts: string[]; ok: boolean; message: string }[]
   message: string
 }
@@ -40,7 +27,6 @@ function stateOf(v: unknown): RemoteControlState {
   return v === true ? 'on' : v === false ? 'off' : 'default'
 }
 
-/** Every Claude Account's setting, grouped by the file it lives in. Writes nothing. */
 export async function remoteControlGroups(
   accounts: readonly Account[],
   ctx: ReadContext,
@@ -67,15 +53,11 @@ export async function remoteControlGroups(
   return out
 }
 
-/**
- * The groups `on` or `off` would change: those that do not hold that side yet, a default counting as either. Self-
- * contained, so the Panel page runs this same function (page-script.ts).
- */
+// WHY: copied into the Panel page with `toString()`, so it may use nothing outside its own body.
 export function remoteControlTodo<G extends { state: string }>(groups: readonly G[], to: 'on' | 'off'): G[] {
   return groups.filter((g) => g.state === 'default' || g.state === (to === 'on' ? 'off' : 'on'))
 }
 
-/** What `on`, `off` or `undo` says when no file needs it: always `ok: false`, so the CLI exits 1. */
 export function remoteControlNothingToDo(
   action: 'on' | 'off' | 'undo',
   groups: readonly RemoteControlGroup[],
@@ -95,10 +77,6 @@ export function remoteControlNothingToDo(
   }
 }
 
-/**
- * Sets `remoteControlAtStartup` to `to` in every group that does not hold it yet (a default counts as either),
- * remembering each old value for undo.
- */
 export async function setRemoteControl(
   accounts: readonly Account[],
   ctx: ReadContext,
@@ -126,20 +104,16 @@ export async function setRemoteControl(
   }
 }
 
-/** Sets `remoteControlAtStartup` to false in every group that is on or follows the default. */
 export const turnRemoteControlOff = (accounts: readonly Account[], ctx: ReadContext) =>
   setRemoteControl(accounts, ctx, false)
 
-/** Sets `remoteControlAtStartup` to true in every group that is off or follows the default. */
 export const turnRemoteControlOn = (accounts: readonly Account[], ctx: ReadContext) =>
   setRemoteControl(accounts, ctx, true)
 
-/** Groups sideby can put back: it wrote there and the key still holds what it wrote. */
 export function groupsToUndo(groups: readonly RemoteControlGroup[]): RemoteControlGroup[] {
   return groups.filter((g) => g.undo)
 }
 
-/** Puts back what each file had before `on` or `off`, only while the key still holds what sideby wrote. */
 export async function undoRemoteControlOff(
   accounts: readonly Account[],
   ctx: ReadContext,

@@ -31,7 +31,6 @@ it("ask --run finds and runs a task the Panel wrote under another state folder, 
   await withFakeHome(async (h) => {
     await h.write('.claude/settings.json', '{}')
     await fakeHost(h, 'claude', { exitCode: 3 })
-    // The Panel runs with its own XDG_STATE_HOME; the terminal that opens has none.
     const panelEnv = { ...h.env, XDG_STATE_HOME: h.path('panel-state') }
     const rt = await createRuntime({ env: panelEnv })
     const id = await writeTask(

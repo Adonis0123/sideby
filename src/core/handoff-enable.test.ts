@@ -1,4 +1,3 @@
-// Turning Auto Handoff on in one step and the overview the Auto Handoff page shows (spec §3.17 "页面与一键开启").
 import assert from 'node:assert/strict'
 import { chmod, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -29,7 +28,6 @@ async function setup(h: FakeHome, opts: { sideby?: boolean } = {}) {
   await h.write('.claude/settings.json', '{\n  "model": "opus"\n}\n')
   await h.write('.claude-001/projects/.keep', '')
   if (opts.sideby !== false) {
-    // The hook command needs a sideby with the hook entry on PATH; this one only answers the check.
     await writeFile(join(h.bin, 'sideby'), '#!/bin/sh\necho ok\n')
     await chmod(join(h.bin, 'sideby'), 0o755)
   }
@@ -65,7 +63,6 @@ describe('planHandoffEnable / applyHandoffEnable', () => {
     await withFakeHome(async (h) => {
       const shown = await planHandoffEnable(await setup(h))
       assert.match(shown.key, /^[0-9a-f]{16}$/)
-      // Something else turns it on in sideby's settings in between, so the config step is gone.
       await h.write('.config/sideby/config.json', JSON.stringify({ handoff: { auto: true } }))
       const rt = await createRuntime({ env: h.env, builtins })
       const before = await snapshot(h.home)
@@ -205,7 +202,6 @@ describe('Grok and Codex steps', () => {
   it('stops at the first step that fails and leaves the later ones undone', async () => {
     await withFakeHome(async (h) => {
       const rt = await accounts(h)
-      // `hooks` is a file in the lab account, so the copy cannot be made.
       await rm(h.path('.grok-lab/hooks'), { recursive: true })
       await h.write('.grok-lab/hooks', 'not a directory')
       const r = await applyHandoffEnable(rt)

@@ -1,5 +1,3 @@
-// A Brief from a Grok Build session (`sessions/<encoded cwd>/<id>/chat_history.jsonl`), for when the session hit its
-// limit before writing one. Grok's hook input carries the session id but no transcript path.
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { lstatOrNull, readRegularFile, realpathOrNull } from '../../core/fs-safe.ts'
@@ -19,9 +17,7 @@ async function findSession(dir: string, id: string): Promise<string | undefined>
       const st = await lstatOrNull(p)
       if (st?.isFile() && !st.isSymbolicLink()) return p
     }
-  } catch {
-    // no sessions yet
-  }
+  } catch {}
   return undefined
 }
 
@@ -64,9 +60,7 @@ export async function grokBrief(
         try {
           const args = JSON.parse(call.arguments) as Record<string, unknown>
           b.file(args.path ?? args.file_path ?? args.target_file)
-        } catch {
-          // arguments not JSON
-        }
+        } catch {}
       }
     }
   }

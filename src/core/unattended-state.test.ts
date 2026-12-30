@@ -1,4 +1,3 @@
-// When Unattended Mode is on (spec §3.37): the Schedule in local time, the manual state, the session flag.
 import assert from 'node:assert/strict'
 import { readdir, stat, symlink } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -13,7 +12,6 @@ import {
   writeUnattendedOverride,
 } from './unattended-state.ts'
 
-// 2026-10-25 is a Sunday, 2026-10-26 a Monday; all in this computer's own time zone.
 const at = (day: number, hour: number, minute = 0) => new Date(2026, 9, day, hour, minute)
 const iso = (d: Date) => d.toISOString()
 const weeknights: UnattendedSlot = {

@@ -16,11 +16,6 @@ interface Offer extends OfferPlace {
   text: string
 }
 
-/**
- * ADR-0150, §3.64 item 19: the buttons beside selected text. `place` answers for a node in text that can be quoted: `box`,
- * the one text it is in; `host`, positioned and not redrawn while that text stays, which holds `bar`; `view`, what the
- * user sees of the text, where the bar stays inside.
- */
 export function selectOffer(opts: {
   bar: any
   place: (node: any) => OfferPlace | null

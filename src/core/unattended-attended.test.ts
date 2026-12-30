@@ -45,7 +45,6 @@ describe('transcript origin of a prompt', () => {
         await one({ type: 'user', promptId: 'p2', origin: { kind: 'human' }, note: 'p1' }),
         undefined,
       )
-      // Not a transcript path, or a link in its place.
       assert.equal(await promptOrigin('relative/a.jsonl', 'p1', quick), undefined)
       assert.equal(await promptOrigin(h.path('t', 'a.json'), 'p1', quick), undefined)
       const real = await h.write(
@@ -62,12 +61,10 @@ describe('transcript origin of a prompt', () => {
       const own = await h.write('.claude/projects/p/s1.jsonl', '')
       const env = { HOME: h.path() }
       assert.equal(await ownTranscript(own, 's1', env), true)
-      // Another session's file, a file elsewhere, a relative path, or a folder that is not there.
       assert.equal(await ownTranscript(own, 's2', env), false)
       assert.equal(await ownTranscript(await h.write('elsewhere/p/s1.jsonl', ''), 's1', env), false)
       assert.equal(await ownTranscript(await h.write('.claude/s1.jsonl', ''), 's1', env), false)
       assert.equal(await ownTranscript('.claude/projects/p/s1.jsonl', 's1', env), false)
-      // An account's own config folder, and a projects folder reached through a link.
       const work = await h.write('.claude-work/projects/q/s1.jsonl', '')
       assert.equal(
         await ownTranscript(work, 's1', { ...env, CLAUDE_CONFIG_DIR: h.path('.claude-work') }),
@@ -94,15 +91,12 @@ describe('Attended Session records', () => {
           const first = await markAttended(state, who, new Date(T0))
           assert.equal(first.since, new Date(T0).toISOString())
           await markTold(state, 's1', first.since, new Date(T0 + 1000))
-          // Renewed inside the 30 minutes: same stretch, still told.
           const second = await markAttended(state, who, new Date(T0 + 20 * 60_000))
           assert.deepEqual([second.since, Boolean(second.toldAt)], [first.since, true])
           assert.equal((await readAttended(state, 's1', new Date(T0 + 49 * 60_000)))?.at, second.at)
           assert.equal(await readAttended(state, 's1', new Date(T0 + 20 * 60_000 + ATTENDED_MS)), undefined)
-          // An older prompt than the one noted changes nothing.
           assert.deepEqual(await markAttended(state, who, new Date(T0 + 10 * 60_000)), second)
           assert.equal((await readAttended(state, 's1', new Date(T0 + 49 * 60_000)))?.at, second.at)
-          // A told mark for an older stretch does not carry over.
           const third = await markAttended(state, who, new Date(T0 + 60 * 60_000))
           assert.deepEqual([third.since, third.toldAt], [new Date(T0 + 60 * 60_000).toISOString(), undefined])
           await markTold(state, 's1', first.since, new Date(T0 + 61 * 60_000))
@@ -125,7 +119,6 @@ describe('Attended Session records', () => {
         const who = { sessionId: 's1', family: 'claude' }
         const first = await markAttended(state, who, new Date(T0))
         let renewal: Promise<unknown> | undefined
-        // Between the told mark's read and its write, a prompt at T0 + 29 minutes renews the stretch to T0 + 59.
         await markTold(state, 's1', first.since, new Date(T0 + 60_000), {
           beforeWrite: async () => {
             renewal = markAttended(state, who, new Date(T0 + 29 * 60_000))
@@ -138,7 +131,6 @@ describe('Attended Session records', () => {
           [r?.at, r?.since, r?.toldAt],
           [new Date(T0 + 29 * 60_000).toISOString(), first.since, new Date(T0 + 60_000).toISOString()],
         )
-        // The lock is gone once both are done.
         assert.deepEqual(
           (await readdir(`${state}/unattended/attended`)).filter((f) => !f.endsWith('.json')),
           [],
@@ -188,7 +180,6 @@ describe('Attended Session records', () => {
         const state = resolvePaths(h.env).stateDir
         const who = { sessionId: 's1', family: 'claude' }
         await markAttended(state, who, new Date(T0 - 3 * 3600_000))
-        // Between the clean-up's read of the old record and its removal, someone types in that session again.
         await listAttended(state, new Date(T0), {
           prune: true,
           beforeRemove: async () => {

@@ -1,33 +1,22 @@
 import type { QuotaResult, QuotaWindow } from '../types.ts'
 
 /**
- * How full a Quota window must be before the CLI, the Panel and the menu bar warn about it (yellow) and show it as
- * nearly used up (red). A Short Window (5 hours) uses the first pair, a Long Window (weekly, a billing period) the
- * second: one full 5-hour window costs only about a fifth of a weekly one, so 87% of a week still leaves several
- * 5-hour windows of work (spec §3.26, ADR-0062). The Panel interpolates these numbers into its inline script.
+ * WHY: a Long Window warns later, since a full 5-hour window costs only about a fifth of a week: 87% of a
+ * week still leaves several 5-hour windows of work (ADR-0062).
  */
 export const QUOTA_FAIL_PERCENT = 85
 export const QUOTA_WARN_PERCENT = 60
 export const QUOTA_LONG_FAIL_PERCENT = 95
 export const QUOTA_LONG_WARN_PERCENT = 85
-/** A window longer than this many minutes (one day) is a Long Window. No Host has a daily Quota. */
 export const LONG_WINDOW_MINUTES = 1440
-/**
- * Takeover Limit (spec §3.17 "接力规则"): an Account more used than this does not take over a Handoff, so the next
- * Account starts with room to work. For a Short Window it sits this many points below the Handoff Threshold and moves
- * with it; a Long Window's limit is the Handoff Threshold itself (`takeoverLimits`).
- */
 export const TAKEOVER_GAP = 10
 
 export function takeoverLimit(threshold: number): number {
   return Math.max(1, threshold - TAKEOVER_GAP)
 }
 
-/** The Takeover Limit of each kind of window: at or above it, that window makes an Account full. */
 export interface TakeoverLimits {
-  /** Short Windows (5 hours): the Handoff Threshold − 10, 85 by default. */
   short: number
-  /** Long Windows (weekly, a billing period): the Handoff Threshold, 95 by default. */
   long: number
 }
 
@@ -35,15 +24,10 @@ export function takeoverLimits(threshold: number): TakeoverLimits {
   return { short: takeoverLimit(threshold), long: Math.max(1, Math.min(100, threshold)) }
 }
 
-/** The limits at the default Handoff Threshold (95): 85 for Short Windows, 95 for Long ones. */
 export const DEFAULT_TAKEOVER_LIMITS: TakeoverLimits = takeoverLimits(95)
 
 const UNIT_MINUTES: Record<string, number> = { m: 1, h: 60, d: 1440, w: 10080 }
 
-/**
- * A window's length in minutes: `windowMinutes`, or read from a label such as `5h`, `7d` or `90m` when that is
- * missing; 0 when neither tells. The Panel keeps its own copy in `longWindow` (page-logic.ts); a test keeps them equal.
- */
 export function windowLength(w: { label?: string; windowMinutes?: number }): number {
   const minutes = Number(w.windowMinutes)
   if (Number.isFinite(minutes) && minutes > 0) return minutes
@@ -51,27 +35,18 @@ export function windowLength(w: { label?: string; windowMinutes?: number }): num
   return m ? Number(m[1]) * UNIT_MINUTES[m[2]!.toLowerCase()]! : 0
 }
 
-/** A Long Window: longer than one day (weekly, a billing period). Every other window is a Short Window. */
 export function isLongWindow(w: { label?: string; windowMinutes?: number }): boolean {
   return windowLength(w) > LONG_WINDOW_MINUTES
 }
 
-/** The window's own Takeover Limit. */
 export function limitOf(w: { label?: string; windowMinutes?: number }, limits: TakeoverLimits): number {
   return isLongWindow(w) ? limits.long : limits.short
 }
 
-/** Days of Usage every Family reports. */
 export const USAGE_DAYS = 7
 
 export type QuotaLevel = 'ok' | 'warn' | 'fail'
 
-/**
- * Shared by the Panel and menu bar. Self-contained so the Panel can inline it without other module state.
- * A reading over an hour old is still current when `lastUseAt`, the newest use of its login on this computer, came at
- * most 10 minutes after it (a session's last records land after its last status line): nothing here has used the
- * Quota since (spec §3.31). Use on the web or another computer cannot be seen; the hover text says so.
- */
 export function quotaIsStale(
   quota: { observedAt: string; fetchError?: string },
   now: number,
@@ -85,28 +60,18 @@ export function quotaIsStale(
   return Number.isFinite(used) ? used - at > 600_000 : now - at > 3600_000
 }
 
-/** How old one Quota window's number is, by the one rule the Panel, the CLI and the Menu Bar Item share (ADR-0073). */
 export interface WindowAge {
-  /** When this window was read: its own time, else the Quota's. */
   observedAt: string
-  /** Where it was read from: its own source, else the Quota's. */
   source: string
   /**
    * Old: the latest ask failed, the time cannot be read or lies ahead, it is over 15 minutes old and this computer
    * has used the login since, or over an hour old and its Usage cannot be read (`quotaIsStale`, ADR-0051, ADR-0164).
    */
   stale: boolean
-  /** Over an hour old, but this computer has not used the login since: the number stands. */
   quiet: boolean
-  /** Whether the age is written next to the number: old, or older than the Family's `everyMinutes`. */
   showAge: boolean
 }
 
-/**
- * One window's age from its own read time (`observedAt` on the window, else the Quota's). `everyMinutes` is how
- * often the Family asks its Host; without it the age is written only once the number is old. Self-contained apart
- * from `quotaIsStale`, so the Panel can inline both.
- */
 export function windowAge(
   quota: { observedAt: string; source?: string; fetchError?: string },
   w: { observedAt?: string; source?: string } | null | undefined,
@@ -128,10 +93,6 @@ export function windowAge(
   }
 }
 
-/**
- * The oldest age among a Quota's windows (the Quota's own when it has none): what a row says once for all its
- * numbers. `stale`, `quiet` and `showAge` are true when they are for any window.
- */
 export function quotaAge(
   quota: {
     observedAt: string
@@ -151,7 +112,6 @@ export function quotaAge(
       out = a
       continue
     }
-    // A time that cannot be read is the oldest there is.
     const at = Date.parse(a.observedAt)
     const best = Date.parse(out.observedAt)
     const older = Number.isFinite(best) && !(at >= best)
@@ -166,16 +126,11 @@ export function quotaAge(
   return out!
 }
 
-/** A known Limit Reset that expires within this many hours makes the action a visible button (ADR-0072). */
 export const LIMIT_RESET_EXPIRY_HOURS = 72
 
 /**
- * Whether "use a reset" is a visible button on an Account's row, and why (spec §3.40, ADR-0072); null leaves the
- * action in the row's menu and the command palette. `use` (the Host spends one, Codex): the Account holds one, and a
- * plan-wide window is at its warning level or a known one expires within 72 hours. `page` (only the vendor's page
- * spends one, Claude Code): any window is at its warning level, a model group's included, since sideby cannot see the
- * count. A window whose reset time has passed still counts: the numbers are read again before anything is spent.
- * `warn` is the warning level of a Short and of a Long Window (60 and 85). Self-contained, so the Panel can inline it.
+ * WHY: a window past its reset time still counts: the numbers are read again before a spend (ADR-0072).
+ * Self-contained, because the Panel inlines this function's source.
  */
 export function limitResetOffer(
   quota:
@@ -208,14 +163,12 @@ export function limitResetOffer(
   return tight.length || expiring ? { tight, expiring } : null
 }
 
-/** The warning level of a used percent; `long` for a Long Window, which warns later (spec §3.26). */
 export function quotaLevel(usedPercent: number, long = false): QuotaLevel {
   if (usedPercent >= (long ? QUOTA_LONG_FAIL_PERCENT : QUOTA_FAIL_PERCENT)) return 'fail'
   if (usedPercent >= (long ? QUOTA_LONG_WARN_PERCENT : QUOTA_WARN_PERCENT)) return 'warn'
   return 'ok'
 }
 
-/** One window's warning level by its own kind: a Short Window warns at 60/85, a Long Window at 85/95. */
 export function windowLevel(w: { label?: string; windowMinutes?: number; usedPercent: number }): QuotaLevel {
   return quotaLevel(w.usedPercent, isLongWindow(w))
 }
@@ -226,11 +179,6 @@ export function worseLevel(a: QuotaLevel, b: QuotaLevel): QuotaLevel {
   return LEVEL_RANK[b] > LEVEL_RANK[a] ? b : a
 }
 
-/**
- * The window that runs out first relative to its own kind: the highest used percent over that window's red level
- * (85 for a Short Window, 95 for a Long one), the first on a tie. What the menu bar's reset column and title speak
- * about. Undefined without windows.
- */
 export function bindingWindow<W extends { label?: string; windowMinutes?: number; usedPercent: number }>(
   windows: readonly W[],
 ): W | undefined {
@@ -246,11 +194,6 @@ export function bindingWindow<W extends { label?: string; windowMinutes?: number
   return best
 }
 
-/**
- * Limit Use: how close an Account is to being full, as the percent of its own Takeover Limit that its closest window
- * has used (a weekly window at 87% under a limit of 95 is 91.6; a 5-hour window at 43% under 85 is 50.6), with that
- * window. Null when the Account has no Quota. A Handoff ranks ready Accounts by it, lowest first (spec §3.13).
- */
 export function limitUse(
   quota: QuotaResult | undefined,
   now: Date,
@@ -302,12 +245,7 @@ export function matchesQuotaWindow(w: { name?: string }, quotaGroup?: string): b
   return typeof w.name === 'string' && w.name.trim().toLowerCase() === wanted
 }
 
-/**
- * Quota Pressure: the used percent of the fullest window that has not reset yet (0 when all have reset),
- * or null when the Account has no Quota. A window with a `name` covers only some models and never counts unless
- * `quotaGroup` selects that group (spec §3.26, ADR-0091). The Panel keeps its own copy (`quotaPressure` in
- * page-logic.ts, -1 for null) because page-logic helpers must be self-contained; a test keeps the two equal.
- */
+/** WHY: a window with a `name` covers only some models, so it counts only when `quotaGroup` selects it. */
 export function quotaPressure(quota: QuotaResult | undefined, now: Date, quotaGroup?: string): number | null {
   const windows = openWindows(quota, now, quotaGroup)
   if (windows === null) return null
@@ -316,10 +254,6 @@ export function quotaPressure(quota: QuotaResult | undefined, now: Date, quotaGr
   return max
 }
 
-/**
- * The windows that count toward Quota Pressure and have not reset, with `usedPercent` clamped to 0–100; null when
- * the Account has no Quota or no window that counts (spec §3.26, ADR-0091).
- */
 export function openWindows(
   quota: QuotaResult | undefined,
   now: Date,

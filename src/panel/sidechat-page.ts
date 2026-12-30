@@ -1,5 +1,3 @@
-// Pure helpers of the Side Chat view (spec §3.64, ADR-0150), copied into the page script like page-logic.ts.
-
 /**
  * WHY: Where the finished part of a streamed Markdown text ends: after its last blank line outside a code fence. Every
  * block mdBlocks() makes ends at such a line, so only the text after it can still change its meaning.
@@ -43,10 +41,6 @@ export function sideMark(
   return side?.ended?.some((e) => seen[e.chat] !== e.turn) ? 'new' : ''
 }
 
-/**
- * WHY: What a list may change on the page: only the tabs that are as they were when it was asked for. A question asked
- * or a tab closed since then is newer than the list.
- */
 export function sideMerge(
   now: readonly { id: string; rev: number }[],
   then: Readonly<Record<string, number>>,
@@ -71,12 +65,10 @@ interface Answers extends Service {
   canAnswer: boolean
 }
 
-/** WHY: ADR-0150: an Account with its own key belongs to the service set up there, whatever its tool is. */
 export function sideCompany(x: Service): string {
   return x.known === false ? `? ${x.ref}` : x.api ? `api ${x.ref}` : x.family
 }
 
-/** WHY: ADR-0150: who answers: the user's choice for this very service, else sideby's proposal, else nobody. */
 export function sideAnswerer<A extends Answers, P extends { account: string }>(
   data: { accounts: readonly A[]; source: Service; next?: string },
   picks: ReadonlyMap<string, P>,
@@ -88,10 +80,6 @@ export function sideAnswerer<A extends Answers, P extends { account: string }>(
   return a ? { a } : null
 }
 
-/**
- * ADR-0156: how much of the session the next answer reads: what the user chose on this page, else what sideby would do
- * unasked. A user who picked who answers gets that, which only the excerpt can follow.
- */
 export function sideRead(
   data: { whole?: { can: boolean }; read?: string },
   chosen: string,
@@ -110,10 +98,6 @@ interface Shown {
   effort: string
 }
 
-/**
- * WHY: ADR-0150: whether what would answer `now` is what stood on the screen at the click. With nobody there, only the
- * service that sees the session already needs no look first.
- */
 export function sideSame(shown: Shown | null, now: Shown): boolean {
   if (!shown) return now.service === now.source
   const all = (x: Shown) =>
@@ -121,7 +105,6 @@ export function sideSame(shown: Shown | null, now: Shown): boolean {
   return all(shown) === all(now)
 }
 
-/** WHY: ADR-0150: one tab and one place in the answer per chat: a list can bring a chat before `ask` names it. */
 export function sideJoin<
   T extends { id: string },
   X extends { id: string | null; turns: T[]; cursor: string },
@@ -142,20 +125,17 @@ export function sideJoin<
   }
 }
 
-/** WHY: A model is only ever asked with an effort it has: the one in use, else its lowest, else none. */
 export function sideEffort(has: readonly string[], now: string): string {
   if (has.includes(now)) return now
   return has.includes('low') ? 'low' : (has[0] ?? '')
 }
 
-/** WHY: Two questions with the same words get a number, in the order of their tabs. */
 export function sideNumbers(titles: readonly string[]): number[] {
   return titles.map((x, i) =>
     titles.filter((y) => y === x).length > 1 ? titles.slice(0, i + 1).filter((y) => y === x).length : 0,
   )
 }
 
-/** ADR-0150, §3.64 item 19: one selected text as it goes into a question: at most 1,000 characters, the cut one ending in `…`. */
 export function sideQuote(text: string): { text: string; cut: boolean } {
   const all = text
     .replace(/\r\n?/g, '\n')
@@ -172,26 +152,16 @@ interface Asked {
   answer: string
 }
 
-/** ADR-0155: the text a conclusion starts from: one answer as it is, several each under its question. */
 export function keptText(turns: readonly Asked[], ids: readonly string[]): string {
   const picked = turns.filter((x) => ids.includes(x.id) && x.answer.trim())
   if (picked.length < 2) return picked.map((x) => x.answer.trim()).join('')
   return picked.map((x) => `**${x.question.replace(/\s+/g, ' ').trim()}**\n\n${x.answer.trim()}`).join('\n\n')
 }
 
-/**
- * ADR-0155: whether the user changed the preview; from then on its words are theirs, and nothing is taken out of it.
- * A draft keeps that as `edited`: words made equal to one answer later are still the user's.
- */
 export function keptEdited(text: string, turns: readonly Asked[], ids: readonly string[]): boolean {
   return text.trim() !== keptText(turns, ids)
 }
 
-/**
- * ADR-0155: the preview after answers were picked or left out. As sideby wrote it, it is written again from the picked
- * ones. An edited one only grows: which answer a passage of it belongs to cannot be told. `put` are the answers that went
- * into it so far; one of them that still stands there is not added twice.
- */
 export function keptNext(
   text: string,
   turns: readonly Asked[],
@@ -212,7 +182,6 @@ export function keptNext(
   return out
 }
 
-/** ADR-0155: the draft of a conclusion after its answers were picked or left out: see `keptNext`. */
 export function keptPick(
   draft: { text: string; turns: readonly string[]; put?: readonly string[]; edited?: boolean },
   turns: readonly Asked[],
@@ -233,10 +202,6 @@ interface Kept {
   keptRev?: number
 }
 
-/**
- * ADR-0155: the conclusion that holds when an answer brings a side chat, by the revision the core counts: whatever was
- * asked for earlier brings back no older one. A list may leave the text out; what is held of the same one stays.
- */
 export function keptNewer<K extends Kept>(
   was: K | undefined,
   now: K,
@@ -249,11 +214,6 @@ export function keptNewer<K extends Kept>(
   return { kept: now.kept ? { ...now.kept, text } : null, keptRev: got }
 }
 
-/**
- * ADR-0156: who a side chat goes on with after its last answer from the whole conversation failed: the Account and model
- * that failed, from the last part, until the user chooses (`chose`: the question that stood last then). It is read from
- * the side chat itself, so it says nothing about another one.
- */
 export function sideFailed<T extends { id: string; error?: { code: string } }>(
   turns: readonly T[] | undefined,
   chose: string | undefined,
@@ -267,10 +227,6 @@ interface Draft<Q> {
   quotes: Q[]
 }
 
-/**
- * ADR-0150, §3.64 item 19: a question that was not sent goes back as it was typed. Quotes alone are a draft too, so what
- * was quoted since then stays beside its own; words typed since then are a question of their own, and stay alone.
- */
 export function sideBackIn<Q extends { text: string }>(box: Draft<Q>, back: Draft<Q> | null): Draft<Q> {
   if (!back || box.text.trim()) return { text: box.text, quotes: box.quotes }
   const since = box.quotes.filter((x) => !back.quotes.some((y) => y.text === x.text))
@@ -295,11 +251,6 @@ interface Who<A> {
   read?: string
 }
 
-/**
- * ADR-0161: who answers the next question, and how: the user's pin, else the session is followed, else nobody. `mine` is what
- * the user chose just now and sideby has not confirmed yet: `pin: null` follows. `failed`: the question whose answer from the
- * whole conversation failed; its Account and model go on from the last part (`fixed`), or nobody does.
- */
 export function sideNext<A extends Row>(
   data: Who<A> | null | undefined,
   mine: { pin?: Pick | null; read?: string } = {},

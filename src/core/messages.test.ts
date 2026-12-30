@@ -1,7 +1,3 @@
-// Messages between Sessions (spec §3.32 step 2): target resolution, the Message file and its screenshots, delivery to
-
-// a fake Claude message socket (a server in the fake HOME's temp folder, never a real session), the socket checks,
-// the read receipt, the sender, and the bypass note. No test looks at the machine's real processes or sessions.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
@@ -54,7 +50,6 @@ function fakeDeps(procs: ProcessInfo[], env: Record<number, Record<string, strin
   }
 }
 
-/** A message socket served in `<fake temp>/cc-socks/<name>.sock`; `got` collects each connection's text. */
 async function socketServer(h: FakeHome, name: string) {
   const root = join(h.home, '..', 'tmp')
   const dir = join(root, 'cc-socks')
@@ -75,7 +70,6 @@ async function socketServer(h: FakeHome, name: string) {
   return { root, dir, path, got, ended, close: () => new Promise<void>((r) => server.close(() => r())) }
 }
 
-/** claude:001 (cc001) runs session A, claude:002 (cc002) runs B; grok:main runs G; pi:main has a guessed session. */
 async function machine(h: FakeHome, sock: string, o: { inbound?: string; twoInB?: boolean } = {}) {
   await h.write('.claude/settings.json', '{}')
   await h.write('.claude-001/settings.json', '{}')
@@ -192,7 +186,6 @@ describe('sideby send', () => {
         line.message.content,
         `sideby message ${r.id} from the user via sideby\nrun the tests\nthen push\nScreenshot: ${r.attachments[0]}`,
       )
-      // The Message file and its screenshot: mode 600 in folders of mode 700, under the target session's folder.
       const state = h.path('.local/state/sideby/messages')
       assert.equal(r.file, join(state, ID_B, basename(r.file)))
       assert.match(basename(r.file), new RegExp(`^\\d{4}-\\d\\d-\\d\\dT\\d\\d-\\d\\d-\\d\\dZ-${r.id}\\.md$`))
@@ -228,14 +221,12 @@ describe('sideby send', () => {
           const procs = await machine(h, s.path, { inbound: 'accept' })
           const rt = await createRuntime({ env: h.env })
           const r = await sendMessage(rt, ID_B, { text: 'hi' }, depsFor(procs, s.root, { selfPid: 6001 }))
-          // The Panel sends as the user, whatever process the server runs under: no sender, no Reply line.
           const user = await sendMessage(
             rt,
             ID_B,
             { text: 'hi', fromUser: true },
             depsFor(procs, s.root, { selfPid: 6001 }),
           )
-          // A sender that is only a guess (pi's newest session) is named, but given no Reply line: it may be another one.
           const guessed = await sendMessage(
             rt,
             ID_B,
@@ -263,7 +254,6 @@ describe('sideby send', () => {
           assert.match(JSON.parse(s.got.pop()!).message.content, / from the user via sideby\n/)
           await s.close()
           assert.equal(r.from, 'cc001 · a · 61230c3d')
-          // A sender sideby knows exactly gets the line to answer with, in the delivered text and the kept file.
           const reply = `Reply: sideby send ${ID_A} "<text>"`
           assert.equal(
             JSON.parse(s.got[0]!).message.content,
@@ -437,7 +427,6 @@ describe('sideby send', () => {
                 e.message,
               ),
           )
-          // `0799` is too short to be an id; `0799701d` names exactly one.
           await assert.rejects(
             sendMessage(rt, '0799', { text: 'x' }, d),
             (e: Error) => (e as UserError).code === 'no-session',
@@ -475,7 +464,6 @@ describe('sideby send', () => {
           assert.equal(r.toAccount, 'grok:main')
           assert.equal(r.handedOverFrom, old)
           assert.equal(r.status, 'paste-needed')
-          // A session named by its own id carries no handedOverFrom.
           const direct = await sendMessage(rt, ID_G, { text: 'y' }, depsFor(procs, s.root))
           assert.equal('handedOverFrom' in direct, false)
         })
@@ -509,7 +497,6 @@ describe('sideby send', () => {
           )
           await s.close()
           assert.equal(s.got.length, 0)
-          // Both are kept all the same.
           assert.match(await fsp.readFile(g.file, 'utf8'), /^# sideby message /)
         })
       },
@@ -570,13 +557,11 @@ describe('sideby send', () => {
       async () => {
         await withFakeHome(async (h) => {
           const s = await socketServer(h, '4102')
-          // A socket nobody listens on any more: rename it away before the server closes (which removes only its name).
           const stale = join(s.dir, 'stale.sock')
           await fsp.rename(s.path, stale)
           await s.close()
           const procs = await machine(h, stale, { inbound: 'accept' })
           const rt = await createRuntime({ env: h.env })
-          // A refused connection may pass: tried three times, 2 s then 4 s apart, before the paste.
           const slept: number[] = []
           const r = await sendMessage(
             rt,
@@ -663,7 +648,6 @@ describe('sideby send', () => {
           )
           assert.equal(half.status, 'unknown')
           assert.equal(writes, 1)
-          // The target's process ended after the first refusal: no second try.
           writes = 0
           let alive = true
           const gone: LiveSessionDeps = {
@@ -731,7 +715,6 @@ describe('the message socket checks', () => {
         await socketProblem(join(elsewhere, '1.sock'), o),
         'its message channel is not in a cc-socks folder (restart the session to fix it)',
       )
-      // Claude Code's per-user fallback folder, `cc-socks-<uid>`, is accepted for this user only.
       if (uid !== undefined) {
         const mine = join(s.root, `cc-socks-${uid}`)
         await fsp.mkdir(mine, { mode: 0o700 })
@@ -759,18 +742,15 @@ describe('the message socket checks', () => {
       await fsp.chmod(s.dir, 0o700)
       await s.close()
 
-      // A server that never reads: the line cannot be written out, so the write gives up after its timeout.
       const held: import('node:net').Socket[] = []
       const quiet = createServer({ pauseOnConnect: true }, (c) => held.push(c))
       const qp = join(s.dir, 'q.sock')
       await new Promise<void>((r) => quiet.listen(qp, r))
       const t0 = Date.now()
-      // The line was handed over before the time ran out, so the outcome is unknown, not a refusal.
       await assert.rejects(
         writeToSocket(qp, messageLine('x'.repeat(16 * 1024 * 1024)), 200),
         (e) => e instanceof UnconfirmedWrite && /did not answer within 0\.2 s/.test(e.message),
       )
-      // A failed check before writing is an ordinary refusal.
       await assert.rejects(
         writeToSocket(
           qp,
@@ -849,7 +829,6 @@ describe('bypass and the read receipt', () => {
         [['delivered', true]],
         'still within the time Claude Code keeps it',
       )
-      // Approved in time: the id shows in the transcript, the Message is read and no longer waits.
       await fsp.appendFile(
         h.path(`.claude-002/projects/-work-b/${ID_B}.jsonl`),
         `${JSON.stringify({ type: 'user', message: { content: deliveredText(held.id, undefined, 'x', []) } })}\n`,
@@ -859,7 +838,6 @@ describe('bypass and the read receipt', () => {
       assert.equal(read.needsApproval, undefined)
     })
     await withFakeHome(async (h) => {
-      // Nobody approved it within 6 minutes: Claude Code dropped it, so the user pastes the line instead.
       const s = await socketServer(h, '4102')
       const procs = await machine(h, s.path)
       const sent = new Date('2026-10-21T10:00:00Z')
@@ -880,7 +858,6 @@ describe('bypass and the read receipt', () => {
       assert.equal(kept.needsApproval, undefined)
     })
     await withFakeHome(async (h) => {
-      // "hold" waits for approval in every session, bypass or not.
       const s = await socketServer(h, '4102')
       const procs = await machine(h, s.path)
       await h.write('.claude-001/settings.json', '{"crossSessionInbound":"hold"}')
@@ -959,7 +936,6 @@ describe('a receipt that cannot be recorded', () => {
       resolveSenderSession(12, procs, sessions, { CODEX_THREAD_ID: second }).from?.sessionId,
       second,
     )
-    // Outside the daemon the variable proves nothing: a plain shell or a Claude started inside Codex inherits it.
     assert.equal(
       resolveSenderSession(30, [proc(30, 'zsh')], sessions, { CODEX_THREAD_ID: second }).from,
       undefined,

@@ -1,7 +1,3 @@
-// Claude Code's Session History (spec §3.33): one `projects/<encoded cwd>/<id>.jsonl` per Session, written by Claude
-// Code itself (tried with Claude Code 2.1.304 on 2026-10-20), and `<id>/subagents/agent-*.jsonl` for the subagents
-// that Session started. The folder name is only an encoding of the working directory and may be cut, so the
-// directory is taken from the records' `cwd`, never decoded from the name.
 import { statSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { mapLimit } from '../../core/live-sessions-procs.ts'
@@ -37,7 +33,6 @@ interface CachedSubDir {
   files: string[]
 }
 
-// WHY: bounded dir-mtime cache skips redundant readdir calls on large accounts during repeated Panel syncs.
 const projDirCache = new Map<string, CachedProjectDir>()
 const subDirCache = new Map<string, CachedSubDir>()
 
@@ -58,15 +53,12 @@ function setBounded<K, V>(map: Map<K, V>, key: K, val: V, max: number): void {
   map.set(key, val)
 }
 
-// Record types that carry something Session History reads; every other line is skipped before it is parsed.
 const TYPE_KEY = Buffer.from('"type":"')
 const TYPE_USER = Buffer.from('user"')
 const TYPE_ASSISTANT = Buffer.from('assistant"')
 const TYPE_AI_TITLE = Buffer.from('ai-title"')
 const TYPE_CUSTOM_TITLE = Buffer.from('custom-title"')
 const TYPE_SUMMARY = Buffer.from('summary"')
-// A tool's result comes back as a `user` record with this key; it is never read, so its (often huge) line is not
-// parsed. Inside a message's text the key would be escaped and does not match.
 const TOOL_RESULT_BUF = Buffer.from('"toolUseResult"')
 const TOOL_USE_BUF = Buffer.from('"tool_use"')
 const TOOL_RESULT_BLOCK_BUF = Buffer.from('"tool_result"')
@@ -101,7 +93,6 @@ const keepClaudeMessages = (b: Buffer): boolean =>
 const keepClaudeTool = (b: Buffer): boolean =>
   hasClaudeType(b, false) && (b.indexOf(TOOL_USE_BUF) !== -1 || b.indexOf(TOOL_RESULT_BLOCK_BUF) !== -1)
 
-/** The text a person typed in a `user` record, or '' for tool results, meta and injected turns. */
 function userText(rec: Record<string, unknown>): string {
   if (rec.isMeta === true || rec.isCompactSummary === true || rec.isVisibleInTranscriptOnly === true)
     return ''
@@ -129,7 +120,6 @@ export const claudeHistory: HistoryReader = {
     const projects = join(account.dir, 'projects')
     const projDirs = (await dirEntries(projects)).filter((p) => p.isDirectory())
     const useCache = projDirs.length > SMALL_PROJ_LIMIT
-    // WHY: read project folders and stat session logs with bounded concurrency tuned to libuv's threadpool without probing memory dirs.
     const perProject = await mapLimit(projDirs, 8, async (p) => {
       const dir = join(projects, p.name)
       let sessionFiles: string[]
@@ -219,7 +209,6 @@ export const claudeHistory: HistoryReader = {
         else if (type === 'ai-title') aiTitle = str(rec.aiTitle) ?? aiTitle
         else if (type === 'summary') summary = str(rec.summary) ?? summary
         if (type !== 'user' && type !== 'assistant') return
-        // A subagent's own file is all sidechain; in the main file a sidechain line belongs to a subagent.
         if (!sub && rec.isSidechain === true) return
         if (!sub && !sessionId) sessionId = str(rec.sessionId)
         cwd ??= str(rec.cwd)
@@ -272,7 +261,6 @@ export const claudeHistory: HistoryReader = {
   },
 
   async *messages(path, start) {
-    // As in parse(): a subagent's own file is all sidechain, and in the main file a sidechain line is a subagent's.
     const sub = basename(dirname(path)) === 'subagents'
     for await (const line of fileLines(path, keepClaudeMessages, start)) {
       const rec = parseRecord(line)
@@ -280,8 +268,6 @@ export const claudeHistory: HistoryReader = {
       const at = isoTime(rec.timestamp)
       if (rec.type === 'user') {
         const text = userText(rec)
-        // Who made it, as Claude Code records it (seen in 2.1.312 to 2.1.325): `human` for a person, else a notification
-        // or a peer's message.
         const origin = str((rec.origin as { kind?: unknown } | undefined)?.kind)
         if (text)
           yield {

@@ -1,5 +1,3 @@
-// WHY: ADR-0109, spec §3.52. One answer to "does this Host show the output speed?" for `sideby speed`, the Panel and
-// the skill: Claude Code and pi through what sideby loads when it starts them, Grok Build through its status line.
 import type { SpeedAccountPlan, SpeedPlan } from './speed-grok.ts'
 
 export type SpeedHostStatus = 'on' | 'off' | 'partly' | 'unsupported'
@@ -8,10 +6,8 @@ export interface SpeedHost {
   family: string
   title: string
   status: SpeedHostStatus
-  /** One sentence: where the speed shows, or what to do next. */
   how: string
   accounts?: SpeedAccountPlan[]
-  /** Grok Build: why setup cannot run now (for example `sideby` missing from PATH). */
   problem?: string
 }
 
@@ -47,8 +43,7 @@ export async function speedOverview(opts: {
       const plan = await opts.grokPlan()
       const on = plan.accounts.filter((a) => a.status === 'on').length
       const off = plan.accounts.filter((a) => a.status === 'off').length
-      // WHY: an Account that keeps its own status line (`taken`) or waits on a fix (`blocked`) is not left undone by
-      // setup, so it never makes Grok look half set up; its own row says why it shows no speed.
+      // WHY: `taken` and `blocked` Accounts are nothing setup left undone, so they never count as `partly`.
       const status: SpeedHostStatus = !on ? 'off' : off ? 'partly' : 'on'
       hosts.push({
         ...base,

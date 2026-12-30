@@ -40,9 +40,7 @@ interface Call {
 interface Fake {
   calls: Call[]
   deps: Partial<DesktopDeps>
-  /** `ps -axo pid=,command=` lines. */
   procs: string[]
-  /** What the activation script prints. */
   activate: string
   mdfind: string
   openCode: number
@@ -77,7 +75,6 @@ function fakeDeps(appDirs: string[], platform: NodeJS.Platform = 'darwin'): Fake
 
 const SUPPORT = 'Library/Application Support'
 
-/** Main and `work` / `work2` accounts of claude and codex, a claude API account, grok main and `lab`, and pi. */
 async function seed(h: FakeHome) {
   await h.write('.claude/settings.json', '{}\n')
   await h.write('.claude/.claude.json', '{"oauthAccount":{}}\n', 0o600)
@@ -169,7 +166,6 @@ describe('sideby desktop: launching', () => {
       )
       assert.equal(call!.env?.HOME, h.home)
       assert.equal((await stat(data)).mode & 0o777, 0o700)
-      // The MCP config links to the Main Account's default App Data.
       assert.deepEqual(r.linked, ['claude_desktop_config.json'])
       assert.equal(
         await readlink(join(data, 'claude_desktop_config.json')),
@@ -222,7 +218,6 @@ describe('sideby desktop: launching', () => {
       await openDesktopApp(rt, 'claude:main')
       const after = await Promise.all(dirs.map((d) => snapshot(h.path(d))))
       for (const [i, d] of dirs.entries()) assert.deepEqual(diffSnapshots(before[i]!, after[i]!), [], d)
-      // The only new entries in HOME are the app data folders.
       assert.deepEqual(diffSnapshots(home, await snapshot(h.home)), [
         `${SUPPORT}/sideby`,
         `${SUPPORT}/sideby/claude`,
@@ -248,7 +243,6 @@ describe('sideby desktop: one instance per account', () => {
       assert.equal(map.has('claude:deepseek'), false, 'API accounts get no desktop app')
       assert.equal(map.has('grok:lab'), false, 'Grok Bot windows are App Profiles, not a grok desktop app')
       assert.equal(map.has('pi:main'), false, 'a family without a desktop app gets none')
-      // Listing never asks Spotlight.
       assert.equal(fake.calls.filter((c) => c.cmd === '/usr/bin/mdfind').length, 0)
       const work = (await rt.accounts()).find((x) => x.ref === 'claude:work')!
       fake.procs = [`  501 /Apps/Claude Beta.app/Contents/MacOS/Claude --user-data-dir=${data}`]
@@ -333,7 +327,6 @@ describe('sideby desktop: claude_desktop_config.json', () => {
     await withFakeHome(async (h) => {
       const { rt } = await setup(h)
       await writeFile(join(h.home, SUPPORT, 'Claude/claude_desktop_config.json'), '{}\n')
-      // App Data already used by the app: not new, so no link and no first-sign-in notice.
       await h.write(`${SUPPORT}/sideby/claude/work/Preferences`, '{}\n')
       const r = await openDesktopApp(rt, 'claude:work')
       assert.deepEqual(r.linked, [])
@@ -345,7 +338,6 @@ describe('sideby desktop: claude_desktop_config.json', () => {
     await withFakeHome(async (h) => {
       const { rt } = await setup(h)
       const file = `${SUPPORT}/sideby/claude/work/claude_desktop_config.json`
-      // Claude Desktop replaces the link with its own file when it saves its preferences.
       await h.write(file, '{"preferences":{"own":true},"mcpServers":{}}\n')
       const before = await snapshot(h.home)
       assert.deepEqual(await checkAppData(rt.plugins, h.home, await rt.resolve('claude:work')), [])
@@ -428,12 +420,10 @@ describe('sideby desktop: claude_desktop_config.json', () => {
   it('doctor merges the app data checks, applies their fixes, keeps them out of shared.total and never replaces a real file the app wrote', async () => {
     await withFakeHome(async (h) => {
       const { rt } = await setup(h)
-      // claude:work: a real file where the link belongs; claude:work2: nothing there yet.
       await h.write(`${SUPPORT}/sideby/claude/work/claude_desktop_config.json`, '{"own":true}\n')
       const plain = await rt.doctor({ target: 'claude:work2' })
       await h.mkdir(`${SUPPORT}/sideby/claude/work2`)
       const report = await rt.doctor({ target: 'claude', fix: true })
-      // Its mcpServers match the main account's, so the app's own copy is fine.
       const work = report.accounts.find((a) => a.ref === 'claude:work')!
       assert.equal(
         work.findings.some((x) => x.item.startsWith('app-data/')),

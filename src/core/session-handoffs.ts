@@ -8,26 +8,21 @@ import { join } from 'node:path'
 import { cleanHandoffTitle, type LiveTitleSource, pickDisplayTitle, safeArgTitle } from './handoff-title.ts'
 import { referenceText, sessionLabel } from './live-sessions-format.ts'
 
-/** One hop of a chain: its session, when it started, and any initial `--name` title sideby injected (ADR-0121). */
 export interface HandoffHop {
   sessionId: string
-  /** Milliseconds since the epoch, from the run id's base36 time; 0 when it has none. */
   at: number
   /** Initial `--name` title sideby passed to this hop so unchanged injections are told apart from `/rename` (ADR-0121). */
   injectedTitle?: string
   /** Transcript path recorded in `run-<id>.json`, validated inside an Account root before reading (ADR-0121). */
   transcriptPath?: string
-  /** Account ref of the opening hop (`hops[0].ref` in `chain.json`), when recorded (ADR-0121). */
   accountRef?: string
 }
 
-/** The hops of one chain, oldest first, plus its optional canonical task title and directory name (ADR-0121). */
 export type HandoffChain = readonly HandoffHop[] & {
   readonly title?: string
   readonly dirName?: string
 }
 
-/** A run file bigger than this is not a hop sideby wrote; it is skipped. */
 const RUN_MAX_BYTES = 256 * 1024
 const RUN_FILE = /^run-.+\.json$/
 const READ_CONCURRENCY = 16
@@ -116,13 +111,11 @@ async function readChainMeta(
   }
 }
 
-/** The time a run id starts with (`<base36 ms>-<hex>`, `newId` in handoff-chain.ts); 0 when it has none. */
 function runTime(name: string): number {
   const t = Number.parseInt(name.slice('run-'.length).split('-')[0] ?? '', 36)
   return Number.isFinite(t) ? t : 0
 }
 
-/** Every Handoff chain under `<stateDir>/handoffs`, each its hops in run-id order; links are not followed. */
 export async function readHandoffChains(stateDir: string): Promise<HandoffChain[]> {
   const root = join(stateDir, 'handoffs')
   // WHY: Dirent.isDirectory() returns false for symlinks, saving one lstat per chain dir while keeping no-follow safety.
@@ -193,7 +186,6 @@ export async function readHandoffChains(stateDir: string): Promise<HandoffChain[
         const runId = runName.slice('run-'.length, -'.json'.length)
         const injectedTitle = meta.injectedByRun.get(runId)
         const prev = hops[hops.length - 1]
-        // A session that keeps its hop over two run files (a resumed wait) is one hop.
         if (info.sessionId !== prev?.sessionId) {
           hops.push({
             sessionId: info.sessionId,
@@ -227,10 +219,6 @@ export async function readHandoffChains(stateDir: string): Promise<HandoffChain[
   return perDir.filter((c): c is HandoffChain => c !== undefined)
 }
 
-/**
- * The hops on one side of `sessionId`, following every chain that holds it and, through them, the chains of those
- * hops (a session resumed and handed over again starts a new chain). Each session once, at its latest hop time.
- */
 function reach(chains: readonly HandoffChain[], sessionId: string, side: 'before' | 'after'): HandoffHop[] {
   const found = new Map<string, number>()
   const todo = [sessionId]
@@ -248,16 +236,11 @@ function reach(chains: readonly HandoffChain[], sessionId: string, side: 'before
   return [...found].map(([id, at]) => ({ sessionId: id, at }))
 }
 
-/** The session ids the task passed through before `sessionId`, oldest first; undefined when no chain led to it. */
 export function earlierHops(chains: readonly HandoffChain[], sessionId: string): string[] | undefined {
   const hops = reach(chains, sessionId, 'before').sort((a, b) => a.at - b.at)
   return hops.length ? hops.map((h) => h.sessionId) : undefined
 }
 
-/**
- * The latest canonical task title stored on any chain leading to `sessionId` (ADR-0121).
- * Walks backward through transitive chains so a resumed-and-handed-over session inherits the task title too.
- */
 export function chainTitleFor(chains: readonly HandoffChain[], sessionId: string): string | undefined {
   const seen = new Map<string, number>([[sessionId, Number.POSITIVE_INFINITY]])
   const todo: { id: string; maxAt: number }[] = [{ id: sessionId, maxAt: Number.POSITIVE_INFINITY }]
@@ -284,7 +267,6 @@ export function chainTitleFor(chains: readonly HandoffChain[], sessionId: string
   return best?.title
 }
 
-/** The initial `--name` title sideby injected for `sessionId`, when known (ADR-0121). */
 export function injectedTitleFor(chains: readonly HandoffChain[], sessionId: string): string | undefined {
   let best: { title: string; at: number } | undefined
   for (const chain of chains) {
@@ -346,10 +328,6 @@ export function earliestAncestorHop(
   return earliest
 }
 
-/**
- * The same Sessions, each with `handedOverFrom` where a Handoff chain led to it, and with its title/label/reference
- * showing the chain's canonical task title unless the user renamed this hop (ADR-0057, ADR-0121).
- */
 export function withHandoffs<T extends { sessionId: string }>(
   chains: readonly HandoffChain[],
   sessions: readonly T[],
@@ -404,7 +382,6 @@ export function withHandoffs<T extends { sessionId: string }>(
   })
 }
 
-/** The full session ids in any chain that `target` names: the id itself, or its first 8 or more characters. */
 export function chainIdsMatching(chains: readonly HandoffChain[], target: string): string[] {
   const out = new Set<string>()
   for (const chain of chains)
@@ -413,7 +390,6 @@ export function chainIdsMatching(chains: readonly HandoffChain[], target: string
   return [...out]
 }
 
-/** The sessions the task passed to after `sessionId`, across every chain, the newest hop first. */
 export function laterHops(chains: readonly HandoffChain[], sessionId: string): string[] {
   return reach(chains, sessionId, 'after')
     .sort((a, b) => b.at - a.at)

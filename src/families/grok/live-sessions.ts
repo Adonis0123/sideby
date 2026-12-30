@@ -1,6 +1,3 @@
-// Grok Build's Live Sessions (spec §3.32): `<dir>/active_sessions.json` lists each running session with its pid and
-// the process start time in microseconds (tried with Grok Build on 2026-10-20). The title is Grok's own
-// `generated_title` from the session's `summary.json`.
 import { readdir, readFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { lstatOrNull, readRegularFile, realpathOrNull } from '../../core/fs-safe.ts'
@@ -13,7 +10,6 @@ const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v 
 const isSafeId = (id: string | undefined): id is string =>
   Boolean(id && !/[/\\]/.test(id) && id !== '.' && id !== '..')
 
-/** A session's own directory: `sessions/<encoded cwd>/<id>/`. */
 export const grokSessionDir = (dir: string, cwd: string, id: string): string =>
   join(dir, 'sessions', encodeURIComponent(cwd), id)
 
@@ -39,7 +35,6 @@ async function summaryOf(
   }
 }
 
-/** Extracts Grok Build's session title and whether `/rename` pinned it manually (`title_is_manual`). */
 export function grokTitleFromSummary(
   summary: Record<string, unknown>,
   opts?: { raw?: boolean },
@@ -57,7 +52,6 @@ export function grokTitleFromSummary(
   return title ? { title, titleFrom: 'host' } : {}
 }
 
-/** Reads one Grok Build session's title and source from its `summary.json`, falling back across cwd buckets when `--cwd` changed. */
 export async function grokSessionTitle(
   accountDir: string,
   cwd: string,
@@ -76,9 +70,7 @@ export async function grokSessionTitle(
       const found = await summaryOf(join(accountDir, 'sessions', entry.name, sessionId), rootReal)
       if (Object.keys(found).length > 0) return grokTitleFromSummary(found, opts)
     }
-  } catch {
-    // sessions dir absent or unreadable
-  }
+  } catch {}
   return {}
 }
 
@@ -110,7 +102,6 @@ export const grokLiveSessions: LiveSessionReader = {
       if (!sessionId || pid === undefined) continue
       const proc = await procs.get(pid)
       if (!proc) continue
-      // The pid may have been reused since; without a start time the entry cannot be tied to this process.
       if (typeof e.pid_start !== 'number' || !Number.isFinite(e.pid_start)) {
         problems.push(
           `${account.ref}: an entry of ${file} has no start time, so sideby cannot tell whether process ${pid} still runs session ${sessionId.slice(0, 8)} and leaves it out; Grok Build writes it again when the session restarts`,
@@ -127,7 +118,6 @@ export const grokLiveSessions: LiveSessionReader = {
     }
     if (!matched.length) return []
     const sessionsRootReal = await realpathOrNull(join(account.dir, 'sessions'))
-    // WHY: resolve per-session summary.json and transcript stat concurrently across active Grok sessions.
     return mapLimit(matched, 16, async ({ sessionId, pid, cwd, opened }): Promise<RawLiveSession> => {
       const sessionDir = cwd && isSafeId(sessionId) ? grokSessionDir(account.dir, cwd, sessionId) : undefined
       const transcriptCandidate = sessionDir ? join(sessionDir, 'chat_history.jsonl') : undefined

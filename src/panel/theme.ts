@@ -1,6 +1,3 @@
-// Host theming for the Panel page: a typed set of tokens that become CSS custom properties inside the page's
-// nonce'd <style>, so an embedding host can match its own look without loosening the CSP.
-
 /** Values for the Panel's design tokens. Every value is one CSS value, such as `#3f8fc4`, `14px` or a font stack. */
 export interface PanelThemeTokens {
   // Type
@@ -117,7 +114,6 @@ export interface PanelTheme {
   dark?: PanelThemeTokens
 }
 
-/** Token name to the CSS custom property the page reads. */
 export const THEME_TOKENS: Record<keyof PanelThemeTokens, string> = {
   font: '--font',
   monoFont: '--mono',
@@ -182,22 +178,19 @@ export const THEME_TOKENS: Record<keyof PanelThemeTokens, string> = {
   gutter: '--gutter',
 }
 
-/** A theme checked and turned into CSS declarations, ready for the page. */
 export interface ResolvedTheme {
   colorScheme: 'auto' | 'light' | 'dark'
   header: 'plain' | 'bar'
-  /** `--name: value` declarations. */
   light: string[]
   dark: string[]
 }
 
 export const MAX_THEME_VALUE = 200
-// Letters, digits, spaces and the punctuation CSS values need (`#`, `%`, `(`, `)`, `,`, `.`, `+`, `-`, `/`, quotes, `_`).
+// WHY: Letters, digits, spaces and the punctuation CSS values need (`#`, `%`, `(`, `)`, `,`, `.`, `+`, `-`, `/`, quotes, `_`).
 // Nothing that ends a declaration, a block or the <style> element (`;`, `{`, `}`, `<`), no escapes (`\`), no comments (`*`)
 // and no `:`, so no URL scheme either.
 const VALUE_RE = /^[A-Za-z0-9 #%(),.+\-/'"_]+$/
 
-/** Why a theme value is unsafe or malformed, or null when it can go into the style block as is. */
 export function themeValueProblem(value: unknown): string | null {
   if (typeof value !== 'string') return 'must be a string'
   if (!value.trim()) return 'must not be empty'
@@ -234,7 +227,6 @@ function declarations(tokens: unknown, where: string): string[] {
   return out
 }
 
-/** Checks a host theme and turns it into CSS declarations. Throws a TypeError that names the bad token. */
 export function resolveTheme(theme: PanelTheme | undefined): ResolvedTheme {
   if (theme === undefined) return { colorScheme: 'auto', header: 'plain', light: [], dark: [] }
   if (typeof theme !== 'object' || theme === null || Array.isArray(theme))

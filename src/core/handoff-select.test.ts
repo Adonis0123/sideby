@@ -1,4 +1,3 @@
-// Picking the next Account of an Auto Handoff (spec §3.17 "选号").
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import type { QuotaResult } from '../types.ts'
@@ -485,7 +484,6 @@ describe('selectNext', () => {
       'without to, a used Account is left out',
     )
     assert.deepEqual(selectNext({ ...base, candidates, to: 'cc008' }), pick('claude:008'))
-    // The origin about to reset would mean wait; the user named an Account, so that applies only without to.
     const resetting = acct('claude:001', { quota: quota(96, 10) })
     assert.deepEqual(
       selectNext({ ...base, origin: resetting, candidates, to: 'claude:008' }),
@@ -540,7 +538,6 @@ describe('sameOrganization', () => {
     assert.deepEqual(d.kind === 'pick' && d.skipped, [
       { ref: 'claude:main', reason: 'same login as claude:001, so it shares the same quota' },
     ])
-    // Only the same login in the order: no account may take over, and the reason names it.
     const only = selectNext({
       origin: from,
       candidates: [from, { ...main, quota: quota(10) }],
@@ -555,7 +552,6 @@ describe('sameOrganization', () => {
     })
     assert.equal(only.kind, 'none')
     assert.equal(only.kind === 'none' && only.skipped?.[0]?.ref, 'claude:main')
-    // By pressure as well: main has room on paper, but it is the same quota.
     const byPressure = selectNext({
       origin: from,
       candidates: [from, { ...main, quota: quota(10) }, acct('claude:002', { quota: quota(40) })],
@@ -618,13 +614,10 @@ describe('selectNext and an Expired Login (ADR-0071)', () => {
       selectNext({ ...base, candidates: room, used: [{ ...hop, resetUsed: true }] }),
       pick('claude:002'),
     )
-    // The read after the spend still shows it over the Takeover Limit (the reset restored another window): out.
     const full = [acct('claude:002', { quota: quota(97, 180) })]
     assert.equal(selectNext({ ...base, candidates: full, used: [{ ...hop, resetUsed: true }] }).kind, 'none')
-    // No Quota data is a guess, not room.
     const blind = [acct('claude:002', { quota: { status: 'unavailable', reason: 'no-session' } })]
     assert.equal(selectNext({ ...base, candidates: blind, used: [{ ...hop, resetUsed: true }] }).kind, 'none')
-    // The origin never comes back to itself, spend or not.
     assert.equal(
       selectNext({
         ...base,

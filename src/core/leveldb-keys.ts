@@ -1,11 +1,8 @@
-// Reads the key names of a Chrome Local Storage LevelDB directory, read-only (spec §3.24, ADR-0023). Only keys are
-// kept: a value's bytes are stepped over and never turned into text, compared or returned. A table block is Snappy
-// compressed as a whole, keys and values together, so it is decompressed into a buffer that is dropped after its keys
-// are taken. Nothing is written, locked or copied; a record cut short (Chrome writing while we read) is skipped.
+// WHY: ADR-0023. Values may be private: step over their bytes, never decode, compare or return them.
+// Nothing is written, locked or copied; a record cut short (Chrome writing while we read) is skipped.
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 
-/** Files larger than this are skipped and reported. */
 export const MAX_LEVELDB_FILE = 64 * 1024 * 1024
 
 class Cut extends Error {}
@@ -22,7 +19,6 @@ function varint(buf: Uint8Array, pos: number): [number, number] {
   throw new Cut()
 }
 
-/** Snappy raw-format decompression (https://github.com/google/snappy/blob/main/format_description.txt). */
 export function snappyDecompress(src: Uint8Array): Uint8Array {
   const [len, start] = varint(src, 0)
   if (len > MAX_LEVELDB_FILE) throw new Cut()
@@ -69,7 +65,6 @@ export function snappyDecompress(src: Uint8Array): Uint8Array {
   return out
 }
 
-/** The newest state of one user key: its sequence number and whether it still holds a value. */
 interface KeyState {
   seq: number
   live: boolean
@@ -77,7 +72,6 @@ interface KeyState {
 
 type Sink = (key: Uint8Array, seq: number, live: boolean) => void
 
-/** A `.log` file: 32 KiB blocks of records that together form WriteBatches. */
 function readLog(buf: Uint8Array, sink: Sink): void {
   const BLOCK = 32768
   const parts: Uint8Array[] = []
@@ -139,7 +133,6 @@ function batch(b: Uint8Array, sink: Sink): void {
   }
 }
 
-/** One block of a table: prefix-compressed entries, then the restart array. Calls `each` with key and value range. */
 function blockEntries(
   block: Uint8Array,
   each: (key: Uint8Array, valueStart: number, valueEnd: number) => void,
@@ -189,10 +182,7 @@ function startsWithBytes(key: Uint8Array, prefix: Uint8Array): boolean {
   return true
 }
 
-/**
- * WHY: LevelDB data blocks are sorted by user key and bounded by `(prevSep, sep]`; skip decompressing any block
- * whose key range cannot overlap any requested origin prefix (skips ~99% of blocks in real Chrome profiles).
- */
+// WHY: LevelDB data blocks are sorted by user key, and a block's keys lie in `(prevSep, sep]`.
 function blockMayMatchPrefixes(
   prevSep: Uint8Array | null,
   sep: Uint8Array,
@@ -205,7 +195,6 @@ function blockMayMatchPrefixes(
   return false
 }
 
-/** A `.ldb` (or `.sst`) table: footer → index block → data blocks. Only internal keys are taken from data blocks. */
 function readTable(buf: Uint8Array, sink: Sink, prefixes?: readonly Uint8Array[]): void {
   if (buf.length < 48) return
   const footer = buf.subarray(buf.length - 48)
@@ -237,7 +226,6 @@ function readTable(buf: Uint8Array, sink: Sink, prefixes?: readonly Uint8Array[]
     blockEntries(block, (ikey) => {
       const n = ikey.length
       if (n < 8) return
-      // WHY: decode the 8-byte little-endian LevelDB tag inline instead of allocating a DataView per key.
       const k = n - 8
       const lo =
         ((ikey[k] as number) |
@@ -260,11 +248,6 @@ function readTable(buf: Uint8Array, sink: Sink, prefixes?: readonly Uint8Array[]
 const latin1 = new TextDecoder('latin1')
 const utf16 = new TextDecoder('utf-16le')
 
-/**
- * The Local Storage key names of `origins` (`https://claude.ai`), from a `Local Storage/leveldb` directory. A key
- * deleted later is left out. `changedAt` is the newest modification time of the files read. Files that are too large
- * or unreadable go to `problems` (their name only).
- */
 export async function localStorageKeys(
   dir: string,
   origins: readonly string[],
@@ -311,7 +294,6 @@ export async function localStorageKeys(
         continue
       }
       changedAt = Math.max(changedAt ?? 0, st.mtimeMs)
-      // WHY: Node Buffer is already a Uint8Array; pass directly without copying the whole LevelDB file.
       const buf = await readFile(file)
       try {
         if (table) readTable(buf, sink, prefixes)

@@ -5,7 +5,6 @@ import { type MenubarFamilyInput, menubarSnapshot } from './snapshot.ts'
 
 const NOW = new Date('2026-12-30T12:00:00.000Z')
 
-/** One Family with one Account, read `hours` ago; `error` when its last check failed. */
 function family(id: string, usedPercent: number, hours: number, error?: string): MenubarFamilyInput {
   const ref = `${id}:work`
   const window = { label: '7d', windowMinutes: 10080, usedPercent, resetsAt: '2027-01-03T12:00:00.000Z' }
@@ -48,11 +47,9 @@ test('an account whose checks fail speaks on its own row and leaves the card to 
   assert.equal(row.bars, null, 'day-old bars are not shown')
   assert.ok(row.tip.includes(why), 'its hover text says what to do')
 
-  // One failed check minutes after a good one leaves the warning on.
   assert.equal(menubarSnapshot([good, family('grok', 99, 0.3, why)], NOW, 'en').title, 'grok 99%')
   assert.ok(menubarSnapshot([family('grok', 99, 2, why)], NOW, 'en').sections[0]!.rows[0]!.bars)
   assert.equal(menubarSnapshot([family('grok', 99, 48, why)], NOW, 'en').card?.status, 'Quota cannot be read')
-  // An old reading a check can mend still says so.
   assert.equal(
     menubarSnapshot([good, family('grok', 10, 48)], NOW, 'en').card?.status,
     'Quota needs refreshing',

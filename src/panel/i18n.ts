@@ -1,7 +1,3 @@
-// Panel text in English and Chinese. Only the page's own words: messages from the server (errors, Findings,
-// next steps) stay as the server wrote them. `{name}` is a placeholder; keys ending in `.one` / `.other` are
-// chosen by count (Chinese uses the same text for both).
-
 export type PanelLang = 'en' | 'zh'
 
 const en = {
@@ -1773,7 +1769,6 @@ const en = {
   'ai.ask.restart': 'Restart my idle Claude sessions so they load the new plugin.',
   'ai.ask.send': 'Tell cc002 to run the tests again and send me the result.',
   'ai.ask.inbound': 'Let my Claude sessions get messages without me approving each one.',
-  // Side chats (spec §3.64, ADR-0150).
   'sc.ask': 'Side chat',
   'sc.askLabel': 'Side chat about {label}, without interrupting it',
   'sc.askBusy': 'Side chat: writing an answer',
@@ -4751,7 +4746,6 @@ const zh: Record<MessageKey, string> = {
   'ai.ask.restart': '把空闲的 Claude 会话都重启一下，让新插件生效。',
   'ai.ask.send': '告诉 cc002 再跑一遍测试，把结果发给我。',
   'ai.ask.inbound': '让我的 Claude 会话直接收消息，不用每条都批准。',
-  // Side chats (spec §3.64, ADR-0150).
   'sc.ask': '侧聊',
   'sc.askLabel': '就 {label} 开侧聊，不打断它',
   'sc.askBusy': '侧聊正在回答',

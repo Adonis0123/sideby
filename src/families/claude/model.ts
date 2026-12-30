@@ -20,7 +20,6 @@ async function configured(account: Account, model?: string, lastModel?: string):
     const ms = isObj(s.modelSettings) ? s.modelSettings : {}
     const per = (name?: string) =>
       name && isObj(ms[name]) ? str((ms[name] as Record<string, unknown>).effortLevel) : undefined
-    // The level saved for the model the session will run: the one passed in, else the file's own, else the last one used.
     const effort = per(model ?? m ?? lastModel) ?? str(s.effortLevel)
     return { ...(m ? { model: m } : {}), ...(effort ? { effort } : {}) }
   } catch {

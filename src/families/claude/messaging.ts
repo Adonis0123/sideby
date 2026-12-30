@@ -12,10 +12,8 @@ import { lstatOrNull, realpathOrNull } from '../../core/fs-safe.ts'
 import type { ProcessView } from '../../core/live-sessions-procs.ts'
 import { readSessionRecord, recordRunsOn, sessionRecordPath, tailLinesWith } from './session-files.ts'
 
-/** How long sideby waits for a session's socket to accept the Message. */
 export const DELIVER_TIMEOUT_MS = 3_000
 
-/** The socket path a running session's record names, read from that record only (no other field leaves here). */
 export async function claudeSocketOf(
   accountDir: string,
   pid: number,
@@ -34,7 +32,6 @@ export async function claudeSocketOf(
   return { path }
 }
 
-/** What a checked socket and its folder were on disk, to tell later that the path still names the same ones. */
 export interface SocketIdentity {
   dev: number
   ino: number
@@ -44,31 +41,17 @@ export interface SocketIdentity {
   dirUid: number
 }
 
-/**
- * The folders a Claude Code inbox socket's `cc-socks` directory may sit in: `$XDG_RUNTIME_DIR` when set to an
- * absolute path (Claude Code's first choice on Linux and WSL), then the system temp directories.
- */
 export function socketRoots(env: NodeJS.ProcessEnv): string[] {
   const runtime = env.XDG_RUNTIME_DIR
   return [...(runtime && isAbsolute(runtime) ? [runtime] : []), tmpdir(), '/tmp']
 }
 
-/**
- * Whether `name` is a socket folder Claude Code creates: `cc-socks`, or the per-user `cc-socks-<uid>` it falls back to.
- * A suffix must be this user's id when it is known, so another user's fallback folder is never accepted.
- */
 export function isSocketFolderName(name: string, uid: number | undefined): boolean {
   const m = /^cc-socks(?:-(\d+))?$/.exec(name)
   if (!m) return false
   return m[1] === undefined || uid === undefined || Number(m[1]) === uid
 }
 
-/**
- * Checks `path` as a socket sideby may write to: an absolute path whose directory is `cc-socks` (or this user's
- * `cc-socks-<uid>`) right inside one of `tempRoots` (`socketRoots`), that directory a real directory of `uid` that no
- * one else can enter, and `path` itself a socket of `uid`, not a link. Returns why not, or what the socket and its
- * folder are on disk.
- */
 export async function checkSocket(
   path: string,
   o: { tempRoots: readonly string[]; uid: number | undefined },
@@ -106,7 +89,6 @@ export async function checkSocket(
   }
 }
 
-/** `checkSocket` as a reason only: null when sideby may write to `path`. */
 export async function socketProblem(
   path: string,
   o: { tempRoots: readonly string[]; uid: number | undefined },
@@ -115,12 +97,7 @@ export async function socketProblem(
   return 'problem' in r ? r.problem : null
 }
 
-/**
- * Why `path` no longer names the socket and folder `id` describes (replaced, made a link, given to another user), or
- * null when it still does. Run after connecting and before writing, so a swap after the check is caught.
- * Node offers no way to ask a Unix socket's peer for its pid without a native module (macOS `LOCAL_PEERPID`, Linux
- * `SO_PEERCRED`), so the peer itself is not compared; the path, its folder and their owners are.
- */
+// WHY: run after connecting, before writing, to catch a swap: Node cannot tell who a Unix socket's peer is.
 export async function socketChanged(path: string, id: SocketIdentity): Promise<string | null> {
   const d = await lstatOrNull(dirname(path))
   if (!d?.isDirectory() || d.dev !== id.dirDev || d.ino !== id.dirIno || d.uid !== id.dirUid)
@@ -131,7 +108,6 @@ export async function socketChanged(path: string, id: SocketIdentity): Promise<s
   return null
 }
 
-/** The one line Claude Code reads from its socket as a user message. */
 export const messageLine = (text: string): string =>
   `${JSON.stringify({ type: 'user', message: { role: 'user', content: text } })}\n`
 
@@ -141,21 +117,11 @@ export const messageLine = (text: string): string =>
  */
 export class UnconfirmedWrite extends Error {}
 
-/**
- * Nothing was written, and the failure may pass: the session refused or dropped the connection, its queue was full,
- * or it did not answer in time. Sending again cannot deliver the line twice, so the delivery is tried again.
- */
+// WHY: only for failures before anything was written: it is retried, and must not deliver the line twice.
 export class PassingWriteError extends Error {}
 
-/** Socket errors before anything is written that a session that is busy for a moment gives. */
 const PASSING_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'EAGAIN', 'ETIMEDOUT', 'EPIPE'])
 
-/**
- * Connects to `path`, runs `verify` (a reason rejects before anything is written), writes `line`, and closes the
- * connection as soon as the line is flushed, also when the peer keeps its end open. Rejects on a refused connection
- * or after `timeoutMs` (with `PassingWriteError` when nothing was written and it may pass); with `UnconfirmedWrite`
- * once the line was written and the flush did not come.
- */
 export function writeToSocket(
   path: string,
   line: string,
@@ -192,7 +158,6 @@ export function writeToSocket(
   })
 }
 
-/** Whether Host arguments start Claude Code in bypass permission mode. */
 export function argsBypass(args: readonly string[]): boolean {
   return args.some(
     (a, i) =>
@@ -202,10 +167,6 @@ export function argsBypass(args: readonly string[]): boolean {
   )
 }
 
-/**
- * Whether a running session is in bypass permission mode: the last `permission-mode` record near the end of its
- * transcript (it follows Shift+Tab), else its process arguments. Only those records are parsed.
- */
 export async function sessionBypass(
   transcript: string | undefined,
   args: readonly string[],
@@ -217,9 +178,7 @@ export async function sessionBypass(
         const rec = JSON.parse(lines[i]!) as Record<string, unknown>
         if (rec.type === 'permission-mode' && typeof rec.permissionMode === 'string')
           return rec.permissionMode === 'bypassPermissions'
-      } catch {
-        // a line still being written
-      }
+      } catch {}
     }
   }
   return argsBypass(args)

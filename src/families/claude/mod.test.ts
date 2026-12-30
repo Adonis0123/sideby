@@ -26,7 +26,6 @@ describe('sideby run loads the mod (spec §3.32 step 3)', () => {
       const before = await snapshot(h.home)
       const launch = await rt.prepareLaunch('claude:001', ['--', 'hello'], 'run')
       assert.deepEqual(launch.args, ['--plugin-dir', claudeModDir(), '--', 'hello'])
-      // Only sideby's own version cache appears, in its state folder.
       assert.deepEqual(diffSnapshots(before, await snapshot(h.home)), [
         '.local',
         '.local/state',

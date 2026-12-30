@@ -16,7 +16,6 @@ import { checkSchema, MAIN, sideby, sidebySpawn } from './cli-test-helpers.ts'
 describe('resume (spec §3.15)', () => {
   const ID = '0a4964a7-fb75-40c0-a9eb-f0755cc54449'
 
-  /** Claude main plus `claude:work`, which holds session `ID`. */
   async function claudeWithSession(h: FakeHome, config: object = {}) {
     await h.mkdir('.claude/projects')
     await h.write(`.claude-work/projects/-work-app/${ID}.jsonl`, '{}\n')
@@ -38,7 +37,6 @@ describe('resume (spec §3.15)', () => {
         assert.equal(rec!.env.ANTHROPIC_API_KEY, undefined)
         assert.deepEqual(rec!.argv, ['--model', 'opus', '--resume', ID])
 
-        // A new session: the Host runs exactly as typed, keeping the environment.
         const plain = await sideby(h, ['resume', 'claude', '--', '-p', 'hi'], { ANTHROPIC_API_KEY: 'kept' })
         assert.equal(plain.code, 0, plain.err)
         assert.equal(plain.err, '')
@@ -93,7 +91,6 @@ describe('resume (spec §3.15)', () => {
       await inCase(shell, () =>
         withFakeHome(async (h) => {
           await claudeWithSession(h, { resumeRouting: true })
-          // A sideby on PATH that also counts its calls, so the test sees when the function skips it.
           const calls = h.path('sideby.calls')
           await h.write(
             'bin-sideby',
@@ -104,8 +101,6 @@ describe('resume (spec §3.15)', () => {
           await rename(h.path('bin-sideby'), join(h.bin, 'sideby'))
           const init = h.path('shell-init.sh')
           await writeFile(init, (await sideby(h, ['shell-init', shell])).out)
-          // The alias comes first, as in a typical rc file. A sourced file is parsed line by line, like an rc file
-          // followed by typed commands; a `-c` string would be parsed before the alias exists.
           const script = h.path('session.sh')
           await writeFile(
             script,
@@ -129,7 +124,6 @@ describe('resume (spec §3.15)', () => {
           assert.equal(picked!.env.CLAUDE_CONFIG_DIR, '/picked')
           assert.deepEqual(picked!.argv, ['--dangerously-skip-permissions', '--resume', ID])
           assert.deepEqual(plain!.argv, ['--dangerously-skip-permissions', '-p', 'hi'])
-          // Only the routed resume started sideby; the chosen Account and the plain command went straight to the Host.
           assert.equal(await readFile(calls, 'utf8'), 'x\n', shell)
         }),
       )
@@ -233,7 +227,6 @@ describe('setup by an agent (spec §3.16)', () => {
         assert.deepEqual(data.alias, { name: 'cc003', added: true })
         assert.ok((await stat(h.path('.claude-003'))).isDirectory())
 
-        // cc004 already starts another Account: the Account is still created, without a short command.
         assert.equal((await sideby(h, ['alias', 'add', 'cc004', 'claude:main'])).code, 0)
         const taken = await sideby(h, ['new', 'claude', '--next', '--json'])
         assert.equal(taken.code, 0, taken.out)
@@ -244,7 +237,6 @@ describe('setup by an agent (spec §3.16)', () => {
         const config = JSON.parse(await readFile(h.path('.config/sideby/config.json'), 'utf8'))
         assert.equal(config.aliases.cc004, 'claude:main')
 
-        // An explicit --alias wins over the pattern.
         const own = checkSchema(
           'new',
           (await sideby(h, ['new', 'claude', '--next', '--alias', 'c5', '--json'])).out,
@@ -264,7 +256,6 @@ describe('setup by an agent (spec §3.16)', () => {
         for (const n of ['001', '002'])
           assert.equal((await sideby(h, ['new', 'claude', n, '--alias', `cc${n}`])).code, 0)
 
-        // --vendor: the Family's prefix and the slug.
         const ds = await sideby(h, ['new', 'claude', '--next', '--api', '--vendor', 'ds', '--json'])
         assert.equal(ds.code, 0, ds.out + ds.err)
         const d = checkSchema('new', ds.out)
@@ -272,7 +263,6 @@ describe('setup by an agent (spec §3.16)', () => {
         assert.deepEqual(d.alias, { name: 'cc-ds', added: true })
         assert.equal((d.account as { kind: string }).kind, 'api')
 
-        // Without --vendor: no short command, and the hint says how to get one.
         const plain = await sideby(h, ['new', 'claude', '--next', '--api', '--json'])
         assert.equal(plain.code, 0, plain.out)
         const p = checkSchema('new', plain.out)
@@ -290,7 +280,6 @@ describe('setup by an agent (spec §3.16)', () => {
           /no short command yet\. API accounts get a short command named after their vendor/,
         )
 
-        // A taken or invalid slug is reported; the Account is still created, without a short command.
         const taken = checkSchema(
           'new',
           (await sideby(h, ['new', 'claude', '--next', '--api', '--vendor', 'ds', '--json'])).out,
@@ -304,21 +293,18 @@ describe('setup by an agent (spec §3.16)', () => {
         assert.match((bad.suggestion as { aliasProblem: string }).aliasProblem, /^cc-Ki mi: /)
         assert.ok((await stat(h.path('.claude-kimi'))).isDirectory())
 
-        // An explicit name works with --vendor too.
         const named = checkSchema(
           'new',
           (await sideby(h, ['new', 'claude', 'moon', '--api', '--vendor', 'kimi', '--json'])).out,
         )
         assert.deepEqual(named.suggestion, { name: 'moon', alias: 'cc-kimi' })
 
-        // The subscription path still follows the numbering.
         const sub = checkSchema('new', (await sideby(h, ['new', 'claude', '--next', '--json'])).out)
         assert.equal(
           (sub.suggestion as { alias: string }).alias,
           `cc${(sub.suggestion as { name: string }).name}`,
         )
 
-        // --vendor without --api is a usage error and creates nothing.
         const noApi = await sideby(h, ['new', 'claude', 'x1', '--vendor', 'ds'])
         assert.equal(noApi.code, 2)
         assert.match(noApi.err, /add --api/)
@@ -442,7 +428,6 @@ describe('sideby handoff (spec §3.17)', () => {
           /^claude:008 takes over/,
         )
 
-        // A parent from before --to would ignore it and pick another account: refuse instead of naming the wrong one.
         await h.write(
           '.local/state/sideby/handoffs/c1/plan.json',
           JSON.stringify({ runId: 'r2', brief: '', at: '', decision: 'pick', prepareAt: 80, threshold: 95 }),

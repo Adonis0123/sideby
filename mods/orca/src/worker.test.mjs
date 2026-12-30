@@ -482,6 +482,7 @@ test('does not guess current Chat when a workspace has both an active and an idl
   let agyAccountCount = 2
   let stuck = ''
   let mainOut = false
+  let spareState = 'ok'
   const rebinds = []
   main.setWorkerDepsForTest({
     readSessions: async () => ({ sessions: SAMPLE_RAW, error: null }),
@@ -588,7 +589,7 @@ test('does not guess current Chat when a workspace has both an active and an idl
             remainingPercent: 95,
             resetsAt: '2026-12-21T16:00:00.000Z',
             quotaObservedAt: '2026-12-21T11:50:00.000Z',
-            state: 'ok',
+            state: spareState,
             autoPicked: true,
           },
         ],
@@ -692,21 +693,22 @@ test('does not guess current Chat when a workspace has both an active and an idl
   assert.equal((await row()).canRebind, undefined)
   assert.equal((await activeWorker.request('orca.rebindChat', { sessionId: 'other' })).ok, false)
 
-  // ADR-0166: Orca saw agy:main signed out, so its Chats offer another Account, but only where there is one.
+  // ADR-0166: Orca saw agy:main signed out, so its Chats offer another Account, but only where one can start.
   stuck = 'main'
   const offers = []
-  for (const [out, count] of [
-    [false, 2],
-    [true, 2],
-    [true, 1],
+  for (const [out, state] of [
+    [false, 'ok'],
+    [true, 'ok'],
+    [true, 'disabled'],
   ]) {
     mainOut = out
-    agyAccountCount = count
+    spareState = state
     await activeWorker.request('sessions.refresh')
     offers.push((await row()).canRebind)
   }
   assert.deepEqual(offers, [undefined, true, undefined])
   mainOut = false
+  spareState = 'ok'
 
   agyAccountCount = 1
   await activeWorker.request('sessions.refresh')

@@ -75,7 +75,6 @@ describe('plugins', () => {
       const listed = await sideby(h, ['plugins', '--json'])
       const data = checkSchema('plugins', listed.out) as { plugins: { name: string; configKeys: string[] }[] }
       assert.deepEqual(data.plugins.find((p) => p.name === 'env-adder')!.configKeys, ['value'])
-      // A value no temporary folder name can hold by chance, as a short number can.
       assert.doesNotMatch(listed.out, /kept-out-of-the-listing/)
     })
   })
@@ -119,7 +118,6 @@ describe('short commands', () => {
       assert.equal(file, (await sideby(h, ['shell-init', 'zsh'])).out)
       assert.match(file, /^function codex003 \{ command sideby run 'codex003' -- "\$@"; \}$/m)
 
-      // --write regenerates on demand, and says what to configure when nothing is.
       await writeFile(h.path('.config/sideby/shell-init.zsh'), `${file}# stale\n`)
       const w = await sideby(h, ['shell-init', '--write'])
       assert.equal(w.code, 0, w.err)
@@ -143,7 +141,6 @@ describe('short commands', () => {
           shellInitFile: { zsh: '~/.config/sideby/shell-init.zsh' },
         }),
       )
-      // The target may be a name or another alias; the config keeps the Account ref.
       const r = await sideby(h, ['alias', 'add', 'cx-m', 'cx', '--json', '--', '--model', 'm'])
       assert.equal(r.code, 0, r.out + r.err)
       const data = checkSchema('alias', r.out)
@@ -159,7 +156,6 @@ describe('short commands', () => {
       assert.equal(file, (await sideby(h, ['shell-init', 'zsh'])).out)
       assert.match(file, /^function cx-m \{ command sideby run 'cx-m' -- "\$@"; \}$/m)
 
-      // Family args, then the Account's, then the alias's, then the user's; login and doctor ignore the alias's.
       assert.equal((await sideby(h, ['run', 'cx-m', '--', '--resume'])).code, 0)
       assert.equal((await sideby(h, ['login', 'cx-m'])).code, 0)
       const [run, login] = await readHostLog(h, 'codex')
@@ -179,7 +175,6 @@ describe('short commands', () => {
         ['codex:work'],
       )
 
-      // Adding it again is a no-op; other arguments, a missing Account or a bad name change nothing.
       const written = await readFile(h.path(configFile), 'utf8')
       const again = await sideby(h, ['alias', 'add', 'cx-m', 'codex:work', '--', '--model', 'm'])
       assert.equal(again.code, 0, again.err)
@@ -229,7 +224,6 @@ describe('read-only commands', () => {
       const init = await sideby(h, ['shell-init', 'zsh'])
       assert.match(init.out, /sideby-codex-work\(\) \{ command sideby run 'codex:work' -- "\$@"; \}/)
       assert.match(init.out, /function cx2 \{ command sideby run 'cx2' -- "\$@"; \}/)
-      // bash accepts these names outside POSIX mode: the script parses and the functions are callable.
       const { execFileSync } = await import('node:child_process')
       const bashInit = (await sideby(h, ['shell-init', 'bash'])).out
       const typed = execFileSync('/bin/bash', [
@@ -237,10 +231,8 @@ describe('read-only commands', () => {
         `${bashInit}\ntype sideby-codex-work cx2 >/dev/null && echo ok`,
       ]).toString()
       assert.equal(typed.trim(), 'ok')
-      // A user's own zsh alias of the same name must not break the script: every function is still defined.
       const zshPath = '/bin/zsh'
       if (await stat(zshPath).catch(() => null)) {
-        // Outside the fake HOME, which this test checks for writes.
         const file = join(h.bin, 'init.zsh')
         await writeFile(file, (await sideby(h, ['shell-init', 'zsh'])).out)
         const zsh = execFileSync(zshPath, [
@@ -249,13 +241,11 @@ describe('read-only commands', () => {
         ]).toString()
         assert.equal(zsh.trim(), 'ok')
       }
-      // An alias also works wherever an account is named.
       const doctorAlias = JSON.parse((await sideby(h, ['doctor', 'cx2', '--json'])).out)
       assert.deepEqual(
         doctorAlias.accounts.map((a: { ref: string }) => a.ref),
         ['codex:work'],
       )
-      // Only sideby's own state directory (and its parents) may appear.
       const changed = diffSnapshots(before, await snapshot(h.home)).filter(
         (p) => !['.local', '.local/state'].includes(p) && !p.startsWith('.local/state/sideby'),
       )

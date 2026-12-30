@@ -1,7 +1,3 @@
-// Entry for `sideby statusline-tap` (spec §3.7). Claude Code runs it on every status line refresh, so it
-// imports only Node built-ins and leaf modules (the cache module, core/fs-safe, core/paths), never the
-// Runtime or a Family index. It caches `rate_limits` for the Account, then runs the original command.
-// Nothing about the cache may change what the original command receives, prints or returns.
 import { spawn } from 'node:child_process'
 import { constants } from 'node:os'
 import { readStreamBuffer } from '../core/leaf-util.ts'
@@ -16,7 +12,6 @@ import {
 } from '../families/claude/quota-cache.ts'
 import type { Env } from '../types.ts'
 
-/** Command the wrapper starts with; `quota setup claude` detects an existing wrapper by this prefix. */
 export const TAP_COMMAND = 'sideby statusline-tap'
 export const ORIG_FLAG = '--orig-b64'
 
@@ -36,7 +31,6 @@ function originalCommand(argv: readonly string[]): string | null {
   return cmd.trim() ? cmd : null
 }
 
-/** Reads the whole stream; on a read error returns what arrived so far instead of nothing. */
 function readAll(stream: AsyncIterable<Uint8Array | string>): Promise<Buffer> {
   return readStreamBuffer(stream, { partialOnError: true })
 }
@@ -62,7 +56,7 @@ function runOriginal(
     }
     child.stdout!.pipe(stdout, { end: false })
     child.stderr!.pipe(stderr, { end: false })
-    // The original command may exit without reading stdin; that is not an error.
+    // WHY: the original command may exit without reading stdin (EPIPE); that is not an error.
     child.stdin!.on('error', () => {})
     child.stdin!.end(input)
     child.on('error', (err) => {
@@ -76,10 +70,6 @@ function runOriginal(
   })
 }
 
-/**
- * Runs the tap. `argv` is everything after `statusline-tap`. Returns the original command's exit code,
- * or 0 when there is no original command and a default line was printed.
- */
 export async function runStatuslineTap(
   argv: string[],
   env: Env,
@@ -91,29 +81,24 @@ export async function runStatuslineTap(
   let input: Buffer = Buffer.alloc(0)
   try {
     input = await readAll(stdin)
-  } catch {
-    // Pass through whatever arrived; a broken stdin must not hide the status line.
-  }
+  } catch {}
   let cache: ClaudeQuotaCache | null = null
   const record = (async () => {
     try {
       cache = parseRateLimits(input.toString('utf8'), new Date())
       const name = accountNameFromEnv(env)
       if (!cache || !name) return
-      // Several sessions of one Account share this cache; an idle one must not put back older numbers.
+      // WHY: sessions of one Account share this cache; an idle one must not put back older numbers.
       const stateDir = cacheStateDir(env)
       const prev = await readQuotaCache(stateDir, name).catch(() => null)
       const merged = mergeQuotaCache(prev?.status === 'ok' ? prev : null, cache)
       if (!merged) {
-        // Older numbers: write nothing, and show what the cache already knows.
         if (prev?.status === 'ok') cache = { ...cache, observedAt: prev.observedAt, windows: prev.windows }
         return
       }
       cache = merged
       await writeQuotaCache(stateDir, name, merged)
-    } catch {
-      // Caching is best effort.
-    }
+    } catch {}
   })()
   if (cmd === null) {
     await record

@@ -1,4 +1,3 @@
-// Host PATH for a Panel started outside a terminal: read from the login shell, robust to rc-file noise.
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { withFakeHome } from '../../testing/index.ts'
@@ -7,7 +6,6 @@ import { loginShellPath } from './login-path.ts'
 describe('login shell PATH', () => {
   it('merges the PATH the login shell prints between the markers, ignoring rc noise, also when the shell then hangs', async () => {
     await withFakeHome(async (h) => {
-      // A fake shell: rc noise on stdout and stderr, then runs the script with a PATH it extends, then more noise.
       const shell = await h.write(
         'fake-shell',
         `#!/bin/sh

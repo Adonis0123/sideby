@@ -1,5 +1,3 @@
-// Auto Handoff end to end with fake Hosts (spec §3.17): the parent ends a ready Host and starts the next Account in
-// the same terminal, never kills a Host that will not exit, stays when cancelled, and does nothing when it is off.
 import assert from 'node:assert/strict'
 import { chmod, mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -46,8 +44,6 @@ if (process.env.SIDEBY_HANDOFF_DIR) {
 }
 `
 
-// Records each start's `--settings` file as the Host sees it, in the chain directory: sideby removes the file when
-// the chain is over.
 const SEEN_SETTINGS = `
 const at = process.argv.indexOf('--settings')
 if (at !== -1 && process.env.SIDEBY_HANDOFF_DIR)
@@ -65,7 +61,6 @@ async function setup(h: FakeHome, handoff: object, accounts = ['001', '002']) {
       quota: { check: { claude: false, codex: false } },
     }),
   )
-  // The hook command must find a sideby with the hook entry on PATH; this one only answers the check.
   await writeFile(join(h.bin, 'sideby'), '#!/bin/sh\necho ok\n')
   await chmod(join(h.bin, 'sideby'), 0o755)
   return createRuntime({ env: h.env, builtins })
@@ -84,7 +79,6 @@ const endFile = path.join(process.env.SIDEBY_HANDOFF_DIR || '.', ${JSON.stringif
 setInterval(() => { if (fs.existsSync(endFile) === ${state === 'there'}) process.exit(0) }, 10)
 `
 
-/** The first run hits its usage limit (what the StopFailure hook writes), then idles until it is ended. */
 const LIMIT_ON_FIRST_RUN = READY_ON_FIRST_RUN.replace("trigger: 'manual'", "trigger: 'limit'")
 
 async function fullSoon(h: FakeHome) {
@@ -154,7 +148,6 @@ describe('runWithHandoff', () => {
             observedAt: new Date().toISOString(),
             windows: [{ label: '5h', windowMinutes: 300, usedPercent: used, resetsAt }],
           })
-        // The reset is too far to wait for, and the other account is full too: nothing can take over.
         await full('001', 100)
         await full('002', 100)
         const rt = await setup(h, { auto: true, sameFamily: true, countdownSeconds: 0 })
@@ -165,7 +158,6 @@ describe('runWithHandoff', () => {
         const waiting = await waitFor(() => readJsonFile<WaitingFile>(join(dir, FILES.waiting)))
         assert.equal(waiting.until, resetsAt, c)
         assert.equal(waiting.trigger, 'limit', c)
-        // The other account's quota comes back while the session sits at its limit.
         await full('002', 10)
         const asked = await requestHandoff({ SIDEBY_HANDOFF_RUN: waiting.runId, SIDEBY_HANDOFF_DIR: dir })
         assert.equal(asked?.now, true, c)
@@ -187,7 +179,6 @@ describe('runWithHandoff', () => {
 if (process.env.SIDEBY_HANDOFF_DIR) fs.writeFileSync(path.join(process.env.SIDEBY_HANDOFF_DIR, 'started'), '{}')
 `
         await fakeHost(h, 'claude', { sleep: 20, onStart: atThreshold + endOnce(FILES.request, 'there') })
-        // Only one account: nothing can take over.
         const rt = await setup(h, { auto: true, sameFamily: true, countdownSeconds: 0 }, ['001'])
         const lines: string[] = []
         const run = runWithHandoff(rt, 'cc001', [], { err: (l) => lines.push(l), stdin: terminal() })
@@ -365,13 +356,11 @@ if (process.argv[2] === '-p') {
         assert.ok(one.env.SIDEBY_HANDOFF_RUN, c)
         assert.ok(one.argv.includes('--settings'), c)
         assert.equal(two.env.CLAUDE_CONFIG_DIR, h.path('.claude-002'), c)
-        // The next Account is part of the same chain and may hand over again, under a run id of its own.
         assert.ok(two.env.SIDEBY_HANDOFF_RUN && two.env.SIDEBY_HANDOFF_RUN !== one.env.SIDEBY_HANDOFF_RUN, c)
         assert.equal(two.env.SIDEBY_HANDOFF_DIR, one.env.SIDEBY_HANDOFF_DIR, c)
         assert.deepEqual(two.argv.slice(0, 2), ['--model', 'opus'], c)
         const dashes = two.argv.indexOf('--')
         assert.match(two.argv[dashes + 1]!, /handed over from claude:001.*Read .*1-claude-001\.md/, c)
-        // The chain directory comes through sideby's `--settings` file: `--add-dir` makes Claude Code ask for trust.
         assert.ok(!two.argv.includes('--add-dir'), c)
         assert.ok(
           lines.some((l) => /handing over from claude:001 to claude:002/.test(l)),
@@ -482,7 +471,6 @@ if (process.argv[2] === '-p') {
             !file.startsWith(dir),
             'the session may write the chain directory, so the file is elsewhere',
           )
-          // Removed once the chain is over.
           await assert.rejects(readFile(file, 'utf8'), c)
         }
       })
@@ -707,7 +695,6 @@ if (dir) {
       assert.doesNotMatch(prompt, /--name/)
     })
 
-    // F02 + F03: outside transcriptPath is ignored and credential-prefixed titles never enter chain.json or argv.
     await withFakeHome(async (h) => {
       const outside = await h.write(
         'outside.jsonl',

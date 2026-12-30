@@ -108,7 +108,6 @@ describe('app profiles: opening', () => {
       assert.match(r.notices.join('\n'), /Close the other Grok Bot windows/, 'another window runs')
       assert.ok(Value.Check(OUTPUT_SCHEMAS.desktop!, { schemaVersion: 1, ...r }))
 
-      // Open again while it runs: brought to the front, no second window.
       fake.procs.push(proc(app, 10, data))
       const again = await openAppProfile(rt, 'grok-bot:work')
       assert.equal(again.action, 'focused')
@@ -122,7 +121,6 @@ describe('app profiles: opening', () => {
       assert.equal(r.appData, undefined)
       assert.deepEqual(opens(fake)[0]!.args, ['-n', '-a', app])
       assert.deepEqual(r.notices, [], 'main window: no sign-in notice')
-      // Without a process list a running main window cannot be ruled out: plain `open -a`.
       fake.psCode = 1
       await openAppProfile(rt, 'grok-bot:main')
       assert.deepEqual(opens(fake)[1]!.args, ['-a', app])

@@ -3252,7 +3252,10 @@ export default function activate(orca) {
         .filter((o) => o?.state === 'signed-out' && o.ref)
         .map((o) => o.ref),
     )
-    if (chatsInfo?.chatAgySignedOut === true && chatsInfo.agyAccountCount > 1) signedOut.add('agy:main')
+    const spare = (Array.isArray(chatsInfo?.options) ? chatsInfo.options : []).some(
+      (o) => o?.ref && o.ref !== 'agy:main' && o.state !== 'signed-out' && o.state !== 'disabled',
+    )
+    if (chatsInfo?.chatAgySignedOut === true && spare) signedOut.add('agy:main')
 
     const agentByChat = new Map()
     for (const a of Array.isArray(cliAgents) ? cliAgents : [])
@@ -5238,6 +5241,8 @@ export default function activate(orca) {
     lastOrcaChatsAt = 0
     lastOrcaChatsById = null
     await refresh(true, undefined, true)
+    // WHY: no other Account could be used, so the Chat still has the one that does not start.
+    if (res.data?.changed === false) return { ok: false }
     return { ok: true, accountLabel: res.data?.accountLabel ?? '' }
   })
 

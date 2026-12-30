@@ -1,4 +1,3 @@
-// Codex in a Handoff (spec §3.17): arguments, eligibility, hooks through -c and the fallback Brief.
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { withFakeHome } from '../../../testing/index.ts'
@@ -35,7 +34,6 @@ describe('codex handoff', () => {
     assert.equal((await codexHandoff.eligibility(['exec', 'do it'], account, {})).start, false)
     assert.equal((await codexHandoff.eligibility(['-m', 'o3', 'review'], account, {})).receive, false)
     assert.equal((await codexHandoff.eligibility(['--remote', 'ws://x'], account, {})).receive, false)
-    // Codex 0.178 refuses `resume` with a new `--add-dir`: no chain folder, so sideby writes the Brief.
     assert.deepEqual(await codexHandoff.eligibility(['resume', 'abc'], account, {}), {
       start: true,
       receive: true,
@@ -51,7 +49,6 @@ describe('codex handoff', () => {
       receive: true,
       agentBrief: false,
     })
-    // A prompt that happens to be a word is not a subcommand when it comes after an option's value.
     assert.equal(
       (await codexHandoff.eligibility(['-m', 'o3', 'fix the review comments'], account, {})).start,
       true,

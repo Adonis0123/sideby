@@ -25,7 +25,6 @@ it("ask --run builds each Host's command: the account's own arguments without au
       const id = await writeTask({ kind: 'prompt', account, prompt: 'hi', cwd }, rt.paths)
       assert.equal((await cli(h, ['ask', '--run', id])).code, 0)
     }
-    // The default, also when written out: the checks stay on.
     await h.write('.config/sideby/config.json', JSON.stringify({ accounts, ask: { permissions: 'checked' } }))
     await start('claude:main')
     assert.deepEqual((await readHostLog(h, 'claude'))[0]!.argv, [
@@ -65,7 +64,6 @@ it("ask --run builds each Host's command: the account's own arguments without au
     )
     assert.equal((await cli(h, ['ask', '--run', codex])).code, 0)
     const argv = (await readHostLog(h, 'codex'))[0]!.argv
-    // The prompt stays the last positional argument; a missing image and the video are left to the prompt's paths.
     assert.deepEqual(argv.slice(-2), [`--image=${image}`, prompt])
     assert.ok(!argv.some((a) => a.includes('2.mp4') || a.includes('3.png')))
     const claude = await writeTask(
@@ -116,7 +114,6 @@ it('ask --run refuses a --state-dir that is not a private folder of this user', 
       assert.equal(r.code, 1, dir)
       assert.match(r.err + r.out, /sideby ask/)
     }
-    // An `ask` folder others can read is refused too.
     await chmod(join(rt.paths.stateDir, 'ask'), 0o755)
     assert.equal((await cli(h, ['ask', '--run', id, '--state-dir', rt.paths.stateDir])).code, 1)
     await chmod(join(rt.paths.stateDir, 'ask'), 0o700)
@@ -328,7 +325,6 @@ it('try --model replaces the model the account and short command choose, and a s
     )
     await fakeHost(h, 'codex')
     await fakeHost(h, 'claude')
-    // A short command's arguments apply, as in `sideby run`.
     const viaAlias = shape('try', (await cli(h, ['try', 'cc-big', '--json'])).out)
     assert.equal(viaAlias.account, 'claude:api')
     assert.deepEqual(viaAlias.command, [
@@ -340,7 +336,6 @@ it('try --model replaces the model the account and short command choose, and a s
       '-p',
       'Reply with OK',
     ])
-    // --model takes every earlier choice out, so the Host gets one model.
     const preview = shape('try', (await cli(h, ['try', 'cc-big', '--model', 'other-model', '--json'])).out)
     assert.equal(preview.model, 'other-model')
     assert.deepEqual(preview.command, [
@@ -363,7 +358,6 @@ it('try --model replaces the model the account and short command choose, and a s
       '-p',
       'Reply with OK',
     ])
-    // Codex's `exec` reads only its own -m.
     assert.deepEqual(
       shape('try', (await cli(h, ['try', 'codex:main', '--model', 'gpt-x', '--json'])).out).command,
       ['codex', 'exec', '--skip-git-repo-check', '-m', 'gpt-x', 'Reply with OK'],

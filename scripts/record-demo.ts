@@ -1,12 +1,3 @@
-// Retakes docs/assets/demo.gif from the Motion scene in docs/assets/demo.html.
-// The two terminals show what two real `sideby run` processes print with the fixture Host
-// (scripts/demo-host.sh); the Panel is a fresh dark screenshot of `sideby ui` on the demo HOME;
-// the last terminal is a real Auto Handoff from work to the next account, countdown included.
-// Needs Node 22.18+, ffmpeg, gifsicle and Chrome or Chromium (set CHROME to its binary if it is elsewhere).
-// Usage, from the repository root:
-//   node scripts/record-demo.ts                 write docs/assets/demo.gif
-//   node scripts/record-demo.ts --frames 2,8,14 write only those seconds as PNGs, for a quick look
-// Do not point it at a real HOME: everything runs inside a throwaway demo HOME.
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -29,17 +20,13 @@ const out = join(root, 'docs/assets/demo.gif')
 const FPS = 10
 const WIDTH = 1280
 const HEIGHT = 760
-// The README shows the GIF at most about 1010 px wide; frames are drawn at 1280 and scaled down.
 const OUT_WIDTH = 1024
-// GitHub proxies README images and drops large ones; stay well under its limit.
 const MAX_BYTES = 4 * 1024 * 1024
 
-// The Auto Handoff hop runs in a child process, so the Hosts it starts print into a pipe the parent reads.
 if (process.argv[2] === '--handoff') {
   const { createRuntime } = await import('../src/runtime.ts')
   const { runWithHandoff } = await import('../src/core/handoff-run.ts')
   const { PassThrough } = await import('node:stream')
-  // Auto Handoff needs a terminal; nobody presses Enter during the countdown.
   const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {} })
   const code = await runWithHandoff(await createRuntime(), 'work', [], {
     err: (line) => process.stdout.write(`${line}\n`),
@@ -67,11 +54,9 @@ if (!existsSync(join(root, 'node_modules/motion/dist/motion.js'))) {
 const work = workDir('sideby-record-')
 const demo = join(work, 'demo')
 
-// The demo HOME, with the fixture Host standing in for Claude Code.
 const env = demoHome(demo)
 execFileSync('install', ['-m', '755', join(root, 'scripts/demo-host.sh'), join(demo, 'bin/claude')])
 
-// Two real `sideby run` processes, each asked one question on stdin.
 function session(target: string, question: string) {
   const run = spawnSync(process.execPath, [cli, 'run', target], {
     env,
@@ -88,19 +73,14 @@ const terminals = [
   session('work', 'quota for this account?'),
 ]
 
-// Auto Handoff on, as the Panel's "Turn on" leaves it; same-family hand-over, since both accounts are Claude.
 const configFile = join(demo, 'home/.config/sideby/config.json')
 const config = JSON.parse(readFileSync(configFile, 'utf8'))
 writeFileSync(
   configFile,
   `${JSON.stringify({ ...config, handoff: { auto: true, sameFamily: true } }, null, 2)}\n`,
 )
-// sideby checks that the `sideby` on PATH answers its hook before a run hands over. The fixture Host reports
-// the hand-over level itself, so this one only answers that check.
 writeFileSync(join(demo, 'bin/sideby'), '#!/bin/sh\necho ok\n', { mode: 0o755 })
 
-// One hand-over as `sideby run work` prints it: the fixture Host ends a turn at the hand-over level,
-// sideby counts down and starts the next account with the Brief.
 async function handoff() {
   const question = 'write the release notes'
   const child = track(spawn(process.execPath, [import.meta.filename, '--handoff'], { env, cwd: demo }))
@@ -117,7 +97,6 @@ async function handoff() {
         asked = true
         child.stdin?.write(`${question}\n`)
       }
-      // The next account read its first prompt: end its input, so it exits and the run is over.
       if (log.includes('carrying on')) {
         clearTimeout(timer)
         child.stdin?.end()
@@ -135,7 +114,6 @@ async function handoff() {
   return {
     question,
     answer: /> ([^\n]+)\n/.exec(text)?.[1] ?? fail(`the first account did not answer:\n${text}`),
-    // The fixture Host's prompt is still on that line; a real terminal shows sideby's line on its own.
     saved: line(/sideby: \S+ saved its session /).replace(/^.*?sideby: /, 'sideby: '),
     countdown: { line: counting, from: Number(/ in (\d+)s/.exec(counting)?.[1]) },
     handing,
@@ -148,11 +126,9 @@ async function handoff() {
 }
 const handover = await handoff()
 
-// The Panel on a clean demo HOME (with the quota-answering claude stub), in headless Chrome.
 const panelUrl = await startPanel(demoHome(join(work, 'demo-panel')), 17421)
 const { page, evaluate, until, screenshot, close } = await openChrome(work)
 
-// Dark Panel at twice the pixels, so the zoom stays sharp.
 await page('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] })
 await page('Emulation.setDeviceMetricsOverride', {
   width: 1280,
@@ -162,11 +138,8 @@ await page('Emulation.setDeviceMetricsOverride', {
 })
 await page('Page.addScriptToEvaluateOnNewDocument', { source: QUIET_PANEL })
 await page('Page.navigate', { url: panelUrl })
-// Token usage sits behind a click, so the scene zooms into claude:work's 7-day quota instead.
 await until(panelLoaded(), 'the Panel to load quota')
 await new Promise((r) => setTimeout(r, 800))
-// Where the scene zooms and rings: the Claude Code group, work's 7-day window and the account marked Suggested
-// (found by its tag's button, not its words, which change with the language and the copy).
 const layout = await evaluate(`(() => {
   const box = (el) => { const r = el.getBoundingClientRect(); return [r.left, r.top, r.width, r.height] }
   const group = document.querySelector('section[data-key="g:claude"]')
@@ -183,7 +156,6 @@ if (!layout)
 const panelPng = join(work, 'panel.png')
 writeFileSync(panelPng, await screenshot())
 
-// The scene, one seek and one screenshot per frame.
 await page('Emulation.setDeviceMetricsOverride', {
   width: WIDTH,
   height: HEIGHT,
@@ -214,8 +186,6 @@ if (preview) {
   process.exit(0)
 }
 
-// One palette for the whole clip with ordered dithering, so pixels that do not move stay identical
-// between frames; gifsicle then trims what the eye does not see.
 execFileSync(
   'ffmpeg',
   [

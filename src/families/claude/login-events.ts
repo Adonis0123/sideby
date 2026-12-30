@@ -12,7 +12,6 @@ import { claudeTranscript } from './live-sessions.ts'
 import { saysLoginExpired } from './login-text.ts'
 import { readSessionRecord, tailLinesWith } from './session-files.ts'
 
-/** How many of the newest main transcripts are read. */
 export const LOGIN_SCAN_SESSIONS = 20
 
 interface Times {
@@ -30,7 +29,6 @@ function textOf(message: unknown): string {
     .join('\n')
 }
 
-/** The newest expiry record and the newest normal assistant turn in the tail of one transcript. */
 export async function transcriptLoginTimes(file: string): Promise<Times> {
   const out: Times = {}
   for (const line of await tailLinesWith(file, '"assistant"')) {
@@ -41,7 +39,6 @@ export async function transcriptLoginTimes(file: string): Promise<Times> {
       continue
     }
     if (row?.type !== 'assistant') continue
-    // A sub-agent's turn (`isSidechain`) says nothing about the main sign-in, as in history.ts.
     if (row.isSidechain === true) continue
     const at = typeof row.timestamp === 'string' ? Date.parse(row.timestamp) : Number.NaN
     if (!Number.isFinite(at)) continue
@@ -51,7 +48,7 @@ export async function transcriptLoginTimes(file: string): Promise<Times> {
         out.expiredAt = Math.max(out.expiredAt ?? at, at)
       continue
     }
-    // Claude Code's own notices (interrupted, no response) carry the model `<synthetic>`: no model answered them.
+    // WHY: Claude Code's own notices carry this model; no model answered, so they prove no working login.
     if (message?.model === '<synthetic>' || row.error !== undefined) continue
     out.workingAt = Math.max(out.workingAt ?? at, at)
   }
@@ -131,7 +128,6 @@ async function activeSessionTranscripts(dir: string): Promise<string[]> {
   return paths.filter((p): p is string => p !== null)
 }
 
-/** The main transcripts of an Account, newest first, at most `LOGIN_SCAN_SESSIONS`. Subagent transcripts are left out. */
 async function newestTranscripts(dir: string, now = Date.now()): Promise<Listed[]> {
   // WHY: coalesce concurrent scans per account so overlapping readers never race on shared listing snapshots.
   const active = inFlightListings.get(dir)
@@ -314,7 +310,6 @@ async function scanNewestTranscripts(dir: string, now: number, gen: number): Pro
   return top
 }
 
-/** Forgets every kept listing (for tests). */
 export function clearLoginListings(): void {
   listingGen++
   listings.clear()
@@ -326,7 +321,6 @@ export const claudeLoginMemo = new FileMemo<Times>({ name: 'claude-login', versi
 
 const iso = (t: number | undefined) => (t === undefined ? undefined : new Date(t).toISOString())
 
-/** `FamilyDef.readLoginEvents` for Claude Code. An API Account is never checked. */
 export async function readClaudeLoginEvents(account: Account): Promise<LoginEvents> {
   if (account.kind === 'api') return {}
   const pass = claudeLoginMemo.pass(account.dir)

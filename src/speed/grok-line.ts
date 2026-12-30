@@ -29,20 +29,16 @@ const STREAMING = new Set(['thinking', 'responding', 'writing_tool_call'])
 const KNOWN = new Set([...STREAMING, 'waiting_model', 'tool_running', 'waiting_hooks', 'retrying', 'idle'])
 
 export interface SpeedState {
-  /** `turn.started_at_ms` of the turn being timed. */
   turn?: number
   base?: number
   speed?: number
-  /** When an input last showed the turn running, kept at most a second old: the latest the turn can have ended. */
   seen?: number
-  /** A turn that ended before Grok logged the end of its last writing phase; read again on the next runs. */
   pending?: EndedTurn & { since: number }
 }
 
 export interface EndedTurn {
   turn: number
   tokens: number
-  /** When the next turn began: the read stops there. */
   before?: number
   seen?: number
 }
@@ -301,7 +297,6 @@ const same = (a: SpeedState, b: SpeedState) =>
   a.seen === b.seen &&
   JSON.stringify(a.pending) === JSON.stringify(b.pending)
 
-/** How long a turn whose end is not logged yet is read again before it is left untimed. */
 const PENDING_MS = 10_000
 // WHY: `seen` is written at most once a second while a turn runs, and Grok sends an input about every 0.4 s, so a turn
 // ended at most this long after `seen`; a first input after the turn that comes late never stretches its time.
@@ -357,9 +352,7 @@ export function runOriginal(
     const kill = () => {
       try {
         if (child?.pid) process.kill(-child.pid, 'SIGKILL')
-      } catch {
-        // already gone
-      }
+      } catch {}
     }
     // WHY: the command runs in a process group of its own, so a wrapper stopped by Grok or a terminal takes it along.
     const onSignal = (signal: NodeJS.Signals) => {
@@ -410,11 +403,6 @@ export function runOriginal(
   })
 }
 
-/**
- * The file a command names when it is an executable file, read as Grok reads `command`: a `~/` prefix is the home
- * folder and `$NAME` or `${NAME}` is filled from the environment (a name that is not set stays as written). Null
- * otherwise, and the command goes to the shell as written.
- */
 function executable(command: string, env: Env): string | null {
   const filled = command.replace(
     /\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g,

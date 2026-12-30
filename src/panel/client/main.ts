@@ -2,28 +2,21 @@ const BOOT = JSON.parse(document.getElementById('sideby-boot').textContent)
 const MESSAGES = JSON.parse(document.getElementById('sideby-i18n').textContent)
 const WARN = BOOT.warn
 const FAIL = BOOT.fail
-// A Long Window's levels (weekly, a billing period): it warns later than a 5-hour one (spec §3.26).
 const LONG = { warn: BOOT.longWarn, fail: BOOT.longFail }
-// Findings listed before the rest fold behind a button.
 const FINDINGS_SHOWN = 5
 const NAME_RE = /^[a-z0-9][a-z0-9-]{0,31}$/
 const SVG_NS = 'http://www.w3.org/2000/svg'
-// Follows the system setting live, so turning on "Reduce motion" with the page open stops the scripted motion too.
 const REDUCED_MQ = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null
 let REDUCED = Boolean(REDUCED_MQ?.matches)
 if (REDUCED_MQ?.addEventListener)
   REDUCED_MQ.addEventListener('change', (e) => {
     REDUCED = e.matches
   })
-// Auto refresh: the state reloads every AUTO_MS while the page is visible, and every FAST_MS for FAST_FOR_MS after
-// quota is turned on, so the first numbers show up soon after a status line reports them.
 const AUTO_MS = 20000
 const FAST_MS = 5000
 const PENDING_MS = 1500
 const ASKING_MS = 2000
 const FAST_FOR_MS = 3 * 60000
-// After the layout follows a width into another band, how long the width must hold still before a later crossing
-// in the same gesture is applied (page-logic.ts, widthFollower).
 const WIDTH_SETTLE_MS = 90
 const S = {
   state: null,
@@ -37,9 +30,6 @@ const S = {
   checkError: null,
   checkRetry: null,
   fixes: null,
-  // silent: the running load is a background one (no spinner); lastTry: when the last load started;
-  // pending: a background load finished while the viewer was busy, so its render waits; fastUntil/fastFamily:
-  // the quick polling after quota was turned on.
   silent: false,
   lastTry: 0,
   lookedAt: 0,
@@ -51,7 +41,6 @@ const S = {
   pendingSince: 0,
   askingSince: 0,
 }
-// View state that is not saved: the search text, the attention filter, the Health check filter.
 const ui = {
   query: '',
   attention: false,
@@ -76,13 +65,8 @@ const ui = {
   arrange: null,
 }
 const $ = (id) => document.getElementById(id)
-// The change feed (spec §3.45, ADR-0084): seq, the server's count of Quota file changes this page has seen; ctl, the
-// held request; watching, whether the server watches any file; retryAt, when to ask again after a failure or while
-// nothing is watched; off, an older server without the feed.
 const chg = { seq: null, ctl: null, watching: false, retryAt: 0, off: false }
 
-// Kept in localStorage, which can be missing or throw (private windows, blocked storage): every access is guarded
-// and the defaults apply.
 const PREFS_KEY = 'sideby.panel.v2'
 const HIST_GROUPS = ['project', 'category', 'day', 'account', 'family', 'none']
 const HIST_FOLD_MAX = 200
@@ -135,7 +119,6 @@ function loadPrefs() {
     for (const k of Object.keys(raw.collapsed)) if (raw.collapsed[k] === true) p.collapsed[k] = true
   if (raw.open && typeof raw.open === 'object')
     for (const k of Object.keys(raw.open)) if (raw.open[k] === true) p.open[k] = true
-  // History: how the list is grouped, and per grouping the groups the user folded.
   if (HIST_GROUPS.includes(raw.histGroup)) p.histGroup = raw.histGroup
   p.histFold = {}
   if (raw.histFold && typeof raw.histFold === 'object')
@@ -151,7 +134,6 @@ function loadPrefs() {
         for (const k of keys) p.histFold[g][k] = true
       }
     }
-  // The categories of the side list, in the order the user dragged them to.
   p.histCatOrder = Array.isArray(raw.histCatOrder)
     ? raw.histCatOrder.filter((c) => typeof c === 'string' && c).slice(0, HIST_FOLD_MAX)
     : []
@@ -168,11 +150,7 @@ function savePrefs() {
     localStorage.setItem(PREFS_KEY, JSON.stringify(prefs))
   } catch {}
 }
-// A host lang other than auto wins over the saved choice (which stays saved) and hides the switch.
 const LANG_FIXED = BOOT.lang === 'en' || BOOT.lang === 'zh'
-// Theme and language live in config panel.* (spec §3.29), so the CLI and an AI assistant can change them too. A
-// choice this browser saved before is written there once (cfgDone), then config is the only source. A read-only
-// Panel cannot write config and keeps the browser's choice.
 const CFG = !BOOT.readOnly
 let cfgPanel = Object.assign({}, BOOT.panel || {})
 let cfgSaving = 0
@@ -196,7 +174,6 @@ function colon() {
 function tn(key, n, vars = undefined) {
   return t(key + (n === 1 ? '.one' : '.other'), Object.assign({ n }, vars))
 }
-// A message whose placeholders are nodes, such as a code span inside a sentence.
 function tx(key, vars) {
   const s = t(key)
   const out = []
@@ -210,8 +187,6 @@ function tx(key, vars) {
   return out.filter((x) => x !== '')
 }
 const locale = () => (lang === 'zh' ? 'zh-CN' : 'en-US')
-// A date in the page's language, as toLocaleDateString(locale(), options) would write it (page-logic.ts, dateFormatter),
-// which also says "Invalid Date" where a formatter would throw.
 const formatDate = dateFormatter()
 function dateIn(d, options) {
   return Number.isFinite(d.getTime()) ? formatDate(d, locale(), options) : 'Invalid Date'
@@ -229,7 +204,6 @@ function h(tag, props = undefined, ...kids) {
       else el.setAttribute(k, v === true ? '' : String(v))
     }
   add(el, kids)
-  // Every button gets an explicit accessible name; one without aria-label is named by its visible text.
   if (tag === 'button' && !el.hasAttribute('aria-label') && !el.hasAttribute('aria-labelledby'))
     labelFromText(el)
   return el
@@ -247,21 +221,15 @@ function labelFromText(el) {
   if (text) el.setAttribute('aria-label', text)
   else el.removeAttribute('aria-label')
 }
-// replaceChildren() would render null as the text "null"; route children through add(), which skips it.
-// The toast stack (raiseToasts) may live in the open dialog; redrawing the dialog leaves it where it is.
 const keepsToasts = (n) => n.nodeType === 1 && n.id === 'toasts'
 function setKids(el, kids) {
   for (const n of [...el.childNodes]) if (!keepsToasts(n)) el.removeChild(n)
   const stack = el.lastChild
   if (!stack) return add(el, kids)
-  // New content goes before the stack, so a later patch finds it in place and moves nothing (moving loses focus).
   const box = document.createDocumentFragment()
   add(box, kids)
   el.insertBefore(box, stack)
 }
-// Re-renders el without the jolt of a rebuild: the focused control keeps focus (matched by data-key), and an element
-// marked data-enter that was not there before grows in, so a row that appears does not snap the layout open.
-// A first render (el empty) animates nothing; the container itself has its own entrance.
 function swapKids(el, kids) {
   const before = new Set([...el.querySelectorAll('[data-enter]')].map((x) => x.getAttribute('data-enter')))
   const shown = Array.from(el.childNodes).some((n) => !keepsToasts(n))
@@ -276,8 +244,6 @@ function swapKids(el, kids) {
     if (again) again.focus()
   }
 }
-// swapKids for a view that refreshes while open: unchanged elements stay (see patch), so a refresh that brings the
-// same answer redraws nothing; new data-enter elements still grow in.
 function patchEnter(el, kids) {
   const before = new Set([...el.querySelectorAll('[data-enter]')].map((x) => x.getAttribute('data-enter')))
   const shown = Array.from(el.childNodes).some((n) => !keepsToasts(n))
@@ -286,7 +252,6 @@ function patchEnter(el, kids) {
     for (const x of el.querySelectorAll('[data-enter]'))
       if (!before.has(x.getAttribute('data-enter'))) {
         x.classList.add('enter')
-        // Gone once it has grown in, so the next refresh sees the same markup and keeps the element.
         x.addEventListener('animationend', () => x.classList.remove('enter'), { once: true })
       }
 }
@@ -298,16 +263,6 @@ function add(el, kid) {
   }
   el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)))
 }
-// A picker in place of a native select: a field-like button that opens the component library's single-choice menu
-// (menuItem; menuScript moves focus with Up, Down, Home and End, and puts the checked item in view; Enter picks, Esc
-// closes). It keeps the select interface the page uses: h('option') children (also through replaceChildren), .value,
-// a 'change' event (or an onchange prop), hidden, disabled and focus(). id, data-key and aria-label go on the button,
-// so a <label for> still names and opens it. Beyond a select: an h('optgroup', { label }) puts a heading over its
-// options, an h('hr') a line between items, data-meta grey words at an option's end and data-button shorter or longer
-// words on the button than in the menu. An option with data-action (and data-icon) is an action, not a choice: it
-// never holds the check or changes .value, and fires an 'action' event (or the onaction prop) with its value. An
-// option with data-placeholder ("Add account…") is not a choice either: its words show, greyed, on the button while
-// nothing is picked (.value ''), and it is not in the menu, so nothing there is checked.
 let selectSeq = 0
 function selectMenu(props, ...kids) {
   const p = Object.assign({}, props)
@@ -339,7 +294,6 @@ function selectMenu(props, ...kids) {
   let cur = ''
   let drawn = ''
   let placeholder = ''
-  // Only the choices carry aria-checked: a heading, a line or an action never shows the check.
   const mark = () => {
     for (const it of list.querySelectorAll('[role="menuitemradio"]'))
       it.setAttribute('aria-checked', String(it.getAttribute('data-value') === cur))
@@ -396,7 +350,6 @@ function selectMenu(props, ...kids) {
     walk(nodes)
     const pre = opts.find((o) => o.selected) || (placeholder ? null : opts[0])
     cur = pre ? pre.value : ''
-    // Same items, same markup: the open menu keeps its elements (and its focus) when a refresh brings the same options.
     const html = parts.join('')
     if (html !== drawn) {
       list.innerHTML = html
@@ -404,7 +357,6 @@ function selectMenu(props, ...kids) {
     }
     mark()
   }
-  // As in a select, a value no option has selects nothing.
   Object.defineProperty(wrap, 'value', {
     get: () => cur,
     set: (v) => {
@@ -423,9 +375,6 @@ function selectMenu(props, ...kids) {
   wrap.focus = (o) => btn.focus(o)
   if (onchange) wrap.addEventListener('change', onchange)
   if (onaction) wrap.addEventListener('action', onaction)
-  // Picking an item closes the menu (its popovertargetaction); a new value fires 'change' on the wrapper, as a select
-  // does. The click stops here: the library's own radio script would otherwise check the clicked item after a
-  // 'change' handler has set another value (2026-11-02: "Arrange order…" kept the check while the sort read "My order").
   list.addEventListener('click', (e) => {
     const act = e.target.closest('[data-action]')
     if (act && !act.disabled) {
@@ -434,6 +383,7 @@ function selectMenu(props, ...kids) {
     }
     const it = e.target.closest('[role="menuitemradio"]')
     if (!it || it.disabled) return
+    // WHY: the library's own radio script would check the clicked item again after a 'change' handler set another.
     e.stopPropagation()
     if (it.getAttribute('data-value') === cur) return
     cur = it.getAttribute('data-value')
@@ -454,10 +404,6 @@ function dots(parts) {
   return out
 }
 
-// A refresh rebuilds the markup, then keeps every existing element whose markup did not change, so focus, hover,
-// text selection and scroll stay put and only changed rows are swapped. Children match by data-key, else by
-// position; a data-patch container that changed is updated child by child instead of being replaced. Rows carry
-// a data-sig of their account, so equal markup also means their click handlers see the same data.
 function markup(el) {
   return el.outerHTML.replace(/tip-[0-9]+/g, 'tip')
 }
@@ -500,7 +446,6 @@ function patchKids(box, kids) {
       n = made(n)
     }
     const both = o.hasAttribute('data-patch') && n.hasAttribute('data-patch')
-    // A container holding stand-ins never has the same markup: it goes child by child without being compared whole.
     if (!(both && n.querySelector('[data-stand]')) && markup(o) === markup(n)) {
       used.add(o)
       return o
@@ -518,9 +463,6 @@ function patchKids(box, kids) {
     if (box.childNodes[i] !== n) box.insertBefore(n, box.childNodes[i] || null)
   })
 }
-// A stand-in for an element of a long list that make() builds (a div with this data-key): patch keeps the element
-// drawn before when it was made with the same sig, so a row that did not change is neither built nor compared, and
-// never leaves the page (focus, hover and a text selection in it stay); make() runs only for a new or changed one.
 function standIn(key, sig, make) {
   const el = h('div', { 'data-key': key, 'data-stand': '' })
   el._sig = sig
@@ -542,8 +484,6 @@ function pathOf(el, root) {
   }
   return el === root ? p : null
 }
-// Replaces box's children like setKids, keeping unchanged elements. Focus inside a swapped element moves to the
-// element at the same place in its replacement, found through its keyed ancestors (rows can change order).
 function patch(box, kids) {
   const active = document.activeElement
   const keys = []
@@ -557,7 +497,6 @@ function patch(box, kids) {
     anchor !== box || (active && box.contains(active) && active !== box) ? pathOf(active, anchor) : null
   const chain = keys.map((el) => el.getAttribute('data-key'))
   patchKids(box, kids)
-  // Stand-ins that came in with a new container (a first draw, a new group) are built in place.
   for (const x of box.querySelectorAll('[data-stand]')) x.replaceWith(made(x))
   if (path && !active.isConnected) {
     let el = box
@@ -567,22 +506,16 @@ function patch(box, kids) {
     if (el && typeof el.focus === 'function') el.focus({ preventScroll: true })
   }
 }
-// A short stable fingerprint of a value.
 function sig(value) {
   const s = JSON.stringify(value) || ''
   let x = 5381
   for (let i = 0; i < s.length; i++) x = ((x * 33) ^ s.charCodeAt(i)) >>> 0
   return x.toString(36) + s.length.toString(36)
 }
-// Whether the viewer is in the middle of something a background render would disturb: an open menu, dialog or
-// tooltip, a focused field, or a text selection in the account list.
 function uiBusy() {
-  // A row or group in the middle of folding; a render now would cut the motion short.
   for (const el of folding) if (el instanceof Node && el.isConnected) return true
-  // A row or group being dragged into a new place (spec §3.25).
   if (ui.drag) return true
   if (menu.el || dlg.el?.open || document.querySelector('.tip.is-open')) return true
-  // A plan on the Auto Handoff page, and the change a person opened to read, stay as they are.
   if (
     !$('handoff-page').hidden &&
     (hp.preview || hp.askSame || document.querySelector('#handoff-page details[open]'))
@@ -599,7 +532,6 @@ function uiBusy() {
 }
 
 const ICONS = {
-  // Lucide "users-round", "messages-square", "gauge", "route" and "wand-sparkles" for the page tabs (ISC license)
   tabAccounts:
     'M18 21a8 8 0 0 0-16 0M5 8a5 5 0 1 0 10 0 5 5 0 1 0-10 0M22 20c0-3.37-2-6.5-4-8a5 5 0 0 0-.45-8.3',
   tabSessions:
@@ -619,7 +551,6 @@ const ICONS = {
   sun: 'M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4',
   moon: 'M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z',
   monitor: 'M3 5h18v11H3zM8 20h8M12 16v4',
-  // Lucide "settings" (ISC license)
   gear: 'M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',
   copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
   terminal: 'M4 17l6-5-6-5M12 19h8',
@@ -633,15 +564,12 @@ const ICONS = {
   arrowUp: 'M12 19V5M5 12l7-7 7 7',
   arrowDown: 'M12 5v14M5 12l7 7 7-7',
   swap: 'M7 4 3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7',
-  // Lucide "pin" (ISC license)
   pin: 'M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z',
-  // Lucide "link" (ISC license)
   link: 'M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71',
   bot: 'M6 9h12a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2zM12 5v4M9.5 13.5v1M14.5 13.5v1',
   grid: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
   list: 'M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01',
   sliders: 'M4 7h10M18 7h2M4 17h4M12 17h8M16 5v4M10 15v4',
-  // Lucide "users" and "message-square" (ISC license)
   users:
     'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75',
   messages: 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z',
@@ -650,7 +578,6 @@ const ICONS = {
   globe:
     'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3c2.5 2.5 3.8 5.5 3.8 9s-1.3 6.5-3.8 9c-2.5-2.5-3.8-5.5-3.8-9S9.5 5.5 12 3z',
   image: 'M3 5h18v14H3zM3 16l5-5 4 4 3-3 6 6M15 9h.01',
-  // Lucide "send" (ISC license)
   send: 'M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11zM21.854 2.147l-10.94 10.939',
   film: 'M3 5h18v14H3zM7 5v14M17 5v14M3 9h4M3 15h4M17 9h4M17 15h4',
   eye: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',
@@ -676,9 +603,8 @@ function icon(name, cls = undefined) {
   return svg
 }
 
-// The token is per server process: after sideby ui restarts, the first write gets 403 "bad-token". The page then
-// fetches the new token from api/session and sends that same request once more; the server refused it before
-// running it, so the retry cannot apply anything twice. A request that got no answer is never replayed.
+// WHY: a 403 "bad-token" (sideby restarted) is refused before anything runs, so only that may be sent again; a
+// request that got no answer may have been carried out and is never replayed.
 let token = BOOT.token
 function failure(
   message,
@@ -690,7 +616,6 @@ function failure(
 ) {
   const e = new Error(message)
   e.code = code || ''
-  // A Limit Reset that got no final answer names its operation, so "Check again" retries that one (ADR-0072).
   e.operationId = operationId || ''
   e.retryable = retryable
   e.network = Boolean(network)
@@ -736,7 +661,6 @@ async function api(path, body = undefined) {
       throw failure(t('err.expired'), false)
     }
     const msg = data?.error || 'request failed (' + res.status + ')'
-    // 4xx messages are written for people (what is wrong, what to do); 5xx ones are internal, so they get a lead-in.
     if (res.status >= 500) throw failure(t('err.server', { msg }), true, false, res.status)
     const refused = failure(
       msg.charAt(0).toUpperCase() + msg.slice(1),
@@ -748,15 +672,12 @@ async function api(path, body = undefined) {
     )
     throw Object.assign(refused, {
       command: typeof data?.command === 'string' ? data.command : '',
-      // ADR-0150: the message that has to be settled first, and what would answer now.
       request: typeof data?.request === 'string' ? data.request : '',
       choice: data?.choice || null,
     })
   }
 }
 
-// A request that cannot reach the server shows a small notice and polls api/health, waiting 1 s and then up to 5 s
-// between tries. Once it answers, the page renews its token and reloads the state; writes are left for the user.
 const conn = { lost: false, timer: 0, delay: 1000 }
 function connectionLost() {
   if (conn.lost) return
@@ -783,7 +704,6 @@ async function ping() {
   toast(t('toast.reconnected'))
   load()
   sideRewait()
-  // WHY: recover Sessions/History automatically after reconnect instead of staying stuck on a pre-reconnect error.
   if (curPage === 'sessions') {
     if (hs.mode === 'history') {
       if (hs.error || !hs.data) {
@@ -804,13 +724,8 @@ function renderConnection() {
   $('conn').hidden = !conn.lost
 }
 
-// Bottom center, newest last, at most three. The same text again restarts its timer instead of stacking.
-// Hovering a toast pauses it, so an Undo stays reachable.
 const toasts = []
-// The toast stack is a manual popover so it sits in the top layer; raising it again after a modal dialog
-// opens keeps toasts above that dialog's backdrop. A modal dialog makes everything outside it inert, a popover
-// above it included, so while one is open the stack moves into it and an Undo stays clickable; it moves back
-// when the dialog closes. Without popover support it stays a fixed element.
+// WHY: a modal dialog makes everything outside it inert, even a popover above it, so Undo would not click.
 function raiseToasts() {
   const el = $('toasts')
   const home = dlg.el?.open ? dlg.el : document.body
@@ -830,8 +745,6 @@ function toast(text, opts = undefined) {
       2000,
       Math.min(8000, 1800 + text.length * 40 + (opts.action ? 4000 : 0) + (kind === 'fail' ? 2000 : 0)),
     )
-  // A keyed toast (such as the theme) replaces the earlier one with that key; the same text merges into one toast,
-  // unless they carry different keys (two Undos stay two).
   const where = toastMerge(toasts, text, opts.key)
   if (where.replaces) dismiss(where.replaces)
   let item = where.merges
@@ -841,7 +754,6 @@ function toast(text, opts = undefined) {
     void item.el.offsetWidth
     item.el.classList.add('bump')
   } else {
-    // "keep": a toast that asks the user to act; three newer ones push out the others first.
     item = { text, ms, key: opts.key || null, keep: Boolean(opts.keep) }
     const action = opts.action
       ? h(
@@ -869,7 +781,6 @@ function toast(text, opts = undefined) {
         icon('x'),
       ),
     )
-    // Hovering holds the toast; leaving gives back the time it had left, and at least 2.5 s to move away.
     item.el.addEventListener('mouseenter', () => {
       clearTimeout(item.timer)
       item.left = Math.max(0, item.until - Date.now())
@@ -898,11 +809,9 @@ function dismiss(item) {
     item.el.remove()
     return
   }
-  // It folds away as it fades, so the toasts beside it slide into place instead of jumping.
   item.el.style.height = item.el.getBoundingClientRect().height + 'px'
   item.el.classList.add('toast-out')
   item.el.style.setProperty('pointer-events', 'none')
-  // Removed once the fold has played, even when the browser starts it late; the timer covers one that never ends.
   const done = () => item.el.remove()
   item.el.addEventListener('animationend', (e) => {
     if (e.animationName === 'toast-out') done()
@@ -921,7 +830,6 @@ function ago(iso) {
   if (hr < 24) return t('time.hAgo', { n: hr })
   return t('time.dAgo', { n: Math.round(hr / 24) })
 }
-// The header's "Updated …" age (see updatedAge).
 function agoShort(ms) {
   const a = updatedAge(ms)
   return t(a.key, { n: a.n })
@@ -965,13 +873,10 @@ function family(id) {
 function famTitle(a) {
   return a.familyTitle || family(a.family).title
 }
-// The email as the page shows it: masked everywhere while "Hide emails" is on (copying still gives the real one).
 function emailText(email) {
   return prefs.hideEmail ? maskEmail(email) : email
 }
 let logoWashes = 0
-// A Family's mark: the logo its FamilyDef sets (checked by the loader), or its initials on a color derived from the id.
-// size: '' (cards), 'sm' (rows, groups, dialogs) or 'xs' (inside a chip; no initials fallback there).
 function badge(id, size) {
   const logo = family(id).logo
   const cls = 'badge' + (size ? ' badge-' + size : '')
@@ -987,7 +892,6 @@ function badge(id, size) {
       return path
     }
     svg.append(shape(null))
-    // A multicoloured mark: each wash is the shape again, filled with a gradient that fades out (ids unique per page).
     if (Array.isArray(logo.gradients) && logo.gradients.length) {
       const defs = document.createElementNS(SVG_NS, 'defs')
       svg.prepend(defs)
@@ -1086,7 +990,6 @@ function codeCopy(text) {
   )
 }
 
-// A "?" next to a term; the explanation shows on hover and on keyboard focus.
 let tipSeq = 0
 function tipRaw(term, body) {
   const id = 'tip-' + ++tipSeq
@@ -1127,8 +1030,6 @@ document.addEventListener('focusin', (e) => {
 document.addEventListener('focusout', (e) => {
   if (e.target instanceof Element && e.target.classList.contains('tip-btn')) hideTip(e.target)
 })
-// An icon button with data-tip shows its text at once on hover and keyboard focus, in the same bubble as a "?"
-// (a title shows only after a delay, and not on focus). One bubble serves all of them; it never takes a click.
 let hoverTip = null
 function placeTip(body, r, below = false) {
   const w = body.offsetWidth
@@ -1154,7 +1055,6 @@ function showDataTip(el) {
 function hideDataTip() {
   if (hoverTip) hoverTip.classList.remove('is-shown')
 }
-// Any other target hides it, also after a refresh replaced the button under the pointer.
 document.addEventListener('pointerover', (e) => {
   const b = e.target instanceof Element ? e.target.closest('[data-tip]') : null
   if (b) showDataTip(b)
@@ -1173,12 +1073,6 @@ document.addEventListener('focusout', (e) => {
 document.addEventListener('pointerdown', hideDataTip, true)
 window.addEventListener('scroll', hideDataTip, true)
 
-// One shared base for everything that floats next to a button: it is placed under (or above) its anchor, kept
-// inside the window, closed by a click outside, Escape or a resize, and only one is open at a time. One taller than
-// the room it gets scrolls inside itself (menuPlacement), and that scroll never closes it; a scroll of the page
-// moves it along with its anchor and closes it only when the anchor leaves the window.
-// openMenu() fills it with menu items; openPopover() with any content that render() returns (re-run by refreshPopover()).
-// returnTo: where focus goes back on close when that is not the anchor (a right-click menu's point).
 const menu = { el: null, anchor: null, kind: null, render: null, align: 'end', returnTo: null }
 function placeFloat() {
   const el = menu.el
@@ -1187,7 +1081,6 @@ function placeFloat() {
     closeMenu()
     return
   }
-  // Its full height, not the capped one: a menu that got more room grows back.
   const height = el.scrollHeight + el.offsetHeight - el.clientHeight
   const p = menuPlacement(
     r,
@@ -1209,8 +1102,6 @@ function openFloat(anchor, el, kind, align) {
   menu.kind = kind
   menu.align = align
   placeFloat()
-  // The wheel over it never scrolls the page behind: overscroll-behavior covers a menu that scrolls, this one that
-  // does not or has reached its end.
   el.addEventListener(
     'wheel',
     (e) => {
@@ -1220,8 +1111,6 @@ function openFloat(anchor, el, kind, align) {
     { passive: false },
   )
 }
-// An item with sub (a list of items) shows that list in the same menu, with a way back, so a long group such as
-// the copy commands takes one line until it is wanted.
 function menuKids(el, items, from) {
   return items.filter(Boolean).map((it) =>
     it === '-'
@@ -1244,7 +1133,6 @@ function menuKids(el, items, from) {
               'data-from': it === from ? '' : null,
               onclick: () => {
                 if (it.sub) {
-                  // Back lands on the item that opened the list; a list opens on its first item.
                   swapKids(el, menuKids(el, it.sub, it.back ? it.from : null))
                   el.scrollTop = 0
                   placeFloat()
@@ -1271,7 +1159,6 @@ function menuKids(el, items, from) {
           ),
   )
 }
-// A menu taller than its room fades at the edge that has more, so it is plain that it scrolls.
 function menuScrollHint(el) {
   const set = () => {
     el.classList.toggle('more-below', el.scrollTop + el.clientHeight < el.scrollHeight - 1)
@@ -1292,7 +1179,6 @@ function openMenu(anchor, items, label) {
   const first = el.querySelector('.menu-item:not(:disabled)')
   if (first) first.focus()
 }
-// A popover: a small panel of text and buttons, lighter than a dialog. A second click on its anchor closes it.
 function openPopover(anchor, kind, label, render, align = 'start') {
   if (menu.anchor === anchor) {
     closeMenu(true)
@@ -1308,7 +1194,6 @@ function openPopover(anchor, kind, label, render, align = 'start') {
   setKids(el, render())
   openFloat(anchor, el, kind, align)
   menu.render = render
-  // A list of choices opens on the one in use, as a native menu does.
   const first =
     el.querySelector('button[aria-pressed="true"]:not(:disabled)') ||
     el.querySelector('button:not(:disabled), a[href]')
@@ -1322,7 +1207,6 @@ function refreshPopover(kind) {
 }
 function closeMenu(restore = undefined) {
   if (!menu.el) return
-  // It fades out rather than vanishing; it takes no clicks meanwhile, and the next menu does not wait for it.
   const gone = menu.el
   if (REDUCED) gone.remove()
   else {
@@ -1340,9 +1224,6 @@ function closeMenu(restore = undefined) {
   menu.render = null
   menu.returnTo = null
 }
-// Right-click on an account row or card, or a Session row (spec §3.27) opens the row's "…" menu at the pointer; the ContextMenu key
-// and Shift+F10 open it at the focused element in the row. Inputs, links, buttons and selected text keep the
-// browser's own menu. Each row carries its opener as el.sidebyMenu(anchor).
 let kbMenuAt = 0
 function menuTarget(node) {
   const rows = '.row, .card, .login-dir, .hist-row, .sess-row'
@@ -1358,7 +1239,6 @@ function openContextMenu(target, x, y, back) {
     pt.remove()
     return
   }
-  // Opens to the right of the point, or to its left where the right edge is too near, as system menus do.
   menu.align = x + menu.el.offsetWidth + 8 > window.innerWidth ? 'end' : 'start'
   menu.returnTo =
     back && back !== document.body && target.contains(back) ? back : target.querySelector('.more')
@@ -1385,7 +1265,6 @@ function onMenuKey(e) {
   if (e.key !== 'ContextMenu' && !(e.key === 'F10' && e.shiftKey)) return
   if (menu.el || dlg.el?.open || ui.arrange) return
   const at = document.activeElement
-  // Text fields and links keep the browser's own menu, as with the mouse; the row's own buttons open the row menu.
   if (at?.closest?.('input, textarea, select, a, [contenteditable]')) return
   const target = menuTarget(at)
   if (!target) return
@@ -1397,7 +1276,6 @@ function onMenuKey(e) {
 function menuKeys(e) {
   const items = Array.from(menu.el.querySelectorAll('.menu-item:not(:disabled)'))
   const i = items.indexOf(document.activeElement)
-  // A menu that scrolls inside keeps the focused item in sight; focus() alone does not always scroll it there.
   const go = (it) => {
     it.focus({ preventScroll: true })
     it.scrollIntoView({ block: 'nearest' })
@@ -1406,7 +1284,6 @@ function menuKeys(e) {
   else if (e.key === 'ArrowUp') go(items[(i - 1 + items.length) % items.length])
   else if (e.key === 'Home') go(items[0])
   else if (e.key === 'End') go(items[items.length - 1])
-  // In a sub list, Left and Escape go back; on an item that opens one, Right opens it.
   else if ((e.key === 'ArrowLeft' || e.key === 'Escape') && menu.el.querySelector('.menu-back'))
     menu.el.querySelector('.menu-back').click()
   else if (
@@ -1426,9 +1303,6 @@ document.addEventListener('pointerdown', (e) => {
   if (menu.el && !menu.el.contains(e.target) && !menu.anchor.contains(e.target)) closeMenu()
 })
 window.addEventListener('resize', () => closeMenu())
-// Layout bands: the page's narrow-screen rules hang on the root's data-width (set before the first paint by the
-// head script), not on media queries, so a width that slides across a breakpoint (a dragged window, a Portal's
-// sidebar opening around this frame) changes the layout as it crosses, as one short cross-fade, not once per frame.
 function applyWidthTier(tier) {
   const root = document.documentElement
   const set = () => {
@@ -1448,7 +1322,6 @@ function followWidth(width) {
   widthFollow(width)
 }
 window.addEventListener('resize', () => followWidth(window.innerWidth))
-// Capture also sees the scroll of an inner scroller (a dialog, a list); the menu's own scroll is left alone.
 window.addEventListener(
   'scroll',
   (e) => {
@@ -1457,7 +1330,6 @@ window.addEventListener(
   { passive: true, capture: true },
 )
 
-// What one directory does: start it, its short commands, its desktop app, its folder, model, tuning, Health.
 function dirCopies(a) {
   const run = 'sideby run ' + a.ref
   return [
@@ -1494,8 +1366,6 @@ function dirTools(a) {
     },
   ]
 }
-// The directory's own Host settings file, opened in the user's editor (spec §3.30); it starts a program, so a
-// read-only Panel has no such item.
 function settingsItem(a) {
   const file = family(a.family).settingsFile
   if (!file || !a.dir || BOOT.readOnly) return null
@@ -1506,8 +1376,6 @@ function settingsItem(a) {
     run: () => editSettings(a, file),
   }
 }
-// In a Portal that opens files itself (createPanelHandler's open bridge), the server only says where the real file
-// is and the Portal opens it with the app chosen there, and says so; otherwise the server opens it (config editor).
 async function editSettings(a, file) {
   try {
     const bridged = openBridged(BOOT, window)
@@ -1534,7 +1402,6 @@ async function editSettings(a, file) {
     toast(t('edit.failed', { ref: a.ref, file, msg: e.message }), { kind: 'fail' })
   }
 }
-// config editor (spec §3.30): the choices of the Settings row, in the order of EDITORS.
 const EDITOR_CHOICES = [
   ['system', ''],
   ['cursor', 'Cursor'],
@@ -1564,7 +1431,6 @@ async function setEditor(v) {
   editorSaving = null
   refreshSettings()
 }
-// The Settings row. In a Portal that opens files itself, the Portal's own choice opens them here, so the row says so.
 function editorRow() {
   const label = t('set.editor')
   const cur = editorNow()
@@ -1600,7 +1466,6 @@ function editorRow() {
     ),
   )
 }
-// What the login does, whichever directory: the browser, signing in, the email, a new account like it.
 function loginItems(a) {
   return [
     browserFor(a)
@@ -1637,7 +1502,6 @@ function loginItems(a) {
       : null,
   ]
 }
-// A Main-only Family (ADR-0047) has no other Account to create.
 function aliasItem(a) {
   return BOOT.readOnly
     ? null
@@ -1652,14 +1516,9 @@ function likeItem(a) {
         run: () => openCreate({ family: a.family, api: a.kind === 'api' }),
       }
 }
-// Grouped by what the user wants to do: open, copy, manage. A Same Login row (ADR-0026) passes its other
-// directories: the menu is the one of the directory the row is named after, and each other directory is one item
-// that opens its own actions in the same menu, so the shared actions appear once.
 function accountMenu(a, anchor, others = undefined) {
   const [browser, signInItem, login, key, email] = loginItems(a)
   const opens = [deskItem(a), browser].filter(Boolean)
-  // Up to six copy commands: past two they fold into "Copy…", which opens them in the same menu, with "Back".
-  // The start command stays one click away (a phone has it only here); the other copies fold when there are many.
   const [run, ...more] = [...dirCopies(a), login, email].filter(Boolean)
   const back = { icon: 'chevronLeft', label: t('menu.back'), back: true, sub: null, from: null }
   const fold =
@@ -1751,9 +1610,6 @@ function loginMoreButton(ms) {
   })
   return b
 }
-// Next to the terminal button: open this account's desktop app (spec §3.20), or bring it to the front when it runs.
-// A Same Login row is one login, so one click is enough: it brings forward a window that already runs, or opens the
-// directory the row is named after.
 function deskButton(a, ms = undefined) {
   const can = (ms || [a]).filter((m) => deskItem(m))
   if (!can.length) return null
@@ -1776,11 +1632,8 @@ function deskButton(a, ms = undefined) {
     can.some((x) => ui.desktopRef === x.ref) ? spinner() : icon('monitor'),
   )
 }
-// The most used action, on the row itself: copy the command that starts this account (its short command when it
-// has one, which is shorter to type).
 function runButton(a) {
   const cmd = (a.aliases || [])[0] || 'sideby run ' + a.ref
-  // Without its tool the command would not start: the button says so and points at installing it instead.
   if (a.hostInstalled === false) {
     const why = t('row.installFirst', { host: famTitle(a) })
     return h(
@@ -1801,7 +1654,6 @@ function runButton(a) {
   }
   const text = t('row.copyRun', { cmd })
   const done = ui.copied === a.ref
-  // A copy shows a tick on the button for a moment, where the eye already is; it lives in ui, so a refresh keeps it.
   return h(
     'button',
     {
@@ -1825,8 +1677,6 @@ function runButton(a) {
   )
 }
 
-// A pinned row (spec §3.25, §3.27) says so with a small muted pin right before its name, and nothing at its end;
-// pinning and unpinning are in the row's menu and in the arrange mode.
 function pinMark(a) {
   return isPinned(a)
     ? h(
@@ -1836,9 +1686,6 @@ function pinMark(a) {
       )
     : null
 }
-// Before the name (spec §3.27, 2026-10-18): a pinned row always shows its pin, and a click unpins it; any other
-// row shows a fainter pin in the same place on hover or keyboard focus, and a click pins it. The slot keeps its
-// width when empty, so the name never moves. A read-only Panel shows only the mark.
 function pinSlot(a) {
   if (BOOT.readOnly) return pinMark(a)
   const on = isPinned(a)
@@ -1889,8 +1736,6 @@ function moreButton(a) {
   return b
 }
 
-// Health comes from the Doctor history, which keeps the latest result per Account: an Account that was
-// never checked shows "Not checked", never "Healthy".
 function entries() {
   const hist = S.history
   return hist
@@ -1923,7 +1768,6 @@ function healthOf(ref) {
 function reasonsOf(a, now) {
   return attentionReasons(a, healthOf(a.ref), now, WARN, LONG.warn)
 }
-// One line on why an Account needs a look, such as "7d at 62% (warns from 60%)".
 function whyOf(a, now) {
   const m = attentionWhy(a, healthOf(a.ref), now, WARN, LONG.warn)
   if (m && m.key === 'why.not-installed' && family(a.family).brokenBin) return t('why.broken')
@@ -1938,7 +1782,6 @@ function setupFor(fam) {
 function renderUpdated() {
   const busy = S.loading && !S.silent
   const every = Math.round((S.fastUntil > Date.now() ? FAST_MS : AUTO_MS) / 1000)
-  // While Quota files are watched (spec §3.45), new numbers come as they land, not on the next round.
   const live = chg.watching && every === AUTO_MS / 1000
   const text =
     S.loading && !S.state
@@ -1950,7 +1793,6 @@ function renderUpdated() {
           : ''
   const el = $('updated')
   if (el.textContent !== text) el.textContent = text
-  // A dot says whether the numbers are live: green while they refresh on their own, amber when they stopped.
   const stale = conn.lost || Boolean(S.loadError)
   el.classList.toggle('is-live', Boolean(S.loadedAt) && !stale)
   el.classList.toggle('is-stale', Boolean(S.loadedAt) && stale)
@@ -1969,7 +1811,6 @@ function renderTop() {
   renderUaBadge()
   const u = updState()
   $('foot-text').textContent = t(u && !u.checksOff ? 'foot.textChecks' : 'foot.text')
-  // A background refresh keeps the button still; only one the viewer asked for spins it.
   const busy = S.loading && !S.silent
   const refresh = $('refresh')
   if (refresh instanceof HTMLButtonElement) refresh.disabled = busy
@@ -2041,7 +1882,6 @@ function spark(daily, cls = undefined) {
       const day = Number.isFinite(date.getTime())
         ? dateIn(date, { weekday: 'short', month: 'numeric', day: 'numeric' })
         : d.date
-      // Every day keeps its slot; an empty day shows only a short stub on the baseline, so it reads as a gap in time.
       return h(
         'i',
         {
@@ -2059,9 +1899,7 @@ function renderSummary() {
     if (S.loadError) box.hidden = true
     return
   }
-  // Hidden Accounts (spec §3.25) stay out of the counts and the attention card; the list's last line counts them.
   const list = visibleAccounts()
-  // Another page keeps it hidden: a refresh while there must not push that page down (renderPageChrome shows it).
   box.hidden = !list.length || curPage !== 'accounts'
   box.removeAttribute('aria-busy')
   if (!list.length) return
@@ -2084,8 +1922,6 @@ function renderSummary() {
     'quota-high',
     'health-warn',
   ]
-  // Who needs a look, by name: counting reasons beside a count of accounts made numbers that did not add up. One name
-  // and a count, as two names did not fit the card.
   const needing = list.filter((a) => reasonsOf(a, now).length)
   const needSub = need
     ? t(needing.length > 1 ? 'stat.needWhoMore' : 'stat.needWho', {
@@ -2149,8 +1985,6 @@ function renderSummary() {
   ])
 }
 
-// "Best to use now" (spec §3.45): the account sideby next would pick in one tool, the quota it has left, and one click
-// that starts it. One value line and one line under it in every state, so the card keeps its size as answers change.
 function pickNowStat(list, now) {
   const pn = S.state.pickNow || {}
   const shownFams = new Set(list.map((a) => a.family))
@@ -2188,7 +2022,6 @@ function pickNowStat(list, now) {
     const a = S.state.accounts.find((x) => x.ref === ref)
     return a?.aliases?.[0] || ref
   }
-  // Why a tool has no pick, in a few words: "All used up · claude:main is back in 1h 35m".
   const noPick = (x) =>
     x.why === 'used-up'
       ? t('stat.pickUsedUp') +
@@ -2249,7 +2082,6 @@ function pickNowStat(list, now) {
       ? t(keys[e.reason] || 'acct.nextWhy', { title: family(fam).title })
       : t('stat.pickOnly', { title: family(fam).title })
   const act = BOOT.readOnly ? t('stat.pickCopyTip', { family: fam }) : t('stat.pickStartTip')
-  // A short command on the card: the account's full name heads the hover text.
   const title = [
     shownName(e.pick) !== e.pick ? e.pick : null,
     why,
@@ -2276,7 +2108,6 @@ function pickNowStat(list, now) {
     },
   )
 }
-// The quota an account has left in each counted window, shortest first: "5-hour 72% left · Weekly 40% left".
 function pickLeft(a, now) {
   const q = a?.quota
   if (q?.status !== 'ok') return t('stat.pickNoData')
@@ -2359,15 +2190,12 @@ function buildToolbar() {
     savePrefs()
     renderAccounts()
   })
-  // "Arrange order and pins…" is an action under the sorts, not a sort: it opens the arrange mode (spec §3.25), and
-  // the sort then reads "My order".
   tb.sort = selectMenu(
     { class: 'tb-select', 'aria-label': t('tb.sort'), onaction: startArrange },
     sortOptions(),
   )
   tb.sort.addEventListener('change', () => {
     const v = tb.sort.value
-    // "My order" before any order of one's own would show nothing new: it opens the arrange mode instead.
     if (v === 'manual' && !ordered() && !BOOT.readOnly) {
       startArrange()
       return
@@ -2420,7 +2248,6 @@ function buildToolbar() {
   renderFamilyFilter()
   if (hadFocus) tb.search.focus()
 }
-// The sort menu's items (page-logic.ts, sortMenu): redrawn with the list, so "Not set" follows the saved order.
 function sortOptions() {
   const items = sortMenu(CHOICES.sort, prefs.sort, ordered(), BOOT.readOnly)
   const choices = items
@@ -2445,8 +2272,6 @@ function sortOptions() {
       : [],
   )
 }
-// "Display": the view settings people change rarely, one popover instead of three buttons in the toolbar.
-// "Hide emails" shows once any account has one.
 function displayPanel() {
   const redo = () => {
     savePrefs()
@@ -2573,21 +2398,16 @@ document.addEventListener('keydown', (e) => {
   }
 })
 
-// One column per Quota window label. 5h and 7d always have one, so rows of every group line up under the same
-// header; a label only some account reports (such as 60m) adds a column, at most three in all.
 const KNOWN_WINDOWS = { '5h': 300, '7d': 10080 }
-// A window's column: the models it covers when it covers only some (Cursor's "Other models"), else its length.
 function winKey(w) {
   return w.name || w.label
 }
-// The words for a window in labels (5-hour, weekly) instead of 5h and 7d; other labels as they are.
 function winTitle(k) {
   return k === '5h' || k === '7d' ? t('win.' + k) : k
 }
 function winShort(k) {
   return k === '5h' || k === '7d' ? t('win.' + k + '.short') : k
 }
-// One group's columns: the windows its accounts report, shortest first; 5h and 7d when none reports any yet.
 function quotaColumns(list) {
   const mins = {}
   for (const a of list)
@@ -2600,9 +2420,6 @@ function quotaColumns(list) {
     .sort((x, y) => mins[x] - mins[y])
     .slice(0, 4)
 }
-// A window's cell: percent and countdown on one line, the bar under them. The label shows where no column
-// header does (cards, narrow screens).
-// age: this window's own read time and whether its number is old (windowAge, ADR-0073).
 function meter(w, now, age, stacked) {
   const stale = age.stale
   const observedAt = age.observedAt
@@ -2672,7 +2489,6 @@ function meter(w, now, age, stacked) {
     ),
   )
 }
-// A column whose window this account does not report right now, such as a 5h window that has not started.
 function noMeter(label, short) {
   return h(
     'div',
@@ -2692,8 +2508,6 @@ function noMeter(label, short) {
 }
 function quotaNote(a, q) {
   const setup = setupFor(a.family)
-  // One setup turns quota on for every account of the Family, so the switch lives in the group header only.
-  // A check that asks the Host (Grok) and is turned off, or failed (spec §3.26): say why and what to do.
   if (q.reason === 'fetch-failed')
     return h(
       'div',
@@ -2737,7 +2551,6 @@ function quotaNote(a, q) {
     askWhy(a, q),
   )
 }
-// "Ask AI why" in a quota cell with no data or an error (spec §3.28).
 function askWhy(a, q) {
   if (!quotaAskable(q.reason)) return null
   return h(
@@ -2761,7 +2574,6 @@ function askWhy(a, q) {
     t('ask.quotaWhy'),
   )
 }
-// The newest session of this login on this computer: the Account's own and its Same Login's (spec §3.31).
 function lastUseOf(a) {
   const refs = [a.ref, ...(a.sameLogin || [])]
   const times = (S.state ? S.state.accounts : [])
@@ -2770,7 +2582,6 @@ function lastUseOf(a) {
     .filter(Number.isFinite)
   return times.length ? new Date(Math.max(...times)).toISOString() : null
 }
-// A note under the bars that was not there at the last render fades in once; the first paint draws all at rest.
 const noteSeen = new Set()
 function noteClass(key, cls, present) {
   if (!present) {
@@ -2782,7 +2593,6 @@ function noteClass(key, cls, present) {
   return cls + (fresh ? ' q-new' : '')
 }
 function quotaBlock(a, now, cols) {
-  // Still reading (a slow plugin or Host): say so where its numbers will appear; the page asks again soon.
   if (a.pending)
     return h(
       'div',
@@ -2792,19 +2602,14 @@ function quotaBlock(a, now, cols) {
   const q = a.quota
   if (!q) return h('div', { class: 'quota' }, h('div', { class: 'q-note' }, '—'))
   if (q.status !== 'ok') return h('div', { class: 'quota' }, quotaNote(a, q))
-  // Each window by its own read time (ADR-0073); the row says the oldest once, under the bars.
   const lastUse = lastUseOf(a)
   const every = family(a.family).quotaEvery
   const age = quotaAge(q, now, lastUse, every)
   const stale = age.stale
-  // Over an hour old but unused here since: the numbers stand, and the hover text says what it cannot see.
   const quiet = !stale && age.quiet
-  // Old numbers of a Host that cannot be asked (Claude Code) change only when a session runs in the account.
   const waits = stale && !q.fetchError && !family(a.family).quotaRefresh ? t('quota.staleSession') : null
   const wins = q.windows || []
-  // A reading borrowed from another Account of the same login says where it came from (spec §3.21).
   const from = q.from ? t('quota.sharedFrom', { name: refName(q.from), ago: ago(q.observedAt) }) : null
-  // Where the numbers came from when the Host was asked (spec §3.26), and why the latest ask failed.
   const via = q.fetched ? t('quota.fetchedFrom', { host: famTitle(a), ago: ago(q.observedAt) }) : null
   const failed = q.fetchError ? t('quota.lastCheckFailed', { why: q.fetchError }) : null
   const title =
@@ -2816,7 +2621,6 @@ function quotaBlock(a, now, cols) {
     ]
       .filter(Boolean)
       .join('\n') || null
-  // The age next to the numbers only once they are older than the Family asks (or old); failed and undated at once.
   const showAge = Boolean(age.showAge && wins.length)
   const asOf = showAge
     ? h(
@@ -2833,8 +2637,6 @@ function quotaBlock(a, now, cols) {
   if (!showAge) noteClass(a.ref + ':asof', '', false)
   const resets = limitResetsNote(a, q)
   const resetBtn = resetButton(a, q, now)
-  // --qr: this row's own number of windows, so a narrow list can split the width between them alone (--qn is the
-  // widest Family's, for the wide list's shared columns).
   return h(
     'div',
     {
@@ -2847,7 +2649,6 @@ function quotaBlock(a, now, cols) {
     },
     wins.length
       ? cols.map((c) => {
-          // WHY: a model group with both 5-hour and weekly limits stacks every window in its column, shortest first (spec §3.26).
           const same = columnWindows(wins, c)
           if (!same.length) return noMeter(winTitle(c), winShort(c))
           if (same.length === 1) return meter(same[0], now, windowAge(q, same[0], now, lastUse, every), false)
@@ -2860,12 +2661,9 @@ function quotaBlock(a, now, cols) {
           )
         })
       : h('div', { class: 'q-note' }, t('quota.noWindows')),
-    // Old numbers keep their colours and say their age once, under the bars, next to the Limit Resets the account holds.
     asOf || resets || resetBtn ? h('div', { class: 'q-foot' }, asOf, resets, resetBtn) : null,
   )
 }
-// The Limit Resets an account holds (ADR-0072), where its Host tells: a quiet count under the bars, with when it
-// was read and when the next one expires in the hover text. A Same Login is one row, so it shows once.
 function limitResetsNote(a, q) {
   const r = q.limitResets
   if (!r || !(r.available > 0)) {
@@ -2885,10 +2683,6 @@ function limitResetsNote(a, q) {
     tn('reset.count', r.available),
   )
 }
-// ---------- using a Limit Reset (spec §3.40, ADR-0072) ----------
-// Codex spends one through its own CLI, after a dialog that shows the numbers read just now; Claude Code can only
-// be sent to the vendor's page. A button shows on the row when it matters (limitResetOffer); otherwise the action is
-// in the row's menu and the command palette. Nothing here spends by itself.
 function resetKind(a) {
   return a.kind === 'api' || BOOT.readOnly ? null : family(a.family).limitReset || null
 }
@@ -2900,7 +2694,6 @@ function resetSite(a) {
 function resetWindowName(w) {
   return (w.name ? w.name + ' · ' : '') + winTitle(w.label)
 }
-// What the link is for: the tight windows, who the account is, and what sideby cannot see.
 function resetPageHint(a, q, offer) {
   const tight = offer
     ? offer.tight.map((i) => resetWindowName(q.windows[i]) + ' ' + Math.round(q.windows[i].usedPercent) + '%')
@@ -2924,7 +2717,6 @@ function resetButton(a, q, now) {
   const busy = ui.resetRef === a.ref
   const cls = noteClass(a.ref + ':resetbtn', kind === 'page' ? 'q-reset' : 'btn btn-sm q-reset-btn', true)
   if (kind === 'page') {
-    // One quiet line: the link that opens the page, then the browser user it opens in, which is also where to change it.
     const where = resetWhere(a)
     return h(
       'span',
@@ -3021,8 +2813,6 @@ async function refreshAccountQuota(a) {
   ui.refreshRef = null
   renderAccounts()
 }
-// The same action in the row's menu, also when the row shows no button. A Host that says an account holds none has
-// no item; one that cannot tell (Claude Code) always has the link.
 function resetItem(a) {
   const kind = resetKind(a)
   if (!kind) return null
@@ -3043,8 +2833,6 @@ function resetItem(a) {
     run: () => openReset(a),
   }
 }
-// The browser user the vendor's page opens in when nobody is asked: the one chosen for the account, else the only
-// one found signed in to it. Null: not known (the default browser, or the user picks).
 function resetBrowser(a) {
   const info = browserFor(a)
   if (!info) return null
@@ -3052,12 +2840,10 @@ function resetBrowser(a) {
   if (chosen) return info.b.profiles.find((p) => p.dir === chosen) || { dir: chosen, name: chosen }
   return info.found.length === 1 ? info.found[0] : null
 }
-// Whether a click asks which browser user first: Chrome's are known here, and none of them is this account's for sure.
 function resetAsks(a) {
   const info = browserFor(a)
   return Boolean(info?.b.enabled && info.b.found && info.b.profiles.length && !resetBrowser(a))
 }
-// Next to the link: where the page will open, and the way to change it. Nothing where sideby cannot pick a browser user.
 function resetWhere(a) {
   if (!browserFor(a)) return null
   const p = resetBrowser(a)
@@ -3067,9 +2853,7 @@ function resetWhere(a) {
     ? { label: t('reset.in.pick'), hint: t('reset.in.pickHint', { site: resetSite(a) }) }
     : { label: t('reset.in.default'), hint: t('reset.in.defaultHint', { site: resetSite(a) }) }
 }
-// After the jump to the vendor's page: when the user is back on this page, that account's quota is asked once.
 const resetJump = { ref: null, away: false }
-// p: the browser user picked in the dialog. direct: do not ask, open where sideby would by itself.
 async function openResetPage(a, p = undefined, direct = undefined) {
   if (ui.resetRef) return
   if (!p && !direct && resetAsks(a)) {
@@ -3120,7 +2904,6 @@ async function resetReturned() {
   await load({ silent: true })
   renderAccounts()
 }
-// The accounts the palette's "Use a limit reset" offers: one row per login, those a Host says hold none left out.
 function resetCandidates() {
   if (!S.state) return []
   return S.state.accounts.filter((a) => {
@@ -3131,8 +2914,6 @@ function resetCandidates() {
   })
 }
 let rs = null
-// "#reset=<account>": where the Menu Bar Item sends the user for a Codex account. It only opens the confirmation;
-// the address is cleaned at once, so a reload does not open it again.
 function resetFromHash() {
   const m = /^#reset=(.+)$/.exec(location.hash)
   if (!m || !S.state) return
@@ -3147,7 +2928,7 @@ function resetFromHash() {
   if (!a || dlg.el?.open) return
   const lead = loginLead(a)
   const head = (lead && S.state.accounts.find((x) => x.ref === lead)) || a
-  // Only the confirmation opens from an address: a link never starts a browser or uses anything by itself.
+  // WHY: a link may only open the confirmation; it never starts a browser or spends anything by itself.
   if (resetKind(head) === 'use') openReset(head)
 }
 function openResetPick() {
@@ -3175,7 +2956,6 @@ function openReset(a) {
   renderReset()
   resetPlan()
 }
-// The plan: the count and the quota read from the Host now, never the numbers the row happened to show.
 async function resetPlan() {
   const mine = rs
   try {
@@ -3211,9 +2991,7 @@ async function resetConfirm() {
   } catch (e) {
     rs.error = e
     if (e.operationId) rs.operationId = e.operationId
-    // A confirmation that got no answer the page can read (the connection dropped, a server error, a reply that is
-    // not a result) may have been carried out: it is as unknown as a Host that did not answer, and "Check again"
-    // asks about that same operation. Only an answer that says so (4xx, an expired page) is a plain error.
+    // WHY: without a readable answer the Limit Reset may be spent; only a clear refusal is a plain error.
     rs.lost =
       e.code !== 'outcome-unknown' && Boolean(e.network || e.status >= 500 || e.retryable === undefined)
     rs.step = e.code === 'outcome-unknown' || rs.lost ? 'unknown' : 'error'
@@ -3224,8 +3002,6 @@ async function resetConfirm() {
   await load({ silent: true })
   if (rs === mine && dlg.kind === 'reset') renderReset()
 }
-// One window in the dialog: its name, used percent, own reset time and bar. The same element stays through the
-// steps, so the bar eases from the old number to the real one the Host reports afterwards.
 function resetWindowRow(w, now, busy) {
   const st = windowState(w, now, WARN, FAIL, LONG)
   const key = (w.name || '') + '|' + w.label
@@ -3361,8 +3137,6 @@ function renderReset() {
     return
   }
   const plan = rs.plan
-  // While the plan is being read, the row's kept numbers hold the place of the fresh ones, so the dialog opens at
-  // the size it will have.
   const shown =
     rs.result?.quota && rs.result.quota.status === 'ok'
       ? rs.result.quota
@@ -3425,7 +3199,6 @@ function renderReset() {
       h('span', { 'data-patch': '' }, stockLine),
     ),
   )
-  // One message slot, the same height through the steps: what confirming does, then what happened.
   let msg = null
   if (rs.step === 'busy')
     msg = h('p', { class: 'note rs-msg', role: 'status' }, spinner(), t('reset.busy', { host: famTitle(a) }))
@@ -3506,7 +3279,6 @@ function renderReset() {
 }
 function usageBlock(a) {
   const u = a.usage
-  // Its usage is still being parsed while the rest is in: two lines, as the numbers take, so the row keeps its height.
   if (!u && a.usagePending) {
     return h(
       'div',
@@ -3534,7 +3306,6 @@ function usageBlock(a) {
     )
   }
   const rate = cacheHitRate(u)
-  // A tool whose records name sessions but not tokens (Cursor CLI): say how many, not "0 tokens".
   if (!u.totalTokens && u.sessions > 0) {
     return h(
       'div',
@@ -3583,8 +3354,6 @@ function lastUsed(a, cls = 'last') {
     at ? ago(at) : h('span', { class: 'faint' }, '—'),
   )
 }
-// The line under a row's name, with a copy of the last use at its end: the medium-width list shows that copy
-// instead of the column (the styles show one of the two), so the time stays next to the account it belongs to.
 function metaLine(line, a) {
   return h('div', { class: 'ident-meta' }, line, lastUsed(a, 'last-inline'))
 }
@@ -3620,8 +3389,6 @@ function healthChip(a) {
     text,
   )
 }
-// Who the attention words speak about. Inside a login group the quota warning is the first row's, so another
-// row's word is only about the row itself.
 function attentionSubject(a) {
   const lead = loginLead(a)
   return !lead
@@ -3630,7 +3397,6 @@ function attentionSubject(a) {
       ? Object.assign({}, a, { quota: undefined })
       : Object.assign({}, a, { quota: a.quota && Object.assign({}, a.quota, { from: undefined }) })
 }
-// A word, not only a colour (spec §3.8): what kind of look the account needs; the reason is on hover.
 function attentionWord(subject, reason) {
   const lvl =
     reason === 'health-fail'
@@ -3642,7 +3408,6 @@ function attentionWord(subject, reason) {
   const word =
     reason === 'health-fail' ? t('att.fix') : reason === 'quota-high' ? t('att.quota') : t('att.check')
   const dot = h('span', { class: 'dot dot-' + lvl, 'aria-hidden': 'true' })
-  // A health label opens the account's findings, as the health chip of the details does.
   if (reason !== 'quota-high')
     return h(
       'button',
@@ -3661,19 +3426,15 @@ function attentionWord(subject, reason) {
     )
   return h('span', { class: 'tag tag-' + lvl + ' att-tag', title: why, 'aria-label': why }, dot, word)
 }
-// The word a directory inside a Same Login's details shows when it needs a fix or a look.
 function attentionDot(a) {
   const subject = attentionSubject(a)
   const r = reasonsOf(subject, Date.now())
   const reason = ['health-fail', 'quota-high', 'health-warn'].find((x) => r.includes(x))
   return reason ? attentionWord(subject, reason) : null
 }
-// The one status badge after the name (spec §3.27): needs a fix, running low, the other attention words, then
-// recommended, then API. The rest is in the details or on hover.
 function statusBadge(a, members) {
   const subject = attentionSubject(a)
   const next = members ? members.some(isNext) : isNext(a)
-  // A Same Login row speaks for every directory in it: an expired one is named (ADR-0071).
   const expired = expiredLogins(members || [a])
   const reasons = reasonsOf(subject, Date.now())
   if (expired.length && !reasons.includes('login-expired')) reasons.push('login-expired')
@@ -3713,9 +3474,6 @@ function otherBadge(a, k) {
   if (k === 'api') return h('span', { class: 'tag tag-warn', title: t('tip.api.body') }, t('acct.api'))
   return null
 }
-// An Expired Login (ADR-0071): a word, and "Sign in again" beside it, which opens the sign-in in the terminal. In a
-// Same Login row the word names every expired directory, each with its own button. After a sign-in sideby started it
-// says it waits for confirmation. row is the ref of the row it sits in, so it can shrink away when it goes.
 function expiredBadge(list, named, row) {
   const waiting = list.every((m) => m.loginProblem?.signedInAt)
   const why = list
@@ -3747,7 +3505,6 @@ function expiredBadge(list, named, row) {
       },
       todo.length > 1 ? t('acct.signInName', { name: m.name }) : t('acct.signInAgain'),
     )
-  // It grows in once; the class goes after that, so a refresh with the same answer keeps this element.
   return h(
     'span',
     {
@@ -3765,8 +3522,6 @@ function expiredBadge(list, named, row) {
     todo.map(btn),
   )
 }
-// The badge a row showed before its sign-in works again: kept for one more render while it fades and narrows to
-// nothing (180 ms, none under reduced motion), then the next render drops it.
 function expiredBadgeLeaving(row) {
   if (REDUCED) return null
   const old = document.querySelector('.exp-badge[data-row="' + CSS.escape(row) + '"]')
@@ -3795,8 +3550,6 @@ function expiredBadgeLeaving(row) {
   }, 0)
   return old
 }
-// An Account's short commands, as quiet text after its title: those that only start it first, then those with Host
-// arguments; each says on hover what it adds. A card too narrow for all of them ends in an ellipsis.
 function aliasText(a, list) {
   if (!list.length) return null
   const line = (x) => {
@@ -3809,7 +3562,6 @@ function aliasText(a, list) {
     list.map((x) => h('span', { class: 'alias', title: line(x) }, x)),
   )
 }
-// A Same Login row (spec §3.21) gets a link mark after the name; what it means is on hover.
 function loginMark(members) {
   if (!members || members.length < 2) return null
   const text = t('login.label', { names: members.map((m) => m.name).join(', ') }) + '\n' + t('login.explain')
@@ -3818,11 +3570,8 @@ function loginMark(members) {
 function statusLine(el) {
   return el ? h('div', { class: 'ident-status' }, el) : null
 }
-// members: the directories of a Same Login shown as this one row (spec §3.21).
-// opts.linked: the directories a card marks as one login without speaking for them (its badge stays its own).
 function nameLine(a, members = undefined, opts = undefined) {
   const o = opts || {}
-  // An API Account with a short command is named by it (cc-kimi); its ref is in the line under it.
   const named = accountTitle(a)
   return h(
     'div',
@@ -3842,16 +3591,12 @@ function nameLine(a, members = undefined, opts = undefined) {
     statusLine(statusBadge(a, members)),
   )
 }
-// An organization name as the vendor wrote it, without a trailing comma or full stop it sometimes carries.
 function orgText(org) {
   return org ? String(org).replace(/[\s,，;；、。]+$/u, '') : ''
 }
-// The name part of a ref (claude:001 gives 001), as rows show other Accounts of the same Family.
 function refName(ref) {
   return String(ref).slice(String(ref).indexOf(':') + 1)
 }
-// Who the account is signed in as, under its name, in full unless the cell is too narrow; masked while "Hide
-// emails" is on. The Browser Sign-in is in the details (spec §3.27).
 function emailLine(a) {
   const id = a.identity
   if (!id?.email) return null
@@ -3876,7 +3621,6 @@ function emailLine(a) {
     ),
   )
 }
-// The Browser Sign-in as a line of the details: which Chrome browser user signed in to the account's website.
 function browserItem(a) {
   const b = browserButton(a)
   if (!b) return null
@@ -3906,7 +3650,6 @@ function browserItem(a) {
     ),
   )
 }
-// The browser user the person chose for this account themselves (config browser.choices), if any.
 function browserChosen(a) {
   const b = browserInfo()
   return b?.choices?.[a.ref] || null
@@ -3937,7 +3680,6 @@ async function openDesktop(a) {
           ? t('desk.focused', { app: r.app, ref: r.ref })
           : ''
     if (text) toast(text)
-    // Notices say what to do next (sign in, close other windows while signing in); they stay a little longer.
     for (const n of r.notices || []) toast(n, { kind: 'info', duration: 12000 })
   } catch (e) {
     toast(t('desk.failed', { ref: a.ref, msg: e.message }), { kind: 'fail' })
@@ -3946,8 +3688,6 @@ async function openDesktop(a) {
   renderAccounts()
   load({ silent: true })
 }
-// Browser Sign-ins (spec §3.24): which Chrome browser user signed in to the account's website, read on this
-// computer only. Off: the button explains what turning it on reads. On: it names the browser user, and opens it.
 const siteOf = (b, family) =>
   String(b.sites?.[family] || '')
     .replace(/^https:\/\//, '')
@@ -3961,12 +3701,9 @@ function browserFor(a) {
   if (!b.families.matched.includes(a.family) && !b.families.openOnly.includes(a.family)) return null
   return { b, found: b.enabled ? b.profiles.filter((p) => p.signIns.includes(a.ref)) : [] }
 }
-// A browser user's name may be an email; it hides with the others.
 function profileName(name) {
   return String(name).includes('@') ? emailText(name) : name
 }
-// A browser user shows as the Google account it uses in Chrome, else its name. Two that would show the same get
-// their folder after it.
 function profileLabel(p) {
   const b = browserInfo()
   const full = b?.profiles.find((o) => o.dir === p.dir) || p
@@ -4019,11 +3756,9 @@ async function openBrowser(a, p) {
   if (dlg.kind === 'browser') renderBrowser()
 }
 let br = null
-// mode 'reset': the same choice, for the page where a Limit Reset is used; "Open" opens that page.
 function openBrowserDialog(a, mode = undefined) {
   br = { ref: a.ref, busy: false, error: null, mode: mode || null }
   showDialog('browser')
-  // Rows skip background renders while a dialog is open; turning the finding on changes what they show.
   dlg.onClose = () => renderAccounts()
   renderBrowser()
 }
@@ -4095,7 +3830,6 @@ function brProfileRow(a, p) {
     ),
   )
 }
-// Remembers the person's own choice for this account, or with null lets sideby find it again; sideby's config only.
 async function brChoose(a, dir) {
   br.busy = true
   br.error = null
@@ -4149,7 +3883,6 @@ function renderBrowser() {
     ),
   ]
   if (reset) {
-    // A reset belongs to the login of the page, so the dialog says who to look for, and keeps the plain way open.
     const who = a.identity?.email ? emailText(a.identity.email) : a.ref
     body.push(h('p', null, t('reset.in.intro', { site: resetSite(a), who })))
     if (!resetBrowser(a))
@@ -4285,8 +4018,6 @@ function renderBrowser() {
   if (br.error) body.push(errorNote(br.error, null))
   setKids(dlg.el, dialogFrame(t(reset ? 'reset.in.title' : 'br.title') + ' · ' + a.ref, a.family, body, foot))
 }
-// How to get a Host that cannot run: the sentence, then on its own line the install command to copy (with the
-// install page next to it) when the Family has one; without a command the sentence ends with the page's link.
 function hostNote(fam) {
   const cmdLine = () =>
     h(
@@ -4308,8 +4039,6 @@ function hostNote(fam) {
 function notes(a) {
   const fam = family(a.family)
   const out = []
-  // A read error says why and what to do next: its reason is on screen, the settings file opens from here when the
-  // reason names it, and an AI can fix it.
   if (a.error) {
     const item = settingsItem(a)
     const file = item && a.error.includes(family(a.family).settingsFile) ? item : null
@@ -4355,8 +4084,6 @@ function notes(a) {
   if (a.hostInstalled === false) out.push(h('div', { class: 'note note-warn' }, hostNote(fam)))
   return out.length ? h('div', { class: 'row-notes' }, out) : null
 }
-// What a row or card shows depends on more than the account (health, view preferences, language); the
-// fingerprint covers what its click handlers use.
 function rowSig(a) {
   return sig([
     a,
@@ -4376,16 +4103,12 @@ function rowSig(a) {
     famHidden(a.family),
   ])
 }
-// Whether the row sits in a login group (spec §3.21): its first row then shows the quota for all of them.
 function inLogin(a) {
   return ui.loginRefs.has(a.ref)
 }
-// The group's first row, which shows the quota for all of them.
 function loginLead(a) {
   return ui.loginRefs.get(a.ref) || null
 }
-// A row shows who the account is, its quota and its last use; a click opens the details under it (model, tokens,
-// Health) and closes them again. The choice is kept in this browser's preferences.
 function isOpen(a) {
   return prefs.open[a.ref] === true
 }
@@ -4408,9 +4131,6 @@ function rowToggle(a) {
     icon('chevron', 'chev'),
   )
 }
-// The whole account cell (and a folded row anywhere) folds and opens it, not only the arrow; the buttons and links
-// inside keep their own action, and a click that ends a text selection does nothing.
-// A click folds the row unless it ended a drag that selects text; a selection left from before does not block it.
 let downAt = null
 document.addEventListener(
   'pointerdown',
@@ -4419,7 +4139,6 @@ document.addEventListener(
   },
   true,
 )
-// A double click would select a word under the pointer as well as fold the row twice; keep the word unselected.
 document.addEventListener('mousedown', (e) => {
   if (
     e.detail > 1 &&
@@ -4440,8 +4159,6 @@ function foldHit(run) {
     run()
   }
 }
-// Folding animates: the height eases while the details fade and the arrow turns. A click during the motion turns
-// it around from where it is. Reduced motion just switches.
 const EASE = 'cubic-bezier(.2, 0, 0, 1)'
 const FOLD_MS = 220
 const folding = new Set()
@@ -4451,8 +4168,6 @@ function rowDetails(el) {
 function moving() {
   return !(REDUCED || document.hidden || !Element.prototype.animate)
 }
-// Eases el's height from 'from' to its current height (measured with the 'hide' parts out of the layout),
-// fading 'parts' toward 'opacity'; 'done' runs at the end unless a newer fold took over.
 function ease(el, from, hide, parts, opacity, done) {
   const run = el._fold
   const fades = parts.map((p) => +getComputedStyle(p).opacity)
@@ -4492,7 +4207,6 @@ function ease(el, from, hide, parts, opacity, done) {
     () => {},
   )
 }
-// A row folds in place: only its arrow, class and details change, so the rest of the list is left alone.
 function toggleRow(a) {
   const open = !isOpen(a)
   if (open) prefs.open[a.ref] = true
@@ -4507,7 +4221,6 @@ function toggleRow(a) {
   const btn = el.querySelector('.row-toggle')
   if (btn) syncAttrs(btn, rowToggle(a))
   el.classList.toggle('row-open', open)
-  // A Same Login row (ADR-0026) opens onto its directories.
   const ms = el.classList.contains('row-login')
     ? loginMembers(S.state.accounts.filter((x) => ui.loginRefs.get(x.ref) === a.ref))
     : null
@@ -4532,7 +4245,6 @@ function toggleRow(a) {
 function groupParts(el) {
   return [...el.querySelectorAll(':scope > :not(.group-head)')].filter((x) => x instanceof HTMLElement)
 }
-// A group closes on the page as it is and renders when the motion ends; it opens by rendering its body first.
 function toggleGroup(key, domKey) {
   const find = () => document.querySelector('#accounts > [data-key="' + CSS.escape(domKey) + '"]')
   const el = find()
@@ -4552,7 +4264,6 @@ function toggleGroup(key, domKey) {
     ease(el, from, parts, parts, 0, renderAccounts)
     return
   }
-  // Turned around while closing: the body is still there.
   if (el._fold) {
     btn.setAttribute('aria-expanded', 'true')
     ease(el, from, [], groupParts(el), 1, renderAccounts)
@@ -4572,8 +4283,6 @@ function toggleGroup(key, domKey) {
   ease(now, from, [], parts, 1, () => {})
   for (const p of parts) p.style.opacity = ''
 }
-// The Account 'sideby next <family>' would pick; the server ranks it with the CLI's rule (spec §3.13).
-// "Suggested": a click says what it means and offers the command, instead of copying without a word.
 function nextTag(a) {
   const b = h(
     'button',
@@ -4612,11 +4321,9 @@ function nextTag(a) {
 function isNext(a) {
   return Boolean(S.state?.handoff && S.state.handoff[a.family] === a.ref)
 }
-// Sessions already running on the Next pick's login (ADR-0083); 0 when none or not known.
 function nextRunning(a) {
   return S.state?.handoffRunning?.[a.family] || 0
 }
-// Why the pick goes first, as the Panel state says (ADR-0083); the general line when it says nothing.
 function nextWhyKey(a) {
   const why = S.state?.handoffReason?.[a.family]
   const keys = {
@@ -4658,16 +4365,10 @@ function row(a, now, cols) {
     (anchor) => accountMenu(a, anchor),
   )
 }
-// What a right-click on el opens (see openContextMenu).
 function withMenu(el, open) {
   el.sidebyMenu = open
   return el
 }
-// Directories signed in as one login (spec §3.21, ADR-0026) are one row: the vendor counts one quota, so the row
-// shows it once, with the email and the newest use; opening it lists each directory with its own short command,
-// last use, tokens, Health, a button that copies its start command and its own menu.
-// The directory that names a Same Login row: the one the user put first (Display Order), else the main one, else
-// the first by name.
 function loginMembers(members) {
   const order = accountOrder(members[0].family) || []
   const at = (m) => {
@@ -4683,7 +4384,6 @@ function loginMembers(members) {
         x.name.localeCompare(y.name, undefined, { numeric: true }),
     )
 }
-// Names the row after another directory: puts it just before the current one in the Display Order.
 function showLoginAs(ms, m) {
   const before = displayOf()
   const next = copyDisplay(before)
@@ -4802,7 +4502,6 @@ function sameLoginNote(a) {
     mergeButton(a),
   )
 }
-// Gives one directory of a Same Login a login of its own (spec §3.21 "换个账号登录"): its sign-in, in a terminal.
 function useOtherButton(a) {
   return h(
     'button',
@@ -4822,8 +4521,6 @@ function rowDetail(a) {
   const same = sameLoginNote(a)
   const b = browserInfo()
   const signIns = Boolean(b?.enabled && !BOOT.readOnly)
-  // One panel of four cells: how it runs, its Chrome sign-in, tokens, health. Every row has every cell, so the
-  // cells line up down the list; an account without a Chrome sign-in says so with a dash.
   return h(
     'div',
     { class: 'row-detail' + (signIns ? '' : ' rd-nobr') },
@@ -4876,9 +4573,7 @@ function rowDetail(a) {
     ),
   )
 }
-// A card shows everything at once; it has room for it.
 function card(a, now, cols) {
-  // A Same Login shows as a link mark after the name (its note and "Use another account" are in the menu).
   const peers = a.sameLogin?.length ? [a, ...a.sameLogin.map((r) => ({ name: refName(r) }))] : null
   return withMenu(
     h(
@@ -4897,7 +4592,6 @@ function card(a, now, cols) {
         nameLine(a, null, { linked: peers }),
         h('div', { class: 'row-end' }, moreButton(a)),
       ),
-      // The last use follows who it is, as in the medium list; a card without one shows nothing there.
       h(
         'div',
         { class: 'card-id' },
@@ -4912,8 +4606,6 @@ function card(a, now, cols) {
       notes(a),
       quotaBlock(a, now, cols),
       cardBrowser(a),
-      // Tokens on the left, the row's own buttons on the right. A health problem shows in the label after the name
-      // (it opens the same filter), so the foot does not say it again.
       h(
         'footer',
         { class: 'card-foot' },
@@ -4924,8 +4616,6 @@ function card(a, now, cols) {
     (anchor) => accountMenu(a, anchor),
   )
 }
-// A Same Login as one card (spec §3.21), as the list shows it as one row: named after its first directory, the
-// other directories listed under who it is, one quota, the tokens of all of them, one menu for all of them.
 function loginCard(members, now, cols) {
   const ms = loginMembers(members)
   const a = ms[0]
@@ -4990,7 +4680,6 @@ function loginCard(members, now, cols) {
     (anchor) => loginMenu(ms, anchor),
   )
 }
-// A card's Chrome sign-in: one line, the browser user as a link that opens the website, then Change.
 function cardBrowser(a) {
   const b = browserInfo()
   if (!b?.enabled || BOOT.readOnly || !browserFor(a)) return null
@@ -5016,10 +4705,8 @@ function cardBrowser(a) {
     ),
   )
 }
-// The list's column titles, once per group under its header. Screen readers get each cell's own label instead.
 function colHead(cols, list) {
   const left = prefs.quota === 'left'
-  // A group where no account reports windows (no public source, quota off) keeps the columns but not their titles.
   const titled = list.some((a) => a.quota && a.quota.status === 'ok')
   return h(
     'div',
@@ -5036,10 +4723,8 @@ function colHead(cols, list) {
     h('span', { class: 'ch-more' }),
   )
 }
-// Quota is on but no account of the Family has numbers yet: say what brings the first ones.
 function waitingForQuota(fam) {
   const setup = setupFor(fam)
-  // A plan that only adds the refresh (ADR-0056) means quota is already on.
   if (!setup || !(setup.plan.status === 'enabled' || setup.plan.upgrade)) return false
   const all = S.state.accounts.filter((a) => a.family === fam && a.kind !== 'api')
   const waiting = all.some(
@@ -5048,10 +4733,7 @@ function waitingForQuota(fam) {
   const any = all.some((a) => a.quota && a.quota.status === 'ok')
   return waiting && !any
 }
-// The group's attention tag says who and why: with one Account its name and reason, and a click shows its row;
-// with more, the count, each one's reason on hover, and a click shows only them (as the summary card does).
 function attentionTag(needing, now) {
-  // Red when one of them needs a fix or has a red quota bar, so the tag matches what the rows show.
   const lvl = needing.some(
     (a) => reasonsOf(a, now).includes('health-fail') || quotaHighLevel(a, now, FAIL, LONG.fail) === 'fail',
   )
@@ -5088,11 +4770,7 @@ function attentionTag(needing, now) {
     tn('group.attention', needing.length),
   )
 }
-// ---------- Grok Bot windows (ADR-0019) ----------
-// Windows of an app that signs in apart from every account, so they get a group of their own after the accounts.
-// A new window gets the next free three-digit name; removing one asks inside its row first.
 const APP_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/
-// A plain bot glyph, not the grok mark: these windows are not grok (Grok Build) accounts.
 function appBadge() {
   return h('span', { class: 'badge badge-sm badge-logo', 'aria-hidden': 'true' }, icon('bot'))
 }
@@ -5151,7 +4829,6 @@ function appRow(p) {
       : h(
           'div',
           { class: 'row-actions app-actions' },
-          // The same screen button as an account's row end: open the window, or bring it to the front.
           h(
             'button',
             {
@@ -5196,7 +4873,6 @@ function appRow(p) {
       'data-key': p.ref,
       'data-sig': sig([p, busy, asking, Boolean(ui.appBusy)]),
     },
-    // A gap where an account row has its open arrow, so the marks and names line up with the accounts above.
     h(
       'div',
       { class: 'ident' },
@@ -5405,7 +5081,6 @@ function appGroup(list) {
     collapsed || ui.arrange ? null : appFoot(list),
   )
 }
-// A desktop app window in the arrange mode: grip, mark, name, up and down.
 function appArrangeRow(p, id) {
   const units = ui.order.units[id] || []
   const at = units.findIndex((u) => u[0] === p.name)
@@ -5465,11 +5140,9 @@ function appArrangeRow(p, id) {
     ),
   )
 }
-// Shown with the account groups unless a family filter or the attention filter is on; the search matches names.
 function appGroups() {
   return appIds().map(appGroupFor).filter(Boolean)
 }
-// A desktop app's group, its windows in the Display Order (spec §3.25); none under a family or attention filter.
 function appGroupFor(id) {
   if (prefs.family || ui.attention) return null
   const q = ui.query.trim().toLowerCase()
@@ -5537,7 +5210,6 @@ function group(fam, list, total, now, cols) {
     (a) => a.quota && a.quota.status === 'unavailable' && a.quota.reason === 'not-enabled',
   )
   const bodyId = 'grp-' + fam.replace(/[^a-zA-Z0-9_-]/g, '_')
-  // The arrange mode shows every group open, as a short list, in either view (spec §3.25).
   const cards = prefs.view === 'cards' && !ui.arrange
   const collapsedNow = collapsed && !ui.arrange
   ui.order.units[fam] = loginClusters(list).map((x) => (Array.isArray(x) ? x.map((a) => a.name) : [x.name]))
@@ -5658,7 +5330,6 @@ function emptyState() {
   return h(
     'div',
     { class: 'empty' },
-    // The header's mark, cloned (page.ts takes it from core/brand-mark.ts).
     h(
       'span',
       { class: 'logo', 'aria-hidden': 'true' },
@@ -5749,16 +5420,13 @@ function loadErrorBlock() {
     ),
   )
 }
-// ---------- Display Order and Pinned Accounts (spec §3.25) ----------
 const PIN_MAX = 3
 function displayOf() {
   return S.state?.display || {}
 }
-// Every Family id in the Display Order, the ones only accounts name (a plugin that failed) last.
 function familyOrder() {
   const ids = S.state.families.map((f) => f.id)
   for (const a of S.state.accounts) if (!ids.includes(a.family)) ids.push(a.family)
-  // Desktop apps with windows of their own (Grok Bot) take a place in the same order, after the tools by default.
   for (const id of appIds()) if (!ids.includes(id)) ids.push(id)
   return inDisplayOrder(ids, (x) => x, displayOf().families)
 }
@@ -5777,7 +5445,6 @@ function pinnedOf(fam) {
 function isPinned(a) {
   return pinnedIn(a, pinnedOf(a.family))
 }
-// Whether a shown unit (an account, or the directories of one login) is pinned.
 function unitPinned(fam, unit) {
   const pins = pinnedOf(fam)
   return unit.some((n) => {
@@ -5785,12 +5452,10 @@ function unitPinned(fam, unit) {
     return a ? pinnedIn(a, pins) : pins.includes(n)
   })
 }
-// Pinned places taken in a Family: a Same Login pinned together counts once.
 function pinnedUnits(fam) {
   const names = pinnedOf(fam)
   return loginClusters(S.state.accounts.filter((a) => a.family === fam && names.includes(a.name))).length
 }
-// Every account name of a Family, hidden ones too, in the Display Order.
 function allNames(fam) {
   if (isAppGroup(fam))
     return inDisplayOrder(
@@ -5820,8 +5485,7 @@ function copyDisplay(d) {
     hidden: Object.assign({}, d.hidden || {}),
   }
 }
-// Shows next at once and writes it to the config. Writes go one at a time; a failed one puts back what the config
-// last confirmed, never another write's unsaved state.
+// WHY: writes go one at a time; a failed one restores what config last confirmed, never another unsaved state.
 const displaySaves = { chain: Promise.resolve(), pending: 0, confirmed: null }
 function saveDisplay(before, next, failKey = undefined) {
   if (!displaySaves.pending) displaySaves.confirmed = before
@@ -5835,7 +5499,6 @@ function saveDisplay(before, next, failKey = undefined) {
       if (S.state.display === next) S.state.display = r.display
       return true
     } catch (e) {
-      // A newer write already on its way settles the screen; only the latest one puts things back.
       if (S.state.display === next) {
         S.state.display = displaySaves.confirmed
         renderDisplayed()
@@ -5852,12 +5515,10 @@ function saveDisplay(before, next, failKey = undefined) {
   )
   return run
 }
-// Pins or unpins an Account, with the other directories of its Same Login. A new pin goes last among the pinned.
 function togglePin(a) {
   const before = displayOf()
   const next = copyDisplay(before)
   const names = [a.name].concat((a.sameLogin || []).map(refName))
-  // Names of accounts that are gone are dropped on the way (spec §3.25).
   const list = pinnedOf(a.family).filter(
     (n) => !names.includes(n) && S.state.accounts.some((x) => x.family === a.family && x.name === n),
   )
@@ -5871,7 +5532,6 @@ function togglePin(a) {
   next.pinned[a.family] = list
   saveDisplay(before, next, 'pin.failed')
 }
-// What the Display Order changes on screen: the accounts, and the counts and tool filter that leave Hidden ones out.
 function renderDisplayed() {
   renderAccounts()
   renderSummary()
@@ -5879,7 +5539,6 @@ function renderDisplayed() {
   renderPageChrome()
 }
 
-// ---------- Disabled Families and Accounts (ADR-0095) ----------
 function disabledOf() {
   return S.state?.disabled || {}
 }
@@ -6023,8 +5682,6 @@ function allDisabledState() {
   )
 }
 
-// ---------- Hidden Families and Accounts (spec §3.25) ----------
-// Display only: a hidden Account still starts, shows in History and can be picked by a Handoff.
 function isHidden(a) {
   return hiddenIn(a, displayOf())
 }
@@ -6037,17 +5694,14 @@ function hiddenOf(fam) {
 function visibleAccounts() {
   return S.state.accounts.filter((a) => !isDisabled(a) && !isHidden(a))
 }
-// The accounts the list shows: the arrange mode and "Show hidden" bring the hidden ones back, marked.
 function listedAccounts() {
   const active = S.state.accounts.filter((a) => !isDisabled(a))
   return ui.arrange || ui.showHidden ? active : visibleAccounts()
 }
 function afterHide(hide, name, undo) {
-  // Hiding from the list itself makes the row go away; the toast says where it went and offers it back.
   if (hide && !ui.arrange && !ui.showHidden)
     toast(t('hide.done', { name }), { action: { label: t('order.undo'), run: undo } })
 }
-// Hides or shows an Account, with the other directories of its Same Login.
 function toggleHide(a) {
   const before = displayOf()
   const next = copyDisplay(before)
@@ -6074,7 +5728,6 @@ function toggleHideFamily(fam) {
     if (ok) afterHide(hide, family(fam).title, () => toggleHideFamily(fam))
   })
 }
-// The row menu's items: hide this account, or all of its tool; on a hidden row, show it again.
 function hideItems(a) {
   if (BOOT.readOnly) return []
   const title = family(a.family).title
@@ -6086,11 +5739,9 @@ function hideItems(a) {
     { icon: 'eyeOff', label: t('hide.family', { title }), run: () => toggleHideFamily(a.family) },
   ]
 }
-// A hidden row or group says so while "Show hidden" or the arrange mode brings it back.
 function hiddenMark(on) {
   return on ? h('span', { class: 'chip chip-sm hidden-chip' }, icon('eyeOff'), t('hide.mark')) : null
 }
-// The eye in the arrange mode: one click hides or shows the Family or the Account (with its Same Login).
 function hideToggle(label, hidden, run) {
   const text = t(hidden ? 'hide.showName' : 'hide.hideName', { name: label })
   return h(
@@ -6114,7 +5765,6 @@ function toggleShowHidden() {
   renderFamilyFilter()
   renderAccounts()
 }
-// Everything is hidden: say so, instead of the first-run screen that would suggest the accounts are gone.
 function allHiddenState() {
   return h(
     'div',
@@ -6245,8 +5895,6 @@ function renderRemoveAccount() {
   setKids(dlg.el, dialogFrame(t('remove.title', { ref: a.ref }), a.family, body, foot))
 }
 
-// ADR-0144 (spec §3.66): a Claude folder signed in as the same login as main can be folded into main. The dialog
-// shows the plan before anything moves, the reason when it cannot be done, and what happened afterwards.
 function canMerge(a) {
   return (
     !BOOT.readOnly && a.family === 'claude' && !a.isMain && (a.sameLogin || []).includes(a.family + ':main')
@@ -6326,7 +5974,6 @@ async function loadMergePlan() {
   mgState.error = null
   mgState.detail = null
   renderMergeAccount()
-  // WHY: the dialog may be closed and opened again for the same folder while an older answer is on its way.
   const asked = ++mgState.asked
   const mine = () => mgState.account === a && mgState.asked === asked
   try {
@@ -6379,13 +6026,11 @@ async function confirmMergeAccount() {
   renderMergeAccount()
   load({ silent: true })
 }
-// ADR-0144: the config entries the plan names, in words; one this page does not know is shown as sideby names it.
 function mergeCleaned(entry) {
   if (entry === 'display') return t('merge.clean.display')
   if (entry === 'quota cache') return t('merge.clean.quota')
   return entry.startsWith('accounts.') ? t('merge.clean.args') : entry
 }
-// ADR-0144: the system trash has no path, so sideby answers with these words; the page says them in its language.
 function mergePlace(to) {
   return to === 'the trash' ? t('merge.inTrash') : to
 }
@@ -6536,7 +6181,6 @@ function renderMergeAccount() {
       foot,
     ),
   )
-  // ADR-0144: how much there is to show is known only once the folder was read, so the dialog grows to it.
   const now = dlg.el.querySelector('.mg-body')
   if (was && now && was !== now.offsetHeight && moving())
     now.animate(
@@ -6547,14 +6191,9 @@ function renderMergeAccount() {
       { duration: 180, easing: 'ease-in-out' },
     )
 }
-// ADR-0144: every folder that is a second copy of a login, where the user can merge it or read why not; and the
-// place that says there is none.
 function duplicateFolders() {
   return (S.state?.accounts || []).filter((a) => !a.isMain && (a.sameLogin || []).length)
 }
-// WHY: Settings draws from the state, and a folder that was merged or removed is no longer in it. Its row stays for
-// one more draw, built again from what was drawn, while it shrinks away as the Sessions banner does (180 ms, none
-// under reduced motion); a row that is new while the section is open grows in the same way.
 const mgRows = { drawn: new Map(), leaving: new Set(), live: false, hooked: false }
 function mergeRowView(a) {
   const names = a.sameLogin.map(refName).join(', ')
@@ -6595,7 +6234,6 @@ function mergeRowsShown() {
   if (fresh.length) {
     const refs = fresh.map(refOf)
     for (const r of refs) mgRows.leaving.add(r)
-    // WHY: the list itself folds away only when nothing takes the place of its rows; it is kept across draws.
     const all = going.length === shown.length && !views.length
     const out = all
       ? [shown[0].closest('.mg-list'), pane.querySelector('[data-key="mg-ask"]')?.parentElement].filter(
@@ -6707,8 +6345,6 @@ function mergeItems() {
   return out
 }
 
-// The arrange mode: the only place to drag (spec §3.25). It starts from the order on screen, saves each move at
-// once, and "Done" offers to put back the order it started from.
 function sortAfter(start) {
   return start.sortBefore === 'manual' ? 'pressure' : start.sortBefore
 }
@@ -6727,7 +6363,6 @@ function endArrange() {
   const start = ui.arrange
   if (!start) return
   ui.arrange = null
-  // With no order of one's own left, "my order" is the default order: go back to the usual sort.
   if (!ordered()) {
     prefs.sort = sortAfter(start)
     savePrefs()
@@ -6786,7 +6421,6 @@ function arrangeBar() {
     ),
   )
 }
-// An account row in the arrange mode: grip, mark, name and short commands, then up, down and pin. Nothing else.
 function arrangeRow(a, ms) {
   const fam = a.family
   const units = ui.order.units[fam] || []
@@ -6832,7 +6466,6 @@ function arrangeRow(a, ms) {
     h(
       'div',
       { class: 'arrange-tools' },
-      // In a hidden Family the row keeps its eye, greyed, so the columns stay in line; the group's eye shows it again.
       famHidden(fam)
         ? h(
             'button',
@@ -6870,7 +6503,6 @@ function arrangeRow(a, ms) {
         },
         icon('arrowDown'),
       ),
-      // Words, not a lone pin icon at the end of the row: the arrange mode is where the order and the pins are set.
       h(
         'button',
         {
@@ -6890,8 +6522,6 @@ function arrangeRow(a, ms) {
     ),
   )
 }
-// A grip to drag a Family group or an account (a Same Login moves as one) into a new place, or to move it with
-// the arrow keys. Only in the arrange mode.
 function dragHandle(kind, fam, key, name) {
   if (BOOT.readOnly || !ui.arrange) return null
   const label = t(kind === 'family' ? 'order.moveFamily' : 'order.moveAccount', { name })
@@ -6949,13 +6579,11 @@ function dragHandle(kind, fam, key, name) {
 function unitsOf(kind, fam) {
   return kind === 'family' ? ui.order.families.map((f) => [f]) : ui.order.units[fam] || []
 }
-// The element that moves: a Family's group, or an account's row (a Same Login is one row).
 function unitElement(kind, fam, key) {
   if (kind === 'family')
     return document.querySelector('#accounts > section[data-fam="' + CSS.escape(fam) + '"]')
   return document.querySelector('#accounts .row[data-ref="' + CSS.escape(fam + ':' + key) + '"]')
 }
-// Where a drop at the pointer lands: the list of places it can go and the index among them, or null outside.
 function dropTarget(e) {
   const d = ui.drag
   if (!d) return null
@@ -6964,7 +6592,6 @@ function dropTarget(e) {
     return els.length ? { els, at: slotAt(els, e.clientY) } : null
   }
   const sec = e.target.closest?.('#accounts > section[data-fam]')
-  // Over another Family: remembered, so letting go there can say why nothing moved.
   d.other = sec && sec.getAttribute('data-fam') !== d.fam ? sec.getAttribute('data-fam') : null
   if (!sec || d.other) return null
   const box = sec.querySelector('.rows')
@@ -7002,7 +6629,6 @@ function onDragOver(e) {
   clearDropMarks()
   if (tgt.at < tgt.els.length) tgt.els[tgt.at].classList.add('drop-before')
   else tgt.els[tgt.els.length - 1].classList.add('drop-after')
-  // Dropped after itself means one place earlier once it is taken out.
   ui.drag.to = tgt.at > ui.drag.from ? tgt.at - 1 : tgt.at
 }
 function onDrop(e) {
@@ -7014,8 +6640,6 @@ function onDrop(e) {
   endDrag()
   if (to !== null && to !== d.from) moveUnit(d.kind, d.fam, d.from, to)
 }
-// Records a move: Families anywhere; pinned accounts only among the pinned (their pin order), the others only
-// below them (the Display Order). A move past the edge of its part stops at the edge.
 function moveUnit(kind, fam, from, to, opts = undefined) {
   opts = opts || {}
   const units = unitsOf(kind, fam)
@@ -7027,7 +6651,6 @@ function moveUnit(kind, fam, from, to, opts = undefined) {
   let total = units.length
   if (kind === 'family') next.families = reorder(familyOrder(), units, from, to)
   else {
-    // Names of accounts that are gone are dropped on the way (spec §3.25).
     const pins = pinnedOf(fam).filter((n) => S.state.accounts.some((x) => x.family === fam && x.name === n))
     const nPinned = units.filter((u) => unitPinned(fam, u)).length
     const pinned = from < nPinned
@@ -7065,13 +6688,11 @@ function moveUnit(kind, fam, from, to, opts = undefined) {
             ')',
         )
       : null
-    // At the edge the arrow it used is off now: the grip keeps the focus.
     if (!(btn instanceof HTMLButtonElement) || btn.disabled) btn = document.querySelector(grip)
     if (btn instanceof HTMLElement) btn.focus({ preventScroll: false })
     where()
   }
 }
-// Forgets the order of Families and accounts; pins stay.
 async function resetOrder() {
   const before = displayOf()
   const keep = Object.create(null)
@@ -7079,7 +6700,6 @@ async function resetOrder() {
   if (before.hiddenFamilies?.length) keep.hiddenFamilies = before.hiddenFamilies
   if (await saveDisplay(before, keep)) toast(t('order.reset'))
 }
-// Words for screen readers only, such as the new place of something moved with the keyboard.
 let live = null
 function say(text) {
   if (!live) {
@@ -7151,8 +6771,6 @@ function renderAccounts() {
   ui.loginRefs = new Map()
   for (const x of loginClusters(shown))
     if (Array.isArray(x)) for (const a of x) ui.loginRefs.set(a.ref, loginMembers(x)[0].ref)
-  // Families in the Display Order (spec §3.25) whatever the sort; each group gets the quota columns it uses.
-  // Every group is as wide as the one with the most windows, so the columns after them line up.
   ui.order = { families: [], units: {} }
   const groups = []
   let width = 1
@@ -7180,7 +6798,6 @@ function renderAccounts() {
     setTimeout(() => box.classList.remove('view-in'), 400)
   }
   ui.fade = false
-  // A new account is highlighted once its dialog is closed, so the flash is not spent behind it.
   if (ui.highlight && !dlg.el?.open) flashRow(ui.highlight)
 }
 function flashRow(ref) {
@@ -7210,7 +6827,6 @@ async function runCheck() {
   renderCheckup()
   renderAccounts()
   renderSummary()
-  // A check can follow a change made outside the Panel; pick up the rest of the state too.
   load({ silent: true })
 }
 async function checkAccount(ref) {
@@ -7269,18 +6885,15 @@ function filterHealth(ref) {
   renderCheckup()
   $('checkup').scrollIntoView({ behavior: REDUCED ? 'auto' : 'smooth', block: 'start' })
 }
-// The Panel updates an outdated sideby skill itself when the Update plan allows it (spec §3.16, §3.23).
 function skillFixable() {
   const u = updState()
   return (
     !BOOT.readOnly && !!(u && u.method.kind !== 'local' && u.skillUpdate?.outdated && u.skillUpdate.canRun)
   )
 }
-// A Finding in plain words (its code's sentence); the check's own text goes under "Details".
 function findingRow(f) {
   const own = panelFixes(f, skillFixable())
   const plain = findingSentence(f, MESSAGES[lang] || {}, MESSAGES.en)
-  // A finding whose sentence says some of it waits (Shared Project Memory) already says what Fix all does now.
   const fixHere = plain && f.fixable && !BOOT.readOnly && !own && !f.params?.waiting
   return h(
     'li',
@@ -7328,7 +6941,6 @@ function findingRow(f) {
           : f.hint && !plain
             ? h('p', { class: 'hint' }, panelHint(f.hint, f.fixable && !BOOT.readOnly, t('fix.hintAction')))
             : null,
-      // The check's own words (and any command to run) stay one click away.
       plain
         ? h(
             'details',
@@ -7341,7 +6953,6 @@ function findingRow(f) {
     ),
   )
 }
-// A Fix that did not fix: its plain sentence when the check gave one, the check's own words one click away.
 function fixLine(f) {
   const plain = findingSentence(f, MESSAGES[lang] || {}, MESSAGES.en, 'fixres.')
   return h(
@@ -7361,7 +6972,6 @@ function fixLine(f) {
 }
 function renderCheckup() {
   const box = $('checkup')
-  // With no account there is nothing to check: the empty state is the only thing to do.
   box.hidden = Boolean(S.state && !S.state.accounts.length)
   if (box.hidden) return
   if (curPage !== 'accounts') box.hidden = true
@@ -7371,7 +6981,6 @@ function renderCheckup() {
   const at = lastCheckAt()
   const busy = S.checking || S.fixing
   const fixable = all ? all.filter((f) => f.fixable).length : 0
-  // Say why Fix all is off, unless a running check or fix already explains it.
   const skillFix = skillFixable()
   const forAi = (list) => list.filter((f) => !panelFixes(f, skillFix))
   const fixWhy =
@@ -7544,7 +7153,6 @@ function renderCheckup() {
       ),
     )
   } else {
-    // Long lists show the most serious first and fold the rest behind one button.
     const rank = { fail: 0, warn: 1, ok: 2 }
     const sorted = findings.slice().sort((x, y) => rank[x.level] - rank[y.level])
     const cut = ui.allFindings || sorted.length <= FINDINGS_SHOWN + 1 ? sorted.length : FINDINGS_SHOWN
@@ -7567,7 +7175,6 @@ function renderCheckup() {
   }
   patch(box, out)
 }
-// An error from a server call, with a Retry button when trying again can help.
 function errorNote(err, retry, extra = undefined) {
   return h(
     'div',
@@ -7587,7 +7194,6 @@ function ensureDialog() {
   dlg.el.addEventListener('cancel', (e) => {
     if (dlg.busy) e.preventDefault()
     else if (menu.el && dlg.el.contains(menu.el)) {
-      // WHY: Escape closes what is in front first, wherever the focus is.
       e.preventDefault()
       closeMenu(true)
     }
@@ -7630,16 +7236,13 @@ function dialogFrame(title, fam, body, foot = undefined) {
 function showDialog(kind) {
   const el = ensureDialog()
   dlg.kind = kind
-  // A wide dialog is wide before it opens, so it does not open narrow and then stretch.
   el.classList.toggle(
     'dialog-wide',
     kind === 'settings' ? el.classList.contains('dialog-wide') : kind === 'history',
   )
-  // The reader with a side chat beside the conversation (ADR-0150).
   el.classList.toggle('dialog-split', kind === 'history' && Boolean(sc.cur))
   el.classList.toggle('side-on', kind === 'history' && Boolean(sc.cur))
   el.classList.remove('dialog-beside', 'is-over')
-  // A dialog that grows as the user adds to it (screenshots, its result) keeps its top edge and grows downward.
   el.classList.toggle('dialog-top', kind === 'send' || kind === 'palette' || kind === 'commands')
   el.classList.toggle('dialog-pal', kind === 'palette')
   el.classList.toggle('dialog-cmds', kind === 'commands')
@@ -7649,13 +7252,8 @@ function showDialog(kind) {
   }
 }
 
-// Context tuning (spec §3.18, ADR-0012). The setting lives in one settings file, which Accounts often share, so
-// there is one card per file: what is suggested, one button that does it (after saying what it changes), one size
-// menu, and the way back. Each account's own numbers sit behind a click.
 const tuneState = { ref: null, family: null, loading: false, data: null, error: null }
-// The one change being made right now: step is asking (fetching the plan), confirm, busy, done or undone.
 let useUi = null
-// What each card's size menu shows while the user is choosing, by group id; dropped once a change is made.
 const tuneSel = {}
 const tp = { data: null, loading: false, error: null, at: 0 }
 function pageFromHash() {
@@ -7675,9 +7273,6 @@ let curPage = pageFromHash()
 function tuneSize(n) {
   return n === null || n === undefined ? t('tune.hostDefault') : tokens(n)
 }
-// "Default" with the size it means, only where that size is documented: Claude models with a native 1M window
-// compact at about 967K (families/claude/tuning.ts cites the model documentation), which is below their window.
-// Elsewhere the effective size is the window itself, an estimate, or what was observed, so it stays "Default".
 function defaultSize(models) {
   const sizes = [
     ...new Set(
@@ -7749,8 +7344,6 @@ async function useUndo(g) {
   tuneRedraw()
   await tuneReload()
 }
-// What the change will do, in words a person can check before saying yes. ending picks the result of a finished
-// change; the rest (asking, the question, an error) is the part before it.
 function useBox(g, ending) {
   const u = useUi
   if (!u || u.gid !== g.id) return null
@@ -7827,7 +7420,6 @@ function useBox(g, ending) {
     ),
   )
 }
-// The card for one settings file.
 function tuneGroupCard(g, entries) {
   const pick = g.pick
   const sizes = new Set([100000, 150000, 200000, 300000, 500000, 800000, 1000000])
@@ -7875,7 +7467,6 @@ function tuneGroupCard(g, entries) {
       ),
     ),
   ]
-  // Now, the suggestion and what it saves read as one strip, like the Accounts summary.
   const saved = pick && pick.savedPercent !== null ? Math.round(pick.savedPercent) : null
   rows.push(
     h(
@@ -7923,7 +7514,6 @@ function tuneGroupCard(g, entries) {
         ),
       )
   } else {
-    // Say why there is no suggestion: when a model is already at its cheapest, that is the news, not "not enough use".
     const why = entries
       .flatMap((e) => (e.tuning.status === 'ok' ? e.tuning.models : []))
       .some((m) => m.reason === 'already-best')
@@ -7956,7 +7546,6 @@ function tuneGroupCard(g, entries) {
           ),
         ),
       )
-    // With a suggestion there is one main button; choosing a size by hand waits behind a click.
     const custom = h(
       'div',
       { class: 'tune-setting' },
@@ -8005,7 +7594,6 @@ function tuneGroupCard(g, entries) {
   }
   return h('div', { class: 'tune-model tune-group' }, rows)
 }
-// What was seen for one model: information only, behind a click.
 function tuneModel(m, minCalls, claude) {
   const rows = [
     h(
@@ -8072,7 +7660,6 @@ function tuneDetails(entries, minCalls, label) {
   }
   return kids.length ? h('details', { class: 'tune-details' }, h('summary', null, label), kids) : null
 }
-// Everything for a response: a card per settings file, then what Codex accounts show (it only observes).
 function tuneBody(data) {
   const out = []
   const byRef = {}
@@ -8099,7 +7686,6 @@ async function openTune(a) {
   tuneState.family = a.family
   tuneState.data = null
   tuneState.error = null
-  // A finished change is not shown again when the dialog opens next time.
   if (useUi && (useUi.step === 'done' || useUi.step === 'undone')) useUi = null
   showDialog('tune')
   await loadTuneDialog()
@@ -8147,16 +7733,12 @@ function renderTune() {
   setKids(dlg.el, dialogFrame(t('tune.title') + ' · ' + tuneState.ref, tuneState.family, body, foot))
 }
 
-// The page: every account that can tune, on a page of its own. The address ending in #tuning opens it.
 function tuningAvailable() {
   return Boolean(S.state?.families.some((f) => f.tuning))
 }
-// Every move to a page counts, so an answer that comes in late never takes the viewer back to a page they left.
 let navSeq = 0
 function setPage(next, ready = undefined) {
   const seq = ++navSeq
-  // The Sessions page opens once its first answer is in, at its final size (one read at start usually has it);
-  // meanwhile its tab spins.
   const first = hs.mode === 'history' ? !hs.data && !hs.error : !sp.data && !sp.error
   if (next === 'sessions' && first && !sp.opening && !ready) {
     sp.opening = true
@@ -8172,7 +7754,6 @@ function setPage(next, ready = undefined) {
     })
     return
   }
-  // The Unattended page also opens once its Pending Decisions are in, at its final size.
   if (next === 'unattended' && !ua.data && !ua.error && !ua.opening && !ready) {
     ua.opening = true
     renderPageChrome()
@@ -8199,13 +7780,10 @@ function setPage(next, ready = undefined) {
   renderBanners()
   if (next === 'sessions' && Date.now() - ib.at >= INB_MS) loadInbound()
 }
-// The page tabs, and which sections show; runs with every render, so a reload or a language switch keeps them.
 function renderPageChrome() {
   const nav = $('pages')
   const canTune = tuningAvailable()
   const canHandoff = Boolean(ahState())
-  // Always offered, so the tabs do not change when the last account goes; the page has its own empty state.
-  // WHY: allow #sessions to show immediately on direct load without waiting for /api/state.
   const canSessions = Boolean(S.state) || curPage === 'sessions'
   const prevPage = curPage
   if (
@@ -8222,7 +7800,6 @@ function renderPageChrome() {
   if (canHandoff) tabs.push(['handoff', t('page.handoff')])
   if (S.state) tabs.push(['skills', t('page.skills')], ['unattended', t('page.unattended')])
   nav.hidden = tabs.length < 2
-  // Underline tabs: each page has its mark, the Accounts tab its count and Auto Handoff a dot while it is on.
   const tabIcon = {
     accounts: 'tabAccounts',
     sessions: 'tabSessions',
@@ -8231,11 +7808,8 @@ function renderPageChrome() {
     skills: 'tabSkills',
     unattended: 'moon',
   }
-  // The tab counts what the list shows: Hidden Accounts (spec §3.25) are counted on the line under it.
   const nAccounts = S.state ? visibleAccounts().length : 0
   const handoffOn = Boolean(ahState()?.settings.auto)
-  // Redrawn only when something on it changes, so a refresh never replays the underline.
-  // Unattended Mode: a dot while effectively unattended, and how many Pending Decisions wait.
   const uaNow = S.state?.unattended
     ? uaEffectiveParts(S.state.unattended).effectiveState === 'unattended'
     : false
@@ -8303,7 +7877,6 @@ function renderPageChrome() {
         ),
       ),
     ])
-    // In a narrow window the tabs scroll sideways: the one shown is brought into view, never the page moved.
     const row = nav.firstChild
     const sel = row instanceof HTMLElement ? row.querySelector('.tab[aria-selected=true]') : null
     if (row instanceof HTMLElement && sel instanceof HTMLElement && row.scrollWidth > row.clientWidth) {
@@ -8314,7 +7887,6 @@ function renderPageChrome() {
     }
   }
   const away = curPage !== 'accounts' && tabs.some(([id]) => id === curPage)
-  // With no account yet the empty state is the whole page: no summary, no health check.
   const none = Boolean(S.state && !S.state.accounts.length)
   for (const id of ['summary', 'accounts-page', 'checkup'])
     $(id).hidden = away || (none && id !== 'accounts-page')
@@ -8333,8 +7905,6 @@ function renderPageChrome() {
     else renderSkillsPage()
   }
   if (onUa) {
-    // Read again when the list may have changed (a new Pending Decision) or a while after the last read; never
-    // before ua.nextAt, which a failed read puts a full refresh round away, so a failing read is not repeated at once.
     const st = S.state?.unattended
     if (
       uaShouldRead({
@@ -8361,7 +7931,6 @@ function renderPageChrome() {
     else renderTuningPage()
   }
   if (onHandoff) {
-    // A change made elsewhere (Advanced settings, the CLI) makes what the page loaded out of date.
     const stale =
       hp.data &&
       (hp.data.settings.auto !== ahState().settings.auto ||
@@ -8371,7 +7940,6 @@ function renderPageChrome() {
   }
 }
 async function loadTuningPage() {
-  // One read at a time: a second refresh while one runs would end its spinner early.
   if (tp.loading) return
   tp.loading = true
   tp.error = null
@@ -8427,9 +7995,6 @@ function renderTuningPage() {
   setKids(box, kids)
 }
 
-// ---------- skills (spec §3.61, ADR-0135) ----------
-// Every skill the user has, when to use it and what to type in each AI. Read when the page opens and on Refresh; what
-// was read stays on screen meanwhile, and how often each was called comes a moment later and moves no row.
 const SKILL_HITS = 30
 const SKILL_CALLED = 8
 const SKILL_FOLD_KEY = 'sideby.panel.skillFold'
@@ -8466,7 +8031,6 @@ async function loadSkills() {
   try {
     const { moves } = sl
     const d = await api('/api/skills', {})
-    // WHY: a list read before a move that is now done would put the skill back for a moment.
     if (moves === sl.moves) sl.data = d
   } catch (e) {
     sl.error = e
@@ -8536,7 +8100,6 @@ function skillToolbar() {
     flowSig: '',
   }
 }
-// ADR-0141: the choice is one for every list; this page has no steps itself, so it says where they show.
 const SKILL_FLOW_NAMES = { 'My workflow': 'skp.workflowMine', 'Idea to ship': 'skp.workflowCommon' }
 const skillFlowName = (w) =>
   SKILL_FLOW_NAMES[w.name] && (!w.own || w.id === 'mine') ? t(SKILL_FLOW_NAMES[w.name]) : w.name
@@ -8584,7 +8147,6 @@ function skillCallsOf(s) {
 function skillRow(item) {
   const { s } = item
   const words = skillWords().map((w) => w.replace(/^[/$](?=.)/, ''))
-  // ADR-0143: among the others a skill only the user calls has the crossed eye and no more; its own part says the rest.
   const told = item.manual && (item.common || words.length > 0)
   const still = told ? skillSight(s).see.filter((id) => !item.common?.includes(id)) : []
   const sig = JSON.stringify([s, item.usable, still, !item.common, item.untried, words, sl.family, lang])
@@ -8655,9 +8217,6 @@ function skillRow(item) {
   sl.rows.set(at, { sig, node })
   return node
 }
-// ---------- only when you call it (spec §3.63, ADR-0143) ----------
-// The eye at the end of a row says first what moving the skill changes, in the row itself; its button writes, and the
-// toast carries the undo.
 const SKILL_MS = 180
 function skillAis(ids) {
   const names = ids.map((id) => sl.data.families.find((f) => f.id === id)?.title ?? id)
@@ -8720,7 +8279,6 @@ async function askSkill(s, off, eye) {
     if (eye.querySelector('.spin')) eye.replaceChildren(icon(off ? 'eyeOff' : 'eye'))
   }
   if (turn !== sl.turn || sl.ask?.busy) return
-  // WHY: moved from somewhere else since the list was read: show it where it is now.
   if (!r.changed) {
     loadSkills()
     return
@@ -8780,7 +8338,6 @@ async function askSkill(s, off, eye) {
   void el.offsetHeight
   el.classList.add('is-open')
 }
-// WHY: the words and buttons are one element that goes with the skill, so a redraw of the list never closes them.
 function placeSkillAsk() {
   const a = sl.ask
   if (!a) return
@@ -8919,7 +8476,6 @@ function easeSkill(node, out) {
     () => {},
   )
 }
-// WHY: nodes already in place are not touched, so an open group and the focus stay.
 function placeKids(box, nodes) {
   const ease = sl.easing && box.isConnected && moving()
   const keep = new Set(nodes)
@@ -8955,7 +8511,6 @@ function placeKids(box, nodes) {
     if (ease && enters) easeSkill(n, false)
   }
 }
-// WHY: one node for each, so a refresh with the same answer draws nothing.
 function skillMore(key, text, run) {
   let m = sl.mores.get(key)
   if (!m) {
@@ -9019,8 +8574,6 @@ function skillGroup(key, title, items, open, { total = items.length, tip = null,
   if (g.box.open) g.fill()
   return g.box
 }
-// ADR-0143: the skills only the user calls, once more: always there while the whole list shows, so an empty part says how
-// to fill it; folded from the start when it would push the others down.
 function skillCalled(items) {
   if (!items.length && (BOOT.readOnly || sl.filter !== 'all')) return null
   const sight = items.map((i) => skillSight(i.s))
@@ -9292,11 +8845,6 @@ window.addEventListener('hashchange', () => {
   if (curPage === 'sessions' && !oc.loading && (!oc.data || Date.now() - oc.at >= SESS_MS)) loadOrcaStatus()
 })
 
-// ---------- sessions (spec §3.32, ADR-0039) ----------
-// What every Account is running now, one row per Live Session, with "Copy for AI" and a menu for the id and the resume
-// command. Read once at start so the page opens at its final size, then every SESS_MS while it shows. An answer
-// that draws the same rows draws nothing; a new one waits while a menu or popover of the page is open, and the
-// focused button keeps focus (swapKids). The "x min ago" texts change in place every second.
 const SESS_MS = 5000
 const sp = {
   data: null,
@@ -9313,13 +8861,11 @@ const sp = {
   anew: false,
   visited: [],
 }
-// ADR-0154: the order holds while the list is in use; a new visit, Refresh or five quiet minutes order it anew.
 const SESS_HOLD_MS = 5 * 60_000
 for (const type of ['pointermove', 'pointerdown', 'wheel', 'keydown'])
   $('sessions-page').addEventListener(type, () => (sp.touchedAt = performance.now()), { passive: true })
 function orderAnew() {
   sp.order = []
-  // WHY: the list kept from before is drawn first, and the answer on its way may put another project on top.
   sp.anew = true
 }
 function loadSessions() {
@@ -9329,7 +8875,6 @@ function loadSessions() {
 }
 async function readSessions() {
   try {
-    // The chips of the latest Messages come with the list; when they cannot be read the rows keep the last ones.
     const seq = ++mn.asked
     const [data, msgs] = await Promise.all([
       api('/api/sessions', {}),
@@ -9350,11 +8895,6 @@ async function readSessions() {
   void sideKeptLook()
   renderSessionsPage()
 }
-// ---------- receiving Messages (ADR-0045) ----------
-// Whether each Claude settings file lets its sessions show a Message from another session at once, or holds it for
-// approval in that terminal (dropped after about 5 minutes). Read with the Sessions list every INB_MS and after a
-// change. The dialog lists each file, its value now and the change, and only its button writes; the toast carries
-// the undo.
 const INB_MS = 60000
 const ib = { data: null, error: null, loading: null, busy: false, at: 0, bannerEl: undefined }
 function loadInbound() {
@@ -9390,8 +8930,6 @@ function inboundShape() {
   return inboundGroups().length > 0
 }
 const refList = (refs) => refs.join(lang === 'zh' ? '、' : ', ')
-// Shown above the Sessions page, in both its views. It grows from nothing to its own height when it first
-// appears and shrinks back when it goes (inboundBannerKept keeps the old one on screen while it leaves).
 function inboundBanner() {
   const refs = inboundWaiting()
   if (curPage !== 'sessions' || !refs.length || prefs.inbHide) return inboundBannerKept()
@@ -9437,7 +8975,6 @@ function inboundBannerKept() {
   setTimeout(renderBanners, 180)
   return old
 }
-// From nothing to the banner's measured height, padding, border and margin, so nothing below it jumps.
 function bannerFrames(el) {
   const cs = getComputedStyle(el)
   const full = {
@@ -9468,12 +9005,10 @@ function bannerFrames(el) {
 function growInboundBanner() {
   const el = $('banners').querySelector('[data-key="inb-banner"]:not([data-leaving])')
   if (el === ib.bannerEl) return
-  // A banner already there when the page opened just shows; one that arrives later grows in.
   if (el && ib.bannerEl !== undefined && !matchMedia('(prefers-reduced-motion: reduce)').matches)
     el.animate(bannerFrames(el), { duration: 180, easing: 'ease-out' })
   ib.bannerEl = el
 }
-// Opens at its final size: the files are read first when they are not in yet.
 async function openInbound() {
   if (!ib.data) await loadInbound()
   showDialog('inbound')
@@ -9597,15 +9132,8 @@ async function inboundUndo() {
   inboundBusy(false)
   await loadInbound()
 }
-// ---------- message notices (spec §3.32) ----------
-// A Message that reaches a Session, is read there, or waits for a paste shows as a toast on every page, with "Show"
-// leading to the Sessions page. The Sessions list reads the Messages with every refresh; any other page reads them
-// every MSG_MS while it shows. The first answer is only the baseline, so opening the Panel announces nothing old.
 const MSG_MS = 10000
-// "asked" numbers each reading and "applied" is the newest one used, so an answer that comes back late never
-// replaces a newer one; "own" holds the ids this Panel sent, never announced.
 const mn = { base: null, at: 0, loading: false, asked: 0, applied: 0, own: new Set(), show: null }
-// Running Sessions whose latest Message waits for a paste or could not be confirmed, for the count on the Sessions tab.
 function pasteCount() {
   if (!sp.data) return 0
   return sp.data.sessions.filter((s) => sp.msgs[s.sessionId] && messageToCheck(sp.msgs[s.sessionId].status))
@@ -9621,12 +9149,10 @@ function noteMessages(latest, seq) {
   sp.msgs = latest
   if (pasteCount() !== count) renderPageChrome()
   sendSeen()
-  // The send dialog already says what happened to the Message it shows.
   const shown = sd?.result && dlg.kind === 'send' && dlg.el?.open ? sd.result.message.id : null
   for (const n of news) {
     if (n.id === shown || (n.kind === 'new' && mn.own.has(n.id))) continue
     if (n.kind === 'approve') {
-      // Held until the user approves it in that terminal; the way out is to receive directly from now on.
       toast(t('msgn.approve', { to: n.to || t('msgn.aSession') }), {
         kind: 'info',
         key: 'msg-' + n.sessionId,
@@ -9637,7 +9163,6 @@ function noteMessages(latest, seq) {
       continue
     }
     if (n.kind === 'unknown') {
-      // It may still arrive, so nothing is copied and nothing waits: "View" opens the row's chip with the reason (ADR-0065).
       toast(t('msgn.unknown', { to: n.to || t('msgn.aSession') }), {
         kind: 'info',
         key: 'msg-' + n.sessionId,
@@ -9659,7 +9184,6 @@ function noteMessages(latest, seq) {
       kind: n.kind === 'read' ? 'ok' : n.kind === 'paste' ? 'info' : 'accent',
       key: 'msg-' + n.sessionId,
       keep: n.kind === 'paste',
-      // Long enough to reach the button; hovering holds it. A paste waits for the user on every page.
       duration: there && !line ? 0 : 12000,
       action: line
         ? { label: t('send.copyLine'), run: () => copyPasteLine(n.sessionId, line) }
@@ -9669,15 +9193,12 @@ function noteMessages(latest, seq) {
     })
   }
 }
-// A browser that refuses the clipboard gets the Session's row instead, with the line selected in its popover.
 function copyPasteLine(sessionId, line) {
   navigator.clipboard.writeText(line).then(
     () => toast(t('toast.copied', { text: line })),
     () => showSession(sessionId, true),
   )
 }
-// "Show": the Sessions page, scrolled to the Session's row, which lights up once. A list still loading is
-// waited for; "paste" also opens the row's paste popover.
 function showSession(sessionId, paste = undefined) {
   mn.show = { sessionId, paste: Boolean(paste) }
   if (curPage === 'sessions') setSessMode('live')
@@ -9711,7 +9232,6 @@ function revealSession() {
   const chip = want.paste ? row.querySelector('.sess-msg-paste') : null
   if (chip instanceof HTMLElement) chip.click()
 }
-// A Message this Panel sent is known before the next reading, so it is not announced as a new one.
 function ownMessage(sessionId, m) {
   mn.own.add(m.id)
   const count = pasteCount()
@@ -9728,7 +9248,6 @@ function messagesTick() {
     Date.now() - mn.at < MSG_MS
   )
     return
-  // The Sessions list reads them itself.
   if (curPage === 'sessions' && hs.mode !== 'history' && !$('sessions-page').hidden) return
   mn.loading = true
   const seq = ++mn.asked
@@ -9742,7 +9261,6 @@ function messagesTick() {
       mn.at = Date.now()
     })
 }
-// ---------- Orca Antigravity Chat routing (ADR-0096) ----------
 const oc = {
   data: null,
   loading: null,
@@ -10776,7 +10294,6 @@ function renderSessionAges() {
     if (el.textContent !== text) el.textContent = text
   }
 }
-// Copies, then says so where the click was; a browser that refuses gets the text selected in a popover to copy by hand.
 async function sessCopy(anchor, text, done) {
   let ok = true
   try {
@@ -10821,7 +10338,6 @@ function copyForAi(btn, s) {
     btn.classList.add('is-copied')
     btn.replaceChildren(icon('check'), h('span', null, t('spage.copied')))
     toast(t('spage.copiedToast'), { key: 'sess-copy' })
-    // The row may have been drawn again meanwhile: put back whichever button stands for this Session now.
     setTimeout(() => {
       delete sp.copied[s.sessionId]
       const now = document.querySelector('[data-key="sess-copy-' + s.sessionId + '"]')
@@ -10831,10 +10347,8 @@ function copyForAi(btn, s) {
     }, 2000)
   })
 }
-// Orca brings the tab forward itself; only a refusal needs words here.
 async function jumpToOrca(s) {
   const shown = { ...s }
-  // ADR-0159: also when Orca refuses, or Next would stay on a session that cannot be shown.
   sp.visited = [...sp.visited.filter((k) => k !== turnKey(s)), turnKey(s)].slice(-200)
   try {
     await api('/api/sessions/orca', { sessionId: s.sessionId, account: s.account })
@@ -10845,8 +10359,6 @@ async function jumpToOrca(s) {
     loadSessions()
   }
 }
-// The Run an orchestrator ties the Session to (spec §3.32 step 2b). A page cannot open a file:// board, so the
-// server opens it: the page sends only the Session id. Opening starts a program, so a read-only Panel hides it.
 async function openRunBoard(s) {
   try {
     await api('/api/sessions/run', { sessionId: s.sessionId })
@@ -10855,8 +10367,6 @@ async function openRunBoard(s) {
     loadSessions()
   }
 }
-// Restart one idle Claude Code session in its Orca tab (spec §3.54, ADR-0112): the server plans, the dialog says what
-// happens or why it cannot, and only a confirmed second call types /exit and the resume line into the tab.
 const restartUi = { s: null, plan: null, err: null, busy: false }
 async function openRestart(s) {
   restartUi.s = s
@@ -10878,7 +10388,6 @@ async function applyRestart() {
   const s = restartUi.s
   try {
     const r = await api('/api/sessions/restart', { sessionId: s.sessionId, account: s.account, apply: true })
-    // The session ended but did not start again: the dialog stays, with the line to run in its tab.
     if (r.command) {
       restartUi.plan = r
       restartUi.busy = false
@@ -10916,7 +10425,6 @@ function renderRestart() {
   else if (p && p.outcome === 'planned') {
     body.push(h('p', { class: 'small' }, t('restart.explain')))
     body.push(h('p', { class: 'muted small' }, t('restart.keeps')))
-    // The line is there from the start, so the dialog keeps its size when the restart begins.
     body.push(
       h(
         'p',
@@ -10983,8 +10491,6 @@ function runChip(s) {
     others.length ? h('span', { class: 'sess-run-more' }, '+' + others.length) : null,
   )
 }
-// Where the Session was started from (Started From, spec §3.32), as text only. An Orca Session says why it may run
-// in an Account the user did not pick: Orca chooses it for its Chat panes.
 function startedFromChip(s) {
   const v = startedFromView(s.startedFrom)
   if (!v) return null
@@ -11180,7 +10686,6 @@ function sessionRow(s) {
     liveMenu,
   )
 }
-// The status, and why a Session needs the user when sideby knows (spec §3.32 step 1's table).
 function sessStatus(s, status) {
   const why =
     status === 'needs-you' &&
@@ -11194,11 +10699,8 @@ function sessStatus(s, status) {
     t('spage.status.' + status),
   )
 }
-// The latest Message's state on a row. One that waits for a paste opens what to paste and why, so the line is never
-// only in the dialog that sent it.
 function msgChip(chip, msg, s) {
   const cls = 'chip chip-sm chip-' + chip.tone + ' sess-msg'
-  // Waiting for approval: why, and the way to receive the next ones directly (ADR-0045).
   if (chip.key === 'send.chip.approve') {
     const btn = h(
       'button',
@@ -11230,7 +10732,6 @@ function msgChip(chip, msg, s) {
     )
     return btn
   }
-  // Not confirmed (ADR-0065): why, and the line only with the warning that a paste may deliver it twice.
   if (chip.key === 'send.chip.unknown') {
     const btn = h(
       'button',
@@ -11320,7 +10821,6 @@ function msgChip(chip, msg, s) {
   )
   return btn
 }
-// ADR-0154: one Project and its running Sessions. The heading says what is inside, so a folded one still tells.
 function liveGroup(g) {
   const { name, marks } = groupWords(g, lang)
   const open = prefs.collapsed['live:' + g.key] !== true
@@ -11372,7 +10872,6 @@ function liveGroup(g) {
   })
   return sec
 }
-// ADR-0159: the one Session the user is needed in next, of those Orca can show.
 const sessNext = () =>
   nextUp(
     (sp.data?.sessions || []).filter((s) => s.orca),
@@ -11407,7 +10906,6 @@ function renderSessionsPage() {
   const groups = d ? projectGroups(sortSessions(d.sessions), { shown: sp.order }) : []
   const list = groups.flatMap((g) => g.rows)
   sp.order = groups.flatMap((g) => [g.key, ...g.rows.map(groupRowId)])
-  // Everything a row shows except its age, which renderSessionAges keeps current in place.
   const shape = JSON.stringify([
     lang,
     hs.opening,
@@ -11432,7 +10930,6 @@ function renderSessionsPage() {
   }
   sp.pending = false
   sp.drawn = shape
-  // No Refresh of its own: the list renews itself every few seconds, and the header's Refresh reads it too.
   const kids = [
     h('div', { class: 'section-head' }, h('h2', { id: 'h-sessions' }, t('spage.title')), modeSeg()),
   ]
@@ -11455,7 +10952,6 @@ function renderSessionsPage() {
         ),
       ),
     )
-  // With no account yet the way to a session is to add one first.
   if (d && !list.length && !sp.error)
     kids.push(
       h(
@@ -11508,7 +11004,6 @@ function renderSessionsPage() {
   if (d)
     for (const problem of d.problems)
       kids.push(h('p', { class: 'note note-warn small' }, t('spage.problem', { problem })))
-  // The example names an Account that is on the list, the one at the top; with none, it asks in general.
   const example = list.length
     ? t('spage.askOne', { name: sessionLabelParts(list[0]).account })
     : t('spage.askAny')
@@ -11526,7 +11021,6 @@ function renderSessionsPage() {
   renderOrcaCard()
   revealSession()
 }
-// While the page shows: a new answer every SESS_MS, a held one once its menu closed, and the ages every second.
 function sessionsTick() {
   if (curPage !== 'sessions' || $('sessions-page').hidden || document.visibilityState !== 'visible') return
   if (hs.mode === 'history') {
@@ -11538,18 +11032,11 @@ function sessionsTick() {
   if (!sp.loading && !conn.lost && Date.now() - sp.at >= SESS_MS) loadSessions()
 }
 
-// ---------- session history (spec §3.33, ADR-0042) ----------
-// Every past Session of every Account, from the History Index the server builds in the background; read the first
-// time "History" is picked, which waits on its tab until the first answer is in so the view opens at its final
-// size. The search box and filters are made once and kept, so typing (and an input method) is never interrupted;
-// each part under them is drawn again only when what it shows changed. A newer request makes older answers be
-// ignored. While the index is still being built the list renews every HIST_TICK_MS, then every HIST_IDLE_MS.
 const HIST_PAGE = 50
 const HIST_TICK_MS = 2000
 const HIST_IDLE_MS = 30000
 const HIST_CLIP = 3000
 const HIST_KEEP = 500
-// The filters live in this tab's session storage, so a reload keeps them and a new tab starts clean.
 const HIST_FILTERS_KEY = 'sideby.historyFilters'
 function savedHistFilters() {
   try {
@@ -11630,10 +11117,7 @@ function histKey() {
     hs.closed,
   ])
 }
-// The grouping the list is asked for: one picked Project needs no project headers, and the categories only
-// group when a plugin gives them (a category picked on the side is grouped by its Projects).
 function histGroupNow() {
-  // ADR-0133: closed Sessions have one order, by when they were closed.
   if (hs.closed) return 'day'
   const g = hs.group
   if (g === 'category') return hs.category || !hs.cats ? 'project' : 'category'
@@ -11672,7 +11156,6 @@ function whenText(iso) {
   )
   return t(w.key, { date })
 }
-// A snippet that only repeats the title (ellipses and spacing aside) adds nothing under it.
 function sameText(a, b) {
   const norm = (x) =>
     String(x || '')
@@ -11687,10 +11170,6 @@ function highlighted(text, words) {
     ? highlightParts(text, words).map((p) => (p.hit ? h('mark', null, p.text) : p.text))
     : text
 }
-// quiet: a renewal the user did not ask for: the list stays as it is (not dimmed, not busy) until the answer.
-// after: the rows already loaded past an unfolded group, kept when the answer stops short of them (a page has at
-// most HIST_KEEP rows), so folding or opening a group never drops the groups below it back behind "Show more".
-// With a key, only once the answer holds all of that group's rows; the rest then follow in the same order.
 async function loadHistory(more = undefined, keep = undefined, quiet = undefined, after = undefined) {
   if (more && (hs.more || hs.loading || !hs.data)) return
   const seq = ++hs.seq
@@ -11713,7 +11192,7 @@ async function loadHistory(more = undefined, keep = undefined, quiet = undefined
     try {
       r = await api('/api/history', reqBody)
     } catch (firstErr) {
-      // WHY: a restarting host/portal worker briefly returns 502/503; retry once before showing a sticky error.
+      // WHY: a restarting Portal briefly answers 502 or 503.
       if (firstErr?.status !== 502 && firstErr?.status !== 503) throw firstErr
       await new Promise((ok) => setTimeout(ok, 300))
       if (seq !== hs.seq) return
@@ -11721,7 +11200,6 @@ async function loadHistory(more = undefined, keep = undefined, quiet = undefined
     }
     if (seq !== hs.seq) return
     r._by = by
-    // Sessions that moved up while paging (one was updated) are not shown twice.
     if (more) {
       const seen = new Set(hs.data.sessions.map((x) => x.account + '\0' + x.sessionId))
       r.sessions = hs.data.sessions.concat(
@@ -11738,7 +11216,7 @@ async function loadHistory(more = undefined, keep = undefined, quiet = undefined
     hs.data = r
     hs.error = null
     hs.moreFailed = false
-    // WHY: if /api/state arrived while the initial History request was in flight and changed the effective grouping, re-fetch now.
+    // WHY: /api/state may arrive while the first History request is in flight and change the grouping.
     if (S.state && !more && !quiet && r._by !== histGroupNow()) {
       hs.loading = false
       hs.bg = false
@@ -11748,11 +11226,9 @@ async function loadHistory(more = undefined, keep = undefined, quiet = undefined
     }
   } catch (e) {
     if (seq !== hs.seq) return
-    // A renewal that failed keeps what is shown; the next one tries again.
     if (quiet) {
       hs.bg = false
       hs.at = Date.now()
-      // A group that was opening stays folded, and says why.
       const opening = hs.data?.groups ? hs.data.groups.filter((g) => g.opening) : []
       if (opening.length) {
         for (const g of opening) {
@@ -11766,7 +11242,6 @@ async function loadHistory(more = undefined, keep = undefined, quiet = undefined
       }
       return
     }
-    // A page that failed is not asked again by itself: the button at the end tries again.
     if (more) {
       hs.moreFailed = true
       toast(e.message, { kind: 'fail' })
@@ -11804,7 +11279,6 @@ async function loadProjects() {
     try {
       r = await api('/api/history/projects', reqBody)
     } catch (firstErr) {
-      // WHY: mirror /api/history's transient 502/503 retry so the sidebar projects never get stuck empty after a worker restart.
       if (firstErr?.status !== 502 && firstErr?.status !== 503) throw firstErr
       await new Promise((ok) => setTimeout(ok, 300))
       if (seq !== hs.projSeq) return
@@ -11815,7 +11289,6 @@ async function loadProjects() {
     const had = Boolean(hs.cats)
     hs.cats = r.categories || null
     hs.projError = null
-    // A grouping that waited for the categories asks again once it knows whether there are any.
     if (had !== Boolean(hs.cats) && hs.group === 'category' && hs.data && hs.data._by !== histGroupNow())
       historyChanged(false)
   } catch (e) {
@@ -11823,10 +11296,8 @@ async function loadProjects() {
   }
   renderHistorySide()
 }
-// A filter changed: the list starts again from the top; the projects only follow the filters they depend on.
 function historyChanged(projectsToo) {
   stopToolScan()
-  // The next answer replaces the whole list: it fades in at its own height instead of each row growing in.
   hs.swap = true
   saveHistFilters()
   loadHistory()
@@ -11834,8 +11305,6 @@ function historyChanged(projectsToo) {
   if (hs.els) hs.els.main.scrollTop = 0
 }
 
-// "Also search tool output" (ADR-0042): the server reads the session files at that moment and keeps nothing.
-// One scan at a time; a change of words or filters stops it, and so does leaving History.
 async function startToolScan() {
   const key = histKey()
   if (hs.tool && hs.tool.key === key) return
@@ -11885,7 +11354,6 @@ async function pollToolScan(tool) {
   }
   if (!tool.finished) tool.timer = setTimeout(() => pollToolScan(tool), 600)
 }
-// Leaving History: answers still on their way are dropped, a typed search waiting to start does not start.
 function leaveHistory() {
   stopToolScan()
   clearTimeout(hs.debounce)
@@ -11905,7 +11373,6 @@ function stopToolScan() {
   if (tool.job && !tool.finished) api('/api/history/tools', { job: tool.job, cancel: true }).catch(() => {})
 }
 
-// History / Running, at the head of the Sessions page; History is the one it opens on.
 function modeSeg() {
   return h(
     'div',
@@ -11962,7 +11429,6 @@ function setSessMode(m, ready = undefined) {
   if (m === 'history' && hs.els) hs.els.q.focus()
 }
 
-// The parts made once: the toolbar, the project list and the places the lists are drawn into.
 function historyEls() {
   if (hs.els) return hs.els
   const e = {
@@ -12029,7 +11495,6 @@ function historyEls() {
   e.family = selectMenu({ class: 'tb-select' })
   e.family.addEventListener('change', () => {
     hs.family = e.family.value
-    // An Account of another AI would match nothing: it is dropped before the lists are asked for again.
     if (
       hs.account &&
       S.state &&
@@ -12109,7 +11574,6 @@ function historyEls() {
     ),
     h('div', { class: 'hist-grid' }, e.side, e.main),
   )
-  // The list loads its next page when its end scrolls into view; the button is there for keyboards.
   if ('IntersectionObserver' in window)
     new IntersectionObserver(
       (xs) => {
@@ -12131,7 +11595,6 @@ function moreIfTailShows() {
   if (tailInView(at.top, box.bottom, window.innerHeight || document.documentElement.clientHeight))
     loadHistory(true)
 }
-// Texts and choices that follow the Panel's language and the accounts there are; set only when they changed.
 function relabelHistory(e) {
   const set = (el, k, v) => {
     if (el.getAttribute(k) !== v) el.setAttribute(k, v)
@@ -12196,7 +11659,6 @@ function relabelHistory(e) {
       e.account.value = hs.account
     }
     e.account.hidden = accts.length < 2 && !hs.account
-    // WHY: if direct #sessions loaded with a deleted saved family/account filter before /api/state arrived, re-fetch cleanly.
     if (filterReset) {
       hs.error = null
       hs.projError = null
@@ -12213,14 +11675,11 @@ function relabelHistory(e) {
   e.tools.checked = hs.tools
   e.scripts.checked = hs.scripts
 }
-// Draws el again only when what it shows changed, so a renewal with the same answer redraws nothing.
 function drawIf(el, key, kids) {
   if (el._drawn === key) return
   el._drawn = key
   swapKids(el, kids())
 }
-// drawIf for a long list: groups and rows that did not change stay the same elements, so folding one group or a
-// quiet renewal does not rebuild thousands of rows; a row that was not there before grows in.
 function patchIf(el, key, kids) {
   if (el._drawn === key) return
   el._drawn = key
@@ -12233,7 +11692,6 @@ function patchIf(el, key, kids) {
   const fresh = [...el.querySelectorAll('[data-enter]')].filter(
     (x) => !before.has(x.getAttribute('data-enter')),
   )
-  // A few new rows grow in; a batch fades in at once, since many small motions in a row stutter.
   for (const x of fresh) x.classList.add(fresh.length > 6 ? 'fade-in' : 'enter')
 }
 function renderHistoryPage() {
@@ -12252,7 +11710,6 @@ function renderHistoryPage() {
   renderOrcaCard()
   const ask = t('spage.askHint', { example: t('hist.askEx') })
   if (e.ask.textContent !== ask) e.ask.textContent = ask
-  // With no Account there is nothing to search or filter: only the note saying how to start is shown.
   const none = Boolean(S.state && !S.state.accounts.length)
   e.root.classList.toggle('hist-none', none)
   e.ask.hidden = none
@@ -12318,8 +11775,6 @@ function renderHistorySide() {
           h('h3', { class: 'hist-side-h' }, t('hist.projects')),
           h('div', { class: 'hist-projs' }, all, list.map(proj)),
         ]
-      // With a plugin's categories: each category heads its Projects, in the order the user dragged them to, else
-      // of their latest Session; a category heading folds them. Projects without one come last.
       const cats = new Map()
       for (const p of list) {
         const c = p.category || ''
@@ -12340,8 +11795,6 @@ function renderHistorySide() {
             const name = c || t('hist.noCategory')
             const folded = Boolean(prefs.histCatFold[c])
             const bodyId = 'hcat-' + order.indexOf(c)
-            // The whole heading folds the category, so a click anywhere on it opens or closes its Projects.
-            // A named category also moves: dragged, or with Alt and the arrow keys. Projects without one stay last.
             const head = h(
               'button',
               {
@@ -12405,8 +11858,6 @@ function renderHistorySide() {
     },
   )
 }
-// Dragging a category over the side list marks where it would land: before the category under the pointer, or after
-// it past its middle. Projects without a category stay last, so nothing lands after them.
 function onCatDragOver(ev) {
   const d = hs.catDrag
   const grp = d && ev.target.closest?.('.hist-catgrp[data-cat]')
@@ -12419,7 +11870,6 @@ function onCatDragOver(ev) {
   const at = (c === '' ? hs.catNames.length : hs.catNames.indexOf(c)) + (after ? 1 : 0)
   clearDropMarks()
   grp.classList.add(after ? 'drop-after' : 'drop-before')
-  // Dropped after itself means one place earlier once it is taken out.
   d.to = Math.min(hs.catNames.length - 1, at > d.from ? at - 1 : at)
 }
 function onCatDrop(ev) {
@@ -12434,7 +11884,6 @@ function endCatDrag() {
   clearDropMarks()
   for (const el of document.querySelectorAll('.hist-catgrp.is-dragging')) el.classList.remove('is-dragging')
 }
-// The new order is kept in this browser, with the other preferences; the focus follows a category moved by keys.
 function moveCategory(from, to, focus = undefined) {
   if (from < 0 || from === to) return
   prefs.histCatOrder = reorder(
@@ -12448,7 +11897,6 @@ function moveCategory(from, to, focus = undefined) {
   const el = focus && hs.els?.side.querySelector('[data-key="' + CSS.escape('hist-cf-' + focus) + '"]')
   if (el) el.focus()
 }
-// A category in the side list folds in place (CSS eases its height); the list is not drawn again for it.
 function foldCategory(c, grp, chev, name, n) {
   const folded = !prefs.histCatFold[c]
   if (folded) {
@@ -12471,8 +11919,6 @@ function pickProject(p) {
   renderHistorySide()
   historyChanged(false)
 }
-// A "Display" popover by the filters picks how the list is grouped; a group folds from its header and stays
-// folded in this browser. The server pages through the groups in order and counts folded ones without their rows.
 function groupName(by) {
   return by === 'category' && hs.cats && hs.cats.label ? hs.cats.label : t('hist.by.' + by)
 }
@@ -12548,8 +11994,6 @@ function groupTitle(by, g) {
     return t(by === 'project' ? 'hist.noProject' : by === 'category' ? 'hist.noCategory' : 'hist.other')
   return g.label
 }
-// The groups as headers over their rows. A group shows once a row of it is loaded; a folded one shows in its
-// place among them (or at the end once everything is loaded), so paging never shuffles the headers.
 function historyGroups(d, words) {
   const by = d._by
   const rows = new Map()
@@ -12590,7 +12034,7 @@ function historyGroups(d, words) {
         h('span', { class: 'hist-gtitle' }, title),
         g.opening ? spinner() : h('span', { class: 'group-count' }, String(g.sessions)),
       )
-      // patch keeps this button across redraws, so the group is looked up when clicked, never kept from this draw.
+      // WHY: patch() keeps this button across redraws, so `g` of this draw may be old when it is clicked.
       btn.addEventListener('click', () => {
         const cur = hs.data && hs.data._by === by && hs.data.groups.find((x) => x.key === g.key)
         if (cur) toggleHistGroup(by, cur, btn)
@@ -12622,8 +12066,6 @@ function historyGroups(d, words) {
       )
     })
 }
-// Folding eases the group's rows away and drops them from the list at once; the list is then asked again quietly,
-// so the next page starts at the right place. Unfolding asks for the group's rows, with a spinner in its header.
 function toggleHistGroup(by, g, btn) {
   const d = hs.data
   if (!d || d._by !== by) return
@@ -12682,8 +12124,6 @@ function foldSection(sec, btn, done) {
     () => {},
   )
 }
-// An opened group grows from its header to its rows once they are drawn, as one motion; its rows do not grow
-// in one by one (125 small motions stutter).
 function growOpened(by, key) {
   growSection(
     hs.els?.list.querySelector('.hist-group[data-key="' + CSS.escape('hg-' + by + '-' + key) + '"]'),
@@ -12706,8 +12146,6 @@ function growSection(sec) {
     () => {},
   )
 }
-// One list for the row's "…" button and its right-click menu (spec §3.27), in the order of how often each is used.
-// at is the row's own "…" button: a right-click menu opens at a point that is gone once the menu closes.
 function historyItems(at, s) {
   const out = [].concat(
     [{ icon: 'eye', label: t('hist.open'), run: () => openHistoryView(s, at) }],
@@ -12780,7 +12218,6 @@ async function openHistoryIn(s, surface, btn) {
     }
   }
 }
-// The button itself says it copied; a toast would only repeat it far from where the user looks.
 function copyContinue(btn, s) {
   sessCopy(btn, s.continueCommand, () => {
     toast(t('hist.copiedContinue'), { key: 'hist-copy' })
@@ -12792,7 +12229,6 @@ function copyContinue(btn, s) {
     }, 1500)
   })
 }
-// The project name is left out where the group heading or the picked project already says it (noProject).
 function historyRow(s, words, noProject = undefined) {
   const title = s.title || t('hist.untitled')
   const k = s.account + '-' + s.sessionId
@@ -12939,7 +12375,6 @@ function historyRow(s, words, noProject = undefined) {
     ),
     h('div', { class: 'sess-actions' }, view, openChat, cont, more),
   )
-  // A click on the row's empty space reads the conversation too; text being selected stays a selection.
   row.addEventListener('click', (ev) => {
     if (
       ev.target.closest('button, a, input, .chip, .hist-live') ||
@@ -12950,15 +12385,11 @@ function historyRow(s, words, noProject = undefined) {
   })
   return withMenu(row, (a) => historyMenu(a, s, more))
 }
-// A row of the list itself (patchIf): a stand-in that keeps the row already drawn from the same session, words and
-// language, so folding a group or loading more builds only the rows that are new. The buttons of a kept row act on
-// the session it was drawn from, which the same sig means has not changed.
 function listedHistoryRow(s, words, noProject) {
-  // WHY: include logo availability so rows rendered before /api/state arrives upgrade from initials to the family SVG mark.
+  // WHY: rows drawn before /api/state arrives have no logo yet and must be drawn again.
   const rowSig = historyRowSig(s, words, noProject, lang) + (family(s.family).logo ? '\0L' : '')
   return standIn('hr-' + s.account + '-' + s.sessionId, rowSig, () => historyRow(s, words, noProject))
 }
-// Each item carries its own leading dot; the dots of items that start a line fall outside the box and are clipped.
 function metaItems(parts) {
   return parts
     .filter((p) => p !== null && p !== undefined && p !== false && p !== '')
@@ -12982,11 +12413,9 @@ function rowsShape(list) {
     s.script,
   ])
 }
-// Everything under the toolbar: the count and index state, the rows, the end of the list, tool output and sources.
 function renderHistoryParts() {
   const e = hs.els
   if (!e?.root.isConnected) return
-  // A row's menu stays open: the redraw waits until it closes (historyTick draws it then).
   if (
     menu.el &&
     menu.anchor &&
@@ -13025,7 +12454,6 @@ function renderHistoryParts() {
             tn('hist.shown', d.total, { shown: d.sessions.length }),
           ),
         )
-      // Only the first build gets the note: a later renewal that reads a few changed files would make the list jump.
       if (d.state === 'building' && !hs.indexed)
         out.push(
           h(
@@ -13099,7 +12527,6 @@ function renderHistoryParts() {
           d.sources.some((x) => x.family === hs.family) &&
           d.sources.filter((x) => x.family === hs.family).every((x) => x.reason === 'unsupported'),
       })
-      // Every match in a folded group: the folded headers are the list.
       if (empty && !d.groups?.length)
         return h(
           'div',
@@ -13382,11 +12809,9 @@ async function clearHistoryIndex() {
   hs.clearing = false
   renderHistoryParts()
 }
-// While History shows: the ages every second, and a renewal while the index is built, then now and then.
 function historyTick() {
   const e = hs.els
   if (!e?.root.isConnected) return
-  // Each age is worked out again only once its words change (historyWhenNext), or when the clock was set back.
   const now = Date.now()
   for (const el of e.root.querySelectorAll('[data-hage]')) {
     const due = el._hage
@@ -13399,7 +12824,6 @@ function historyTick() {
   if (hs.pending) renderHistoryParts()
   const d = hs.data
   if (!d) {
-    // WHY: auto-recover from transient server/network failures on History instead of staying blank until manual reload.
     if (hs.error?.retryable && !hs.loading && !conn.lost && Date.now() - hs.at >= 10_000) {
       hs.error = null
       loadHistory()
@@ -13412,16 +12836,10 @@ function historyTick() {
   }
   if (hs.loading || hs.more || hs.bg || conn.lost) return
   const every = d.state === 'building' ? HIST_TICK_MS : HIST_IDLE_MS
-  // Deep in a long list, a renewal would cut what is loaded; the filters and the search still start it again.
   if (Date.now() - hs.at < every || d.sessions.length > HIST_KEEP) return
-  // The project list follows every renewal: a Session coming back into the time range changes its counts
-  // without changing the total. It redraws only when what it shows changed.
   Promise.resolve(loadHistory(false, d.sessions.length, true)).then(loadProjects)
 }
 
-// Read only. The newest 200 messages first, older ones on request; a run of tool calls is one line. The dialog
-// opens once the messages are in, at its final size, scrolled to the end.
-// WHY: `n` numbers what the reader was last opened for; an answer to an earlier number changes nothing.
 const hv = { n: 0, s: null, data: null, error: null, open: {}, loading: false, parts: null }
 async function openHistoryView(s, btn) {
   if (hv.loading) return
@@ -13436,7 +12854,6 @@ async function openHistoryView(s, btn) {
     data = await api('/api/history/show', { id: s.sessionId, account: s.account })
   } catch (e) {
     if (n !== hv.n) return
-    // A record removed since the list was read: say so plainly and drop it from the list.
     if (e.code === 'session-gone') {
       toast(t('hist.gonefile'), { kind: 'fail' })
       loadHistory(false, hs.data ? hs.data.sessions.length : 0, true)
@@ -13480,7 +12897,6 @@ async function readerLoad() {
   const box = dlg.el.querySelector('.hv-msgs')
   if (box) box.scrollTop = box.scrollHeight
 }
-// WHY: A question is answered from the record as it is then, so the conversation beside it catches up, in its place.
 async function readerRefresh(ss) {
   const s = hv.s
   const d = hv.data
@@ -13525,7 +12941,7 @@ async function historyEarlier(btn) {
     if (hv.n === n) hv.loading = false
   }
 }
-// Markdown in a reply, built as nodes (never as HTML), so a transcript cannot add markup or scripts to the page.
+// WHY: built as nodes, never as HTML, so a transcript cannot add markup or scripts to the page.
 function mdSpans(text) {
   return mdInline(text).map((x) =>
     x.t === 'text'
@@ -13630,7 +13046,6 @@ function messageBlock(m) {
       : null,
   )
 }
-// WHY: Each part is replaced on its own, so the side chat beside them keeps its focus and place.
 function readerParts(title, family, body, foot) {
   const [head, conv, bar] = dialogFrame(title, family, body, foot)
   conv.classList.add('hv-conv')
@@ -13733,10 +13148,6 @@ function askHereButton() {
       )
 }
 
-// ---------- side chats (spec §3.64, ADR-0150) ----------
-// Questions about a session, answered beside its conversation by another run while the session works on. WHY: several
-// chats answer at once, so everything belongs to its tab, never to "the chat in front", and every way to ask (Enter,
-// a retry, a follow-up) goes through sideAsk(). Nothing is asked of the server while no open chat is answering.
 const SIDE_KEY = 'sideby.sidechats'
 const SIDE_OPEN_KEY = 'sideby.sidechat.open'
 const SIDE_SLOW_MS = 15000
@@ -13747,12 +13158,9 @@ const sideKept = loadSideKept()
 const sc = {
   cur: null,
   sessions: new Map(),
-  // ADR-0161: by the service of the session asked about (sideCompany): what the user chose just now, until sideby has kept
-  // it: `{ pin, read, kept, by }`, `pin: null` follows the session; `by`: the side chats it was chosen in. `whos` is by the session.
   mine: new Map(),
   whos: new Map(),
   kept: 0,
-  // ADR-0161: small pictures of attached files, by the id of the file, each a promise.
   thumbs: new Map(),
   thumbing: Promise.resolve(),
   models: new Map(),
@@ -13798,16 +13206,12 @@ function sideTab(ss, chat) {
     cursor: '',
     low: 0,
     text: '',
-    // ADR-0150, §3.64 item 19: what the question being typed quotes: `{ text, cut, range }`; `full`: one more did not fit.
     quotes: [],
     full: false,
-    // ADR-0161: the files of the question being typed, see `sideFileOf`; `fileNote`: why the last one was not taken;
-    // `shooting`: the user is selecting an area of the screen.
     files: [],
     fileNote: null,
     shooting: false,
     asking: null,
-    // WHY: Moves on with everything this page does to the chat; an answer asked for at an earlier number is too old.
     rev: 0,
     stopping: '',
     strange: '',
@@ -13817,13 +13221,10 @@ function sideTab(ss, chat) {
     stick: true,
     top: 0,
     els: null,
-    // ADR-0156: the question that stood last when the user chose who answers: see `sideFailed`.
     chose: '',
-    // ADR-0161: the turn that failed in the side chat this question comes from: who answered there is asked here too.
     stay: null,
     kept: chat?.kept || null,
     keptRev: chat?.keptRev ?? -1,
-    // WHY: ADR-0155: the conclusion being written: `{ turns, put, text, rev, now, busy, error }`; `rev`: the kept one the user saw; `drop`: asked whether to delete it.
     keep: null,
     drop: false,
     // ADR-0163: what the user opened of the steps: ids of turns, and of single steps; `opened` counts the clicks.
@@ -13869,7 +13270,6 @@ async function sideLoad(ss) {
       show: kept?.open || [],
     })
     const there = () => r.chats.filter((c) => !ss.removed.includes(c.id))
-    // WHY: A kept tab the list leaves out was removed, or cannot be read just now; only the first is gone.
     const lost = (kept?.open || []).filter((id) => !r.chats.some((c) => c.id === id))
     const unread = (
       await Promise.all(
@@ -13926,7 +13326,6 @@ function sideTake(tab, chat) {
   tab.low = 0
   if (tab.stopping !== sideLast(tab)?.id || !sideAnswering(tab)) tab.stopping = ''
 }
-// ADR-0155: every answer that brings a side chat goes through here, so none brings back an older conclusion.
 function sideKeptTake(tab, chat) {
   Object.assign(tab, keptNewer(tab, chat))
   const row = tab.ss.chats.find((c) => c.id === tab.id)
@@ -13952,13 +13351,11 @@ async function sideReload(tab, keep = null) {
   sideDraw(tab)
   sideRewait()
 }
-// WHY: ADR-0150: whatever was asked about this chat before it was removed must not bring it back.
 function sideForget(ss, id) {
   ss.removed.push(id)
   ss.chats = ss.chats.filter((x) => x.id !== id)
   if (ss.want === id) ss.want = ''
 }
-// WHY: §3.64 item 19: what was typed for a side chat that is gone is still the user's, and belongs to no other one.
 function sideRescue(tab) {
   const { ss, asking } = tab
   const { text, quotes, files } = sideBoxWith(tab, asking && (asking.typed || sideDraftOf(asking)))
@@ -13977,13 +13374,10 @@ function sideGone(tab) {
   sideDrop(tab)
 }
 
-// WHY: what is quoted is not a question by itself.
 const sideAskTyped = (tab) =>
   tab.text.trim() && !sideHeld(tab) ? sideAsk(tab, tab.text, sideQuotesOf(tab), tab.files) : undefined
-// WHY: ADR-0150: a question and what it quotes go side by side all the way, so words that look like a quote stay words.
 async function sideAsk(tab, question, quotes = [], attached = []) {
   const q = question.trim()
-  // WHY: ADR-0161: the area being selected belongs to what stands in the box; nothing goes before it is there.
   if (!q || sideAnswering(tab) || tab.shooting) return
   const files = attached.map((x) => sideFileOf(x, tab.id))
   const typed = sideInBox(tab, { question: q, quotes, files })
@@ -14021,7 +13415,6 @@ async function sideAsk(tab, question, quotes = [], attached = []) {
   // it is read first, and when that fails, or says something else, nothing goes. Also after a sign-in, or with nobody
   // to answer: what was read before that is old. The core looks once more, by `expect`.
   let c = shown
-  // ADR-0161: a choice made just now is kept first, so that what goes is what sideby holds too.
   let looked = false
   for (let x = sideMine(tab.ss); x; x = sideMine(tab.ss)) {
     looked = true
@@ -14089,7 +13482,6 @@ async function sideAsk(tab, question, quotes = [], attached = []) {
         if (sc.cur === ss) sideFront(tab)
       }
     }
-    // WHY: ADR-0150: the list brought this chat and it was removed there before its first question was answered for.
     if (ss.removed.includes(r.chat.id)) {
       sideBack(tab, typed || sideDraftOf({ question: q, quotes, files }))
       sideRescue(tab)
@@ -14098,7 +13490,6 @@ async function sideAsk(tab, question, quotes = [], attached = []) {
     if (ss.tabs.includes(tab)) sideKeepTabs(ss)
     else sidePut(tab)
     readerRefresh(tab.ss)
-    // WHY: ADR-0156: the whole conversation could be read when this was shown, and no more when it was asked.
     if (r.turn.read && r.turn.read !== c.read) sideWho(tab.ss, true)
   } catch (e) {
     back(e.choice ? failure('', false, false, 0, 'who-changed') : sideTooBig(e, 'too-long'))
@@ -14107,7 +13498,6 @@ async function sideAsk(tab, question, quotes = [], attached = []) {
       return sideGone(tab)
     }
     if (e.code === 'too-many') sideRunning(tab)
-    // WHY: Asked from somewhere else meanwhile: that question comes on the screen, with its Stop.
     if (e.code === 'busy' && tab.id) return void sideReload(tab, tab.error)
     if (SIDE_WHO_CODES.includes(e.code)) sideWho(tab.ss, true)
   }
@@ -14120,10 +13510,8 @@ async function sideAsk(tab, question, quotes = [], attached = []) {
   }
   sideDraw(tab)
   sideRewait()
-  // WHY: ADR-0150: another question of this chat was answered elsewhere while this one was on its way.
   if (missed && tab.ss.tabs.includes(tab)) void sideReload(tab)
 }
-// WHY: ADR-0150: not sent yet, so nothing is stopped: the question goes back where it was typed.
 function sideUnask(tab) {
   const { typed, question, quotes, files } = tab.asking
   tab.asking = null
@@ -14150,7 +13538,6 @@ async function sideEnd(tab, x, btn) {
   btn.disabled = true
   try {
     const r = await api('/api/sidechat/stop', { chat: x.chat, turn: x.turn })
-    // WHY: ADR-0150: that question had ended already; another one of the chat goes on, so the list is read again.
     if (!r.stopped) return void sideRunning(tab)
   } catch (e) {
     toast(e.message, { kind: 'fail' })
@@ -14179,7 +13566,6 @@ async function sideStop(tab) {
     const r = await api('/api/sidechat/stop', { chat: tab.id, turn })
     if (r.stopped) return
     over()
-    // WHY: ADR-0150: nothing was stopped: what was shown is not being answered any more, and this is the chat as it is.
     if (tab.rev === rev && tab.ss.tabs.includes(tab)) {
       sideTake(tab, r.chat)
       sideRewait()
@@ -14275,17 +13661,13 @@ function sidePiece(tab, p) {
     tab.rev++
     tab.stopping = ''
     if (tab.error?.error.code === 'busy') tab.error = null
-    // WHY: ADR-0156: a fork that failed is not tried again, which the other side chats of this session must show too.
     if (p.end.error?.choice || p.end.error?.code === 'whole-failed') sideWho(tab.ss, true)
     if (sideShown(tab)) tab.els.said.textContent = t(turn.status === 'done' ? 'sc.ready' : 'sc.failed')
   }
   sideDraw(tab)
 }
 
-// ADR-0155: what a session should know. The user saves it here and gives the session one line; sideby sends nothing.
 const sideDone = (tab) => tab.turns.filter((x) => x.status === 'done' && x.answer.trim())
-// WHY: ADR-0155: the field the user edits is the one draft and the one text that is saved. While it is open another
-// answer is added to what stands in it, and the same one changes nothing.
 function sideGive(tab, turn = null) {
   if (tab.keep?.busy) return
   const open = tab.keep || (tab.kept && !tab.kept.taken ? tab.kept : null)
@@ -14332,8 +13714,6 @@ async function sideKeep(tab, clear = false) {
   }
   sideDraw(tab)
 }
-// WHY: ADR-0155: nothing tells the page that a session took it, and the terminal may stand beside this page: one small
-// read when the sessions are read anyway, and every 5 seconds while a conclusion waits there.
 const SIDE_KEPT_MS = 5000
 async function sideKeptLook() {
   sc.kept = Date.now()
@@ -14353,9 +13733,6 @@ function sideTakenLine(tab) {
     ? t('sc.giveTakenBy', { who: by.accountLabel, when: at })
     : t('sc.giveTakenAny', { when: at })
 }
-// WHY: the box changes its height while an answer stands above it, so the change is one short move, which starts where
-// the last one stood. `card`: the box holds one card, which is what moves, so no bare band opens under it; with
-// `empties`, what the box held stays until it has closed, since an empty box takes no room at all.
 function sideFold(el, draw, card = null) {
   const empties = Boolean(card?.empties)
   if (empties && el._closing) return
@@ -14373,7 +13750,6 @@ function sideFold(el, draw, card = null) {
     el._move = move
     el._closing = true
     el.inert = true
-    // WHY: what the box shows is on its way out, so the same content asked for again meanwhile is drawn again.
     el._drawn = null
     const end = () => {
       if (el._move !== move) return
@@ -14395,7 +13771,6 @@ function sideFold(el, draw, card = null) {
     easing: 'ease-out',
   })
 }
-// WHY: where the focus goes when the button it stood on is not there after its press.
 const SIDE_GIVE_NEXT = {
   'sc-give-save': 'sc-give-copy',
   'sc-give-drop': 'sc-give-no',
@@ -14466,7 +13841,6 @@ function sideGiveEdit(tab) {
     void sideKeep(tab)
   })
   const hint = h('p', { class: 'small muted', id: 'sc-give-hint' })
-  // WHY: ADR-0155: once the words are the user's, a tick says only where the conclusion came from.
   const say = () => {
     const theirs = all.length > 1 && (keep.edited || keptEdited(keep.text, tab.turns, keep.turns))
     hint.textContent = t(theirs ? 'sc.giveYours' : 'sc.giveHint')
@@ -14539,7 +13913,6 @@ function sideGiveKept(tab) {
     h('button', { class: 'btn btn-sm' + cls, type: 'button', 'data-key': 'sc-' + key, onclick: run }, label)
   const ask = (drop) => () => {
     tab.drop = drop
-    // WHY: ADR-0155: a yes deletes the conclusion this question was asked about, never one that came while it waited.
     tab.dropRev = tab.keptRev
     sideDraw(tab)
   }
@@ -14592,7 +13965,6 @@ function sideGiveKept(tab) {
   ]
 }
 
-// WHY: Built once per opening and kept: the answer grows inside it and the box a user types in is never made again.
 function sideBuild(ss) {
   const tabs = h('div', { class: 'sc-tabs', role: 'tablist', 'aria-label': t('sc.past') })
   tabs.addEventListener('keydown', (e) => {
@@ -14782,7 +14154,6 @@ function sideFront(tab) {
 }
 function sideNew(ss) {
   ss.want = ''
-  // WHY: Only a tab with nothing in it is used again: words typed and not sent yet are the user's.
   const tab =
     ss.tabs.find(
       (x) => !x.id && !x.asking && !x.text.trim() && !x.quotes.length && !x.files.length && !x.shooting,
@@ -14808,7 +14179,6 @@ function sidePut(tab) {
     asking: Boolean(sideAskOf(tab)),
   })
 }
-// WHY: The chat stays; only its tab goes. An answer still being written goes on.
 function sideDrop(tab) {
   const ss = tab.ss
   const i = ss.tabs.indexOf(tab)
@@ -14827,7 +14197,6 @@ function sideDrop(tab) {
   }
   sideRewait()
 }
-// WHY: a row that asks or stops asking is made again, and changes its height in one short move.
 function sidePastDraw(id) {
   if (!menu.el || menu.kind !== 'sc-past') return
   const row = () =>
@@ -14840,15 +14209,12 @@ function sidePastDraw(id) {
   const size = (n) => ({ height: n + 'px', overflow: 'clip' })
   now.animate([size(from), size(to)], { duration: 160, easing: 'ease-out' })
 }
-// WHY: a removed side chat folds away in its place: its row stays as it stood, takes no clicks and leaves by itself.
-// `had`: its Delete button had the focus at the click, and has lost it to the page since, being disabled.
 function sidePastLeave(ss, asked, had) {
   if (!menu.el || menu.kind !== 'sc-past') return
   const row = asked.closest('.sc-past-row')
   const rows = [...menu.el.querySelectorAll('.sc-past-row')]
   const place = rows.indexOf(row)
   const active = document.activeElement
-  // WHY: the answer may come late: a focus the user has moved to another row since stays where it is.
   const held = row.contains(active) || (had && active === document.body)
   if (place >= 0 && !REDUCED) {
     const trip = { row, place }
@@ -14857,13 +14223,11 @@ function sidePastLeave(ss, asked, had) {
     void uaShrink(row).then(() => {
       if (ss.leaving !== trip) return
       ss.leaving = null
-      // WHY: the last row leaves the box of the rows behind, which a list without rows does not have.
       const box = menu.kind === 'sc-past' && menu.el?.querySelector('.sc-past')
       if (box && !box.children.length) refreshPopover('sc-past')
     })
   }
   refreshPopover('sc-past')
-  // WHY: the last row takes the box of the rows with it, so the gap above that box closes in the same move.
   const box = ss.leaving?.row === row ? row.parentNode : null
   if (box?.children.length === 1)
     box.animate([{ marginTop: '0px' }, { marginTop: '-' + getComputedStyle(menu.el).rowGap }], {
@@ -14898,7 +14262,6 @@ function sidePastRows(ss) {
           yes.addEventListener('click', async () => {
             const had = document.activeElement === yes
             yes.disabled = true
-            // WHY: ADR-0150: an answer to an older click on this chat may come while it is being removed.
             if (ss.want === c.id) ss.want = ''
             try {
               await api('/api/sidechat/remove', { chat: c.id, rev: ss.removingRev })
@@ -14912,7 +14275,6 @@ function sidePastRows(ss) {
                 yes.disabled = false
                 const lost = document.activeElement === document.body
                 if (lost) yes.focus()
-                // WHY: ADR-0155: a yes is about the conclusion that stood there when the user was asked; a changed one is asked about again.
                 if (stale && ss.removing === c.id) {
                   ss.removing = ''
                   sidePastDraw(c.id)
@@ -15014,7 +14376,6 @@ async function sideReopen(ss, c) {
     refreshPopover('sc-past')
   }
 }
-// WHY: One element per question, by its id, so an answer that grows touches nothing else.
 function sideTurns(box) {
   const els = new Map()
   return {
@@ -15108,7 +14469,6 @@ function sideView(tab) {
       plus,
       [
         { icon: 'file', label: t('sc.attach'), run: () => pick.click() },
-        // ADR-0161: the screen of the computer the Panel runs on, whatever this browser runs on.
         li.menubar?.status?.supported
           ? { icon: 'image', label: t('sc.shoot'), run: () => sideShoot(tab) }
           : null,
@@ -15191,7 +14551,6 @@ function sideView(tab) {
     },
     { passive: true },
   )
-  // WHY: what is below the answer grows and shrinks; the end of the answer stays in sight while it does.
   new ResizeObserver(() => {
     if (tab.stick) sideToEnd(tab)
   }).observe(log)
@@ -15214,7 +14573,6 @@ function sideType(tab, text, quotes = tab.quotes, files = tab.files) {
   if (tab.els) tab.els.input.value = text
 }
 const sideQuotesOf = (tab) => tab.quotes.map((x) => x.text)
-// WHY: a file on its way has no id yet, and a draft with one is another than a draft without.
 const sideIds = (x) => JSON.stringify((x.files || []).map((f) => f.id || f.key))
 const sideSameAsk = (a, b) =>
   a.question.trim() === b.question.trim() &&
@@ -15227,8 +14585,6 @@ const sideDraftOf = ({ question, quotes = [], files = [] }, chat = '') => ({
   quotes: quotes.map((x) => ({ text: x, cut: false, range: null })),
   files: files.map((x) => sideFileOf(x, chat)),
 })
-// WHY: ADR-0161: files go where the quotes of their question go. More than four can come together here; they all stay, and the
-// user takes out what is too much.
 function sideBoxWith(tab, back) {
   const { text, quotes } = sideBackIn(tab, back)
   const own = !back || tab.text.trim()
@@ -15245,7 +14601,6 @@ const sideQuestion = ({ question, quotes = [], files = [] }, chat) =>
     .map((x) => h('div', { class: 'sc-quoted', title: x }, x))
     .concat(files.length ? sideSentFiles(files, chat) : [], h('div', null, question.trim()))
 
-// ---------- files of a question (spec §3.64 item 21, ADR-0161) ----------
 const SIDE_FILES = 4
 const SIDE_BIG = 4 * 1024 * 1024
 const SIDE_FILE_CODES = [
@@ -15257,7 +14612,6 @@ const SIDE_FILE_CODES = [
   'capture-failed',
 ]
 const sideIsPic = (f) => /^image\//.test(f.type)
-/** ADR-0161: a file as the page holds it. `ready`: sideby has all of it; `gone`: the user took it out; `chat`: whose it is. */
 const sideFileOf = (x, chat = '') =>
   x.key
     ? x
@@ -15274,17 +14628,14 @@ const sideFileOf = (x, chat = '') =>
         els: null,
       }
 const sidePics = (tab) => tab.files.some(sideIsPic)
-// ADR-0161: earlier questions' pictures, which whoever answers now cannot see: said before it is sent, and no reason not to.
 const sideOldPics = (tab) =>
   tab.turns.some((x) => x.status === 'done' && x.files?.some(sideIsPic)) &&
   sideShownChoice(tab)?.a.images === false
 const sideNoPics = (tab) => sidePics(tab) && sideShownChoice(tab)?.a.images === false
-// ADR-0161: why the question cannot go yet, whichever way it is sent.
 const sideHeld = (tab) =>
   tab.shooting || tab.files.length > SIDE_FILES || tab.files.some((f) => !f.ready) || sideNoPics(tab)
 function sideFileGone(f) {
   f.gone = true
-  // WHY: a question asked again in a new side chat stands in both, with the same files.
   const held = (tab) =>
     [tab.files, tab.error?.files, tab.asking?.files, tab.asking?.typed?.files].some((all) =>
       all?.some((x) => x.id === f.id),
@@ -15304,16 +14655,13 @@ function sideAttach(tab, list) {
   sideDraw(tab)
 }
 async function sideTakeIn(ss, f, file) {
-  // WHY: a question that went wrong can move its files to another tab while one is still being read.
   const holder = () => ss.tabs.find((x) => x.files.includes(f))
   let bad = null
   try {
     const { blob, thumb } = await sideShrink(file)
     f.thumb = thumb
-    // WHY: a file can come without a type; one that can be drawn is a picture.
     if (thumb && !sideIsPic(f)) f.type = 'image/png'
     if (!f.gone && holder()) sideDraw(holder())
-    // WHY: what a file is, only its bytes say, and sideby reads them (ADR-0161); past this size it takes none.
     if (blob.size > SIDE_BIG) throw failure('', false, false, 0, 'file-too-big')
     const got = await sideUpload(
       blob,
@@ -15334,7 +14682,6 @@ async function sideTakeIn(ss, f, file) {
   }
   const tab = holder()
   if (f.gone) return
-  // WHY: its question is gone, and it belongs to no other one.
   if (!tab) return sideFileGone(f)
   if (bad) {
     tab.files = tab.files.filter((x) => x !== f)
@@ -15343,7 +14690,6 @@ async function sideTakeIn(ss, f, file) {
   sidePaint(f)
   sideDraw(tab)
 }
-// ADR-0161: only for a click. The user selects the area with the system's own tool, or presses Esc, which changes nothing.
 async function sideShoot(tab) {
   if (tab.shooting) return
   if (tab.files.length >= SIDE_FILES) {
@@ -15357,7 +14703,6 @@ async function sideShoot(tab) {
     const { file } = await api('/api/sidechat/capture', {})
     const f = file && sideFileOf(file)
     if (f && !tab.ss.tabs.includes(tab)) return sideFileGone(f)
-    // WHY: other files can come in while the user selects the area.
     if (f && tab.files.length >= SIDE_FILES) {
       sideFileGone(f)
       note = { code: 'too-many-files', name: '' }
@@ -15373,7 +14718,6 @@ function sideThumbKeep(id, thumb) {
   sc.thumbs.set(id, thumb)
   if (sc.thumbs.size > 80) sc.thumbs.delete(sc.thumbs.keys().next().value)
 }
-// ADR-0161: the small picture of a file only sideby holds, one after the other: '' when it cannot be had.
 function sideThumb(f, chat) {
   const held = sc.thumbs.get(f.id)
   if (held) return held
@@ -15435,7 +14779,6 @@ function sideSentFiles(files, chat) {
     }),
   )
 }
-// WHY: what changes while a file is read changes in place: the row is not drawn again, so nothing in it flickers.
 function sidePaint(f) {
   const e = f.els
   if (!e) return
@@ -15469,7 +14812,6 @@ function sideFileTile(tab, f) {
         const i = now.files.indexOf(f)
         now.files = now.files.filter((y) => y !== f)
         now.fileNote = null
-        // WHY: asked again, a question that was refused goes without what the user took out since.
         if (now.error?.files) now.error.files = now.error.files.filter((y) => y !== f && y.id !== f.id)
         sideFileGone(f)
         sideDraw(now)
@@ -15599,7 +14941,6 @@ function sideDropsOn() {
   })
 }
 
-// ---------- asking from selected text (spec §3.64 item 19, ADR-0150) ----------
 let sideOffer = null
 function sideOfferOn() {
   if (sideOffer || BOOT.readOnly) return
@@ -15627,7 +14968,6 @@ function sideQuotePick(which, text, range) {
   const x = { ...sideQuote(text), range, fresh: which === 1 }
   if (!range.startContainer.parentElement?.closest('.sc')) openAskHere()
   const ss = sc.cur
-  // WHY: the pane may only just have opened; its tabs come with the list.
   if (ss.loaded && ss.front) sideQuoteIn(ss, x)
   else ss.quote = x
 }
@@ -15674,7 +15014,6 @@ function sideDrawQuotes(tab) {
     )
   sideLight()
 }
-// WHY: a highlight changes nothing in the page, so what was quoted stays marked while the user types elsewhere.
 function sideLight() {
   if (!CSS.highlights) return
   const ranges = (sc.cur?.front?.quotes || []).flatMap((x) =>
@@ -16297,16 +15636,11 @@ function sideFoot(tab, turn, phase, last) {
   if (acts.length) out.push(h('span', { class: 'sc-acts' }, acts))
   return out
 }
-// WHY: ADR-0150: a refusal that carries a choice says that who answers changed after the click, also when it came late.
-// WHY: far over a limit, the Panel refuses the request before the core can say which limit it was.
 const sideTooBig = (e, code) => (e.status === 413 ? failure(e.message, false, false, 413, code) : e)
 const sideCode = (error) => (error?.choice ? 'who-changed' : error?.code || '')
-// WHY: the core's messages are English and name commands. Known codes get the reader's language; the core's own words
-// are the text only of a code this page does not know.
 function sideWhy(tab, error, turn) {
   const code = sideCode(error)
   const key = 'sc.err.' + (code === 'not-installed' && !error.command ? 'install-page' : code)
-  // WHY: A code of a newer core: the page says so in its own words and gives the core's as what they are.
   if (!Object.hasOwn(MESSAGES.en, key))
     return h(
       'span',
@@ -16335,13 +15669,10 @@ const sideNextFree = (tab) =>
     .map((x) => x.fullUntil)
     .filter(Boolean)
     .sort()[0]
-// WHY: a question refused at once has no account of its own yet: it is the one the picker shows.
 function sideNamed(tab, turn) {
   if (turn?.account) return sideAccounts(tab.ss).find((x) => x.ref === turn.account) || null
   return sideChoice(tab)?.a || null
 }
-// WHY: Every button here must be able to work as things are now, and the first is what helps most. "Ask again" is left
-// out while nothing has changed since the refusal, and while the question stands in the box, where Ask sends it.
 function sideWays(tab, asked, error, turn = null) {
   const code = sideCode(error)
   const small = (key, label, run, ic = '') =>
@@ -16362,12 +15693,10 @@ function sideWays(tab, asked, error, turn = null) {
   const fresh = () =>
     small('fresh', t('sc.freshAsk'), () => {
       const { text, quotes, files } = sideDraftOf(asked, tab.id)
-      // WHY: looked at now: words changed since this button was drawn are the user's, and stay.
       if (sideInBox(tab, asked)) sideType(tab, '', [], [])
       tab.error = null
       const to = sideNew(tab.ss)
       sideHeir(tab, to)
-      // WHY: the box here can hold the same files still, and each side chat takes out its own.
       sideType(
         to,
         text,
@@ -16379,7 +15708,6 @@ function sideWays(tab, asked, error, turn = null) {
   const page = () => {
     const a = link(t('sc.openPage'), error.url, 'btn btn-sm')
     a?.addEventListener('click', () => {
-      // WHY: the user comes back with the tool installed, and can then ask again.
       tab.tried = true
       sideDraw(tab)
     })
@@ -16438,8 +15766,6 @@ function sideWays(tab, asked, error, turn = null) {
   }
   const lastPart = () =>
     small('part', t('sc.askPart'), () => {
-      // WHY: ADR-0156: what the button beside the box says goes: who failed, or whom the user chose since. When who
-      // failed cannot answer now, the user says who does.
       if (sideChoice(tab)) void send()
       else sideWhoOpen(tab)
     })
@@ -16447,7 +15773,6 @@ function sideWays(tab, asked, error, turn = null) {
   if (list[0] && !sideCommand(error)) list[0].classList.add('btn-primary')
   return list
 }
-// WHY: shown to copy, but for a sign-in, which has a button of its own here.
 function sideCommand(error) {
   if (error?.code === 'login-needed') return undefined
   if (error?.command) return error.command
@@ -16579,7 +15904,6 @@ function sideMd(el, text, low) {
 }
 
 const sideWhos = (ss) => sc.whos.get(ss.key)
-// WHY: ADR-0150: one record per session asked about, filled by the request that was made for it.
 function sideWho(ss, again = false) {
   const { family, account, sessionId } = ss.s
   let w = sideWhos(ss)
@@ -16608,34 +15932,27 @@ function sideWho(ss, again = false) {
   return w
 }
 const sideAccounts = (ss) => sideWhos(ss)?.data?.accounts || []
-// ADR-0161: what the user chose for this service just now and sideby has not kept yet.
 const sideMine = (ss) => {
   const d = sideWhos(ss)?.data
   return d && sc.mine.get(sideCompany(d.source))
 }
-// ADR-0156, ADR-0161: whom a retry stays with, until sideby has kept another choice; one on its way counts already.
 const sideLockedBy = (tab) => sideFailed(tab.turns, tab.chose) || tab.stay
 const sideStays = (tab) => (sideMine(tab.ss)?.by.has(tab) ? null : sideLockedBy(tab))
-// WHY: a draft can move while a choice is on its way: when that is not kept, the retry stays with who failed there too.
 function sideHeir(tab, to) {
   to.stay = sideLockedBy(tab)
   tab.heirs = (tab.heirs || []).concat(to)
   const by = sideMine(tab.ss)?.by
   if (by?.has(tab)) by.add(to)
 }
-// WHY: ADR-0150: the one place that says who answers: the chip shows it and sideAsk() sends it.
 function sideChoice(tab) {
   const d = sideWhos(tab.ss)?.data
   const c = sideNext(d, sideMine(tab.ss), sideStays(tab))
-  // WHY: ADR-0161: as sideby says it, not fitted to the list of models: sideby works out the same again when it is asked.
   return c && Object.assign(c, { service: sideCompany(c.a), source: sideCompany(d.source) })
 }
 const sidePinned = (tab) => {
   const mine = sideMine(tab.ss)?.pin
   return mine === undefined ? sideWhos(tab.ss)?.data?.pin : mine
 }
-// ADR-0161: a choice is kept when it is made, for every session of the service. It stands on the screen at once; choices go
-// to sideby one after the other, and the last one stands until the accounts were read after it.
 function sideChoose(tab, what) {
   const { ss } = tab
   const { account } = ss.s
@@ -16675,9 +15992,7 @@ function sideChoose(tab, what) {
   mine.kept = keep()
   sideChosen(ss)
 }
-// ADR-0156: what stands there already, said once more: only this side chat hears that the user chose it.
 function sideChoseAgain(tab, what) {
-  // WHY: one still on its way may not be kept.
   if (sideMine(tab.ss)) return sideChoose(tab, what)
   Object.assign(tab, { chose: sideLast(tab)?.id || '', stay: null })
   sideChosen(tab.ss)
@@ -16688,15 +16003,10 @@ function sideChosen(ss) {
   sideWhoRefresh()
   void sideModelsLoad(ss)
 }
-// WHY: ADR-0150: the efforts a model can be asked with: none where its name already says one.
 const sideEfforts = (m, model) =>
   m.models.find((x) => x.id === model)?.efforts || (m.effortInModel && model ? [] : m.efforts)
-// WHY: ADR-0150: what the button beside the box says, which is what a click sends: after a refusal that nobody can
-// answer it says so until the accounts were read again.
 const sideShownChoice = (tab) =>
   ['no-accounts', 'none-signed-in', 'all-full'].includes(tab.error?.error.code) ? null : sideChoice(tab)
-// ADR-0161: sideby works out who answers from the session and the pin as they are when it is asked, and refuses when that
-// is not what was shown (`expect`); naming them here would hold on to an old model. Only what is `fixed` is named.
 const sideSent = (c) =>
   Object.assign(
     {
@@ -16732,7 +16042,6 @@ const SIDE_COMPANY = {
 }
 // WHY: ADR-0150: what an Account can be asked with belongs to its service, so a list of the old one is not looked at.
 const sideKey = (a) => sideCompany(a) + ' ' + a.ref
-// WHY: What the session's own company does not see yet is said before it is sent, beside the button that sends it.
 function sideSees({ a, service, source }) {
   if (service === source) return ''
   if (a.api) return t('sc.whoApi', { who: a.label })
@@ -16794,8 +16103,6 @@ function sideWhoKey(tab) {
   const shown = [w?.data, w?.error?.message, Boolean(w?.loading && (w.error || !w.data)), sidePics(tab)]
   return JSON.stringify([lang, now, shown, c && sc.models.get(sideKey(c.a))])
 }
-// WHY: a choice is read back while the user goes on to the next: the same answer draws nothing, and a list the user has
-// open stays open; what is new is drawn once it is closed.
 function sideWhoRefresh() {
   if (menu.kind !== 'sc-who') return
   const { el } = menu
@@ -16826,12 +16133,10 @@ async function sideModelsLoad(ss) {
     problem: e.message,
   }))
   sc.asked.delete(key)
-  // WHY: a list that could not be read again is still better than none.
   if (m.models.length || !held?.models.length) sc.models.set(key, Object.assign({ at: Date.now() }, m))
   const now = sc.cur?.front && sideChoice(sc.cur.front)
   if (!now || sideKey(now.a) !== key) return
   sideWhoRefresh()
-  // WHY: ADR-0150: a model may not have the effort in use; what is sent then is another one, and must stand here first.
   if (sc.cur.front) sideDraw(sc.cur.front)
 }
 function sideCannot(x) {
@@ -16865,7 +16170,6 @@ function sideWhoKids(tab) {
         d.reason.code === 'cannot-answer' ? t('sc.whoChoose') : sideWhy(tab, d.reason, null),
       ),
     )
-  // WHY: "nobody can answer" is over once the user has said who does; the button then says who.
   const choose = (what) => {
     if (!sideShownChoice(tab)) tab.error = null
     sideChoose(tab, what)
@@ -16882,7 +16186,6 @@ function sideWhoKids(tab) {
         class: 'menu-item sc-acct sc-follow',
         type: 'button',
         'aria-pressed': String(on),
-        // ADR-0161: a pin can be taken back also while nobody of the session's own service can answer.
         disabled: !led && !pin,
         'data-key': 'sc-follow',
         onclick: () => choose({ follow: true }),
@@ -16931,7 +16234,6 @@ function sideWhoKids(tab) {
                 'aria-pressed': String(Boolean(c?.pinned && c.a === x)),
                 disabled: !x.canAnswer,
                 'data-key': 'sc-acct-' + x.ref,
-                // WHY: chosen again, it would lose the model picked with it.
                 onclick: () =>
                   pin?.account === x.ref ? sideChoseAgain(tab, pin) : choose({ account: x.ref }),
               },
@@ -17020,7 +16322,6 @@ function sideModelKids(tab, c) {
   }
   const field = (label, ctl) =>
     h('div', { class: 'sc-field' }, h('span', { class: 'small muted' }, label), ctl)
-  // WHY: An API account has one model, its own; the core refuses any other.
   if (!m.efforts.length && m.models.length <= 1 && !m.problem)
     return [
       c.model ? field(t('sc.model'), h('code', { class: 'small' }, c.model)) : null,
@@ -17066,8 +16367,6 @@ function sideModelKids(tab, c) {
   ]
 }
 
-// ADR-0150: Beside the conversation where there is room, over it where there is not (page-styles.ts, .dialog-split). From a
-// session's row the reader opens with it at once, at its final size, and both sides fill in.
 function openSideAsk(s) {
   if (BOOT.readOnly || dlg.el?.open) return
   closeMenu()
@@ -17120,8 +16419,6 @@ function sideReady() {
     if (sc.cur === ss && document.documentElement.dataset.width !== 'phone') ss.front?.els?.input.focus()
   })
 }
-// WHY: From the reader already open, the conversation being read stays exactly where it is. The side chat goes into the
-// free room on its right; where there is too little, it lies over the reader and has a way back.
 const SIDE_MIN = 300
 function openAskHere() {
   const el = dlg.el
@@ -17155,13 +16452,11 @@ function openAskHere() {
   if (!REDUCED) sc.cur.els.root.classList.add('sc-in')
   sideReady()
 }
-// WHY: The kept place belongs to the window size it was measured in.
 addEventListener('resize', () => {
   if (!dlg.el?.classList.contains('dialog-beside')) return
   dlg.el.classList.remove('dialog-beside', 'is-over')
   dlg.el.classList.add('dialog-split')
 })
-// WHY: After a reload the side chat that was open opens again, so an answer on its way goes on where it was.
 function sideAfterReload() {
   if (BOOT.readOnly || curPage !== 'sessions') return
   let s = null
@@ -17194,10 +16489,6 @@ function askButton(s, cls) {
   )
 }
 
-// ---------- send to a session (spec §3.32 step 2) ----------
-// "Send to it": a few words and up to 5 screenshots for one Live Session. The text box is made once per opening and
-// kept across every redraw of the dialog, so a language switch keeps what is typed; the Sessions list renewing behind
-// it never touches the dialog. Screenshots upload at once, images only, so a refusal is named right away.
 let sd = null
 const MOD_KEY = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? '⌘' : 'Ctrl+'
 function sendName(s) {
@@ -17245,7 +16536,6 @@ function openSend(s) {
     mine.files.forEach((f) => {
       if (f.xhr) f.xhr.abort()
     })
-    // Screenshots never sent are freed now; the server clears any that are left after a day anyway.
     const ids = mine.files.filter((f) => f.id && !f.sent).map((f) => f.id)
     if (ids.length) api('/api/ask/attach/remove', { ids }).catch(() => {})
     if (sd === mine) sd = null
@@ -17263,7 +16553,6 @@ function renderSend() {
   if (sd.result) {
     body.push(sendResult(name))
     foot.push(h('button', { class: 'btn', type: 'button', onclick: sendAgain }, t('send.again')))
-    // When a line waits to be pasted, "Copy this line" is the one primary action.
     const v = sendResultView(sd.result.message, Boolean(sd.result.orca))
     const paste =
       ((v.kind === 'paste' || v.kind === 'stored') && v.pasteText) || (v.kind === 'approve' && !BOOT.readOnly)
@@ -17399,7 +16688,6 @@ function sendAddFiles(list) {
   sd.notes = []
   for (const file of list) {
     const name = file.name || 'image'
-    // A screenshot whose upload broke still holds its place, as it can go up again.
     const why = sendFileProblem(file, sd.files.filter((f) => f.status !== 'error' || f.file).length)
     if (why === 'send.max') {
       sd.notes.push(t(why, { name }))
@@ -17423,7 +16711,6 @@ function sendAddFiles(list) {
   }
   renderSendFiles()
 }
-// A screenshot whose upload broke (not one refused for its type or size) can go up again as it is.
 function sendRetryFile(f) {
   if (!sd || sd.busy || !f.file) return
   const file = f.file
@@ -17437,7 +16724,6 @@ function sendRemoveFile(f) {
   if (f.id) api('/api/ask/attach/remove', { ids: [f.id] }).catch(() => {})
   sd.files = sd.files.filter((x) => x !== f)
   sd.notes = []
-  // The note that held the send back goes once nothing failed is left.
   if (sd.error?.blocked && !sendBlock(sd.files)) {
     sd.error = null
     renderSend()
@@ -17485,7 +16771,6 @@ async function sendUpload(f, file, mine) {
             : 'send.failed',
       { name: f.name },
     )
-    // Kept for "try again" only when sending the same file again can work.
     if (r.status !== 413 && r.status !== 415) f.file = file
   }
   if (sd === mine && dlg.kind === 'send') renderSendFiles()
@@ -17505,8 +16790,6 @@ async function sendNow() {
   dlg.busy = true
   renderSend()
   try {
-    // A screenshot that already failed stops the send at once; then it waits for the ones still uploading, so the
-    // message carries every one the person added, and checks again.
     const early = sendBlock(mine.files)
     if (early) throw Object.assign(new Error(t(early.key, { names: early.names })), { blocked: true })
     const pending = sd.files.filter((f) => f.status === 'uploading' && f.done).map((f) => f.done)
@@ -17514,7 +16797,6 @@ async function sendNow() {
       await Promise.all(pending)
       if (sd === mine) renderSend()
     }
-    // A screenshot that failed stops the send: the text and the failed tiles stay for a retry or a removal.
     const block = sendBlock(mine.files)
     if (block) throw Object.assign(new Error(t(block.key, { names: block.names })), { blocked: true })
     const ready = mine.files.filter((f) => f.status === 'ready')
@@ -17544,7 +16826,6 @@ async function sendNow() {
   mine.busy = false
   if (sd === mine) renderSend()
 }
-// A newer answer about the Message the dialog shows (it was read) shows there too.
 function sendSeen() {
   if (!sd?.result || dlg.kind !== 'send') return
   const m = sd.result.message
@@ -17619,7 +16900,6 @@ function sendResult(name) {
       ),
     )
   }
-  // Not confirmed: the line is there for when it never shows up, never the next step, and never copied by itself.
   if (v.kind === 'unknown' && v.pasteText) {
     const copy = h('button', { class: 'btn btn-sm', type: 'button' }, icon('copy'), t('send.copyLine'))
     copy.addEventListener('click', () =>
@@ -17648,7 +16928,6 @@ function sendAgain() {
   sd.els.text.focus()
 }
 
-// New account. The form is built once per opening so typing keeps focus; only its derived parts re-render.
 let nf = null
 function familyStatus(f) {
   if (f.mainOnly) return 'main-only'
@@ -17672,7 +16951,6 @@ function openCreate(prefill) {
           ? ready[0].id
           : ''
   const pickFam = fams.find((f) => f.id === pick)
-  // name / alias: what the user typed, or null while the field shows the suggestion (an emptied alias stays empty).
   nf = {
     fams,
     family: pick,
@@ -17706,9 +16984,6 @@ function nameProblem() {
     return t('nf.exists', { ref: nf.family + ':' + name })
   return ''
 }
-// The short command offered for the typed name: for an API account the Family's prefix and the Vendor (cc-ds), shown
-// even when it cannot be used so the error under it says why; otherwise the Family's alias pattern (cc001… gives
-// cc008), if it is usable. An API account never gets a numbered one.
 function aliasSuggestion() {
   const name = nf.els.name.value.trim()
   if (!nf.family || !name || nameProblem()) return ''
@@ -17791,7 +17066,6 @@ function renderCreate() {
     'aria-describedby': 'nf-vendor-hint',
   })
   e.vendor.value = nf.vendor
-  // Grows in under "API key" when it is ticked; inert while folded, so Tab skips it.
   e.vendorField = h(
     'div',
     { class: 'reveal' + (nf.api ? ' is-open' : ''), id: 'nf-vendor-field', inert: nf.api ? undefined : true },
@@ -17835,7 +17109,6 @@ function renderCreate() {
     nf.api = e.api.checked
     e.vendorField.classList.toggle('is-open', nf.api)
     e.vendorField.inert = !nf.api
-    // A refusal was about the old choice; the hint under it no longer applies.
     if (e.errNote) {
       e.errNote.remove()
       e.errNote = null
@@ -17857,7 +17130,6 @@ function renderCreate() {
     })
     input.checked = f.id === nf.family
     input.addEventListener('change', () => {
-      // A name the user has not changed follows the Family: Claude's next free name differs from Cursor's.
       const typed = e.name.value.trim()
       const untouched = nf.name === null || !typed || typed === suggestionFor(nf.family)
       nf.family = f.id
@@ -17947,8 +17219,6 @@ function renderCreate() {
       h('label', { class: 'field', for: 'nf-name' }, h('span', null, t('nf.name')), e.name),
       e.suggest,
     ),
-    // The first screen asks only for the tool and a name; the rest waits behind "More options".
-    // "API key" comes before the short command: its Vendor names the short command (cc-ds).
     h(
       'details',
       { class: 'more-opts', open: nf.api || Boolean(nf.alias) || Boolean(nf.error) || undefined },
@@ -18012,7 +17282,6 @@ function renderCreate() {
   if (!nf.family) e.error.textContent = t('nf.noReady')
   renderPreview()
 }
-// Create stays off until the name is usable; the message under the field says why.
 function validateCreate() {
   const e = nf.els
   const msg = nameProblem()
@@ -18031,8 +17300,6 @@ function validateCreate() {
   if (!nf.creating) e.submit.disabled = Boolean(msg) || Boolean(aliasMsg) || !name || !nf.family
   return msg || aliasMsg
 }
-// What the line under the short command says: where a suggestion came from, or, for an API account without a
-// Vendor yet, that typing one gives cc-<vendor>.
 function aliasHintText(alias) {
   const host = nf.family ? family(nf.family).title : ''
   if (alias && alias === aliasSuggestion())
@@ -18114,7 +17381,6 @@ async function create() {
     nf.els.alias.value = alias
     validateCreate()
     renderPreview()
-    // A refused subscription account is usually fixed by turning on "API key account".
     if (nf.error && nf.error.code === 'create-refused' && !nf.api) nf.els.api.focus()
     else if (nf.error && nf.error.code === 'alias-invalid') nf.els.alias.focus()
     else nf.els.name.focus()
@@ -18129,7 +17395,6 @@ function stepRow(s) {
 function createdView() {
   const r = nf.result
   const failed = r.steps.filter((s) => !s.ok)
-  // An incomplete account creation is not shown as a success.
   const body = h(
     'div',
     { class: 'created', role: 'status' },
@@ -18216,7 +17481,6 @@ function createdView() {
   ])
 }
 
-// Quota setup: preview the diff, apply, then offer Undo (teardown) in the toast.
 let qs = null
 function diffView(diff, cls = undefined) {
   return h(
@@ -18257,14 +17521,12 @@ function renderSetup() {
   const body = []
   const foot = []
   if (qs.loading) body.push(h('p', { class: 'muted' }, spinner(), ' ', t('qs.preparing')))
-  // With a plan on screen, its Apply button is the retry.
   if (qs.error) body.push(errorNote(qs.error, qs.plan ? null : () => openSetup(qs.family)))
   if (qs.plan) {
     const p = qs.plan
     if (p.status === 'enabled') body.push(h('p', null, p.message || t('qs.alreadyOn', { host: fam.title })))
     else if (p.status === 'blocked') body.push(h('p', { class: 'note note-warn' }, p.message))
     else {
-      // An update adds one key to a setup that is already on; its own message says what that key does.
       body.push(h('p', { class: 'muted' }, p.upgrade ? p.message : qs.summary || p.message))
       if (p.file) body.push(h('p', { class: 'small' }, tx('qs.changes', { file: h('code', null, p.file) })))
       if (p.diff) body.push(diffView(p.diff))
@@ -18314,14 +17576,13 @@ async function applySetup() {
     if (r.plan.status === 'enabled') {
       const fam = st.family
       dlg.el.close()
-      // Teardown undoes the whole setup, not just an update's one key, so an update gets no undo here.
+      // WHY: teardown removes the whole setup, not just the key an update added, so an update offers no undo.
       if (st.plan?.upgrade) toast(t('toast.quotaUpdated', { host: family(fam).title }))
       else
         toast(t('toast.quotaOn', { host: family(fam).title }), {
           action: { label: t('toast.undo'), run: () => undoSetup(fam) },
           duration: 10000,
         })
-      // The first numbers arrive with the next status line refresh; poll quickly for a while to show them soon.
       S.fastUntil = Date.now() + FAST_FOR_MS
       S.fastFamily = fam
       load()
@@ -18350,7 +17611,6 @@ async function undoSetup(fam) {
   load()
 }
 
-// Settings come with /api/state; readiness (which runs a check of the sideby on PATH) only when the dialog opens.
 let ah = null
 const HINT_QUIET_MS = 24 * 3600000
 function ahState() {
@@ -18384,7 +17644,6 @@ function handoffForm() {
     crossOrganization: s.crossOrganization.slice(),
   }
 }
-// "Let AI tune it" (spec §3.29): the AI gets the facts of sideby handoff status --json, as far as the page has them.
 function askHandoff() {
   const st = ahState()
   if (!st) return
@@ -18397,7 +17656,6 @@ function askHandoff() {
     },
   })
 }
-// focus: the field a rule's "Change…" is about, so the dialog opens at it.
 async function openHandoff(focus = undefined) {
   if (!ahState()) return
   ah = { form: handoffForm(), loading: true }
@@ -18576,7 +17834,6 @@ function ahFamily(fam) {
   } else kids.push(h('p', { class: 'muted small' }, t('ah.byQuotaHint')))
   return h('div', { class: 'ah-fam' }, kids)
 }
-// Accounts that may take over although signed in to another organization (config handoff.crossOrganization).
 function ahCrossOrganization() {
   const list = ah.form.crossOrganization
   const accounts = S.state.accounts.filter((a) => a.kind !== 'api')
@@ -18688,7 +17945,6 @@ function renderHandoff() {
   if (f.prepareAt >= f.threshold) body.push(h('p', { class: 'note note-warn' }, t('ah.badLevels')))
   for (const fam of st.starters) body.push(ahFamily(fam))
   body.push(ahCrossOrganization())
-  // The result of Review or Apply sits right under the form, where the button that made it is.
   if (ah.applyError) body.push(errorNote(ah.applyError, null))
   if (ah.saved) body.push(h('p', { class: 'note' }, t('ah.saved', { file: ah.saved })))
   if (ah.nothing) body.push(h('p', { class: 'muted small' }, t('ah.nothing')))
@@ -18765,7 +18021,6 @@ async function applyHandoff() {
     ah.preview = null
     toast(r.settings.auto ? t('toast.ahOn') : t('toast.ahOff'))
     await load({ silent: true })
-    // The Handoff Rules behind the dialog show the new settings too.
     if (curPage === 'handoff') loadHandoffPage()
     if (ahState()) ah.form = handoffForm()
     ah.loading = true
@@ -18779,8 +18034,6 @@ async function applyHandoff() {
   if (ah.loading) loadHandoffStatus()
 }
 
-// ---------- model and effort (spec §3.19) ----------
-// Shown under the account name; the dialog changes what sideby starts this account with, never the Host's files.
 let md = null
 function modelFrom(a, from) {
   return t('md.from.' + from, { host: family(a.family).title })
@@ -18788,14 +18041,11 @@ function modelFrom(a, from) {
 function modelChip(a) {
   const mi = a.modelInfo
   if (!mi || (!mi.model && !mi.effort)) return null
-  // The row has little room; the hover text keeps the full model id.
   const text = [mi.model?.value.replace(/^claude-/, ''), mi.effort?.value].filter(Boolean).join(' · ')
-  // A value from the last session may differ from what a new session starts with; say both.
   const line = (label, v, key) => {
     if (!v) return null
     const out = label + colon() + v.value + ' (' + modelFrom(a, v.from) + ')'
     const host = mi.host?.[key]
-    // 'opus' and 'claude-opus-5-5' name the same model: only a real difference is worth a line.
     return v.from === 'last' && host && !v.value.includes(host)
       ? out + '; ' + t('md.newDefault', { value: host, from: modelFrom(a, 'host') })
       : out
@@ -18831,7 +18081,6 @@ function openModel(a) {
   showDialog('model')
   renderModel()
 }
-// The inputs are built once per opening, so typing keeps focus; everything else re-renders around them.
 function mdForm(a) {
   if (md.form) return md.form
   const mi = a.modelInfo
@@ -19006,8 +18255,6 @@ function renderModel() {
   setKids(dlg.el, dialogFrame(t('md.title') + ' · ' + a.ref, a.family, body, foot))
 }
 
-// Off: one sentence and one button. On: where each account's work would go next, the last hand-overs and what is
-// still missing. Turning on is one plan shown first (hp.preview) and one confirmation; no commands to copy.
 const hp = {
   data: null,
   at: 0,
@@ -19023,8 +18270,6 @@ const hp = {
   askSame: false,
   askApi: false,
 }
-// WHY: while the page is open, and when it is opened again, a Chat that stops or goes on shows without a refresh. A look that
-// brings the same answer redraws nothing.
 const HP_LOOK_MS = 30_000
 async function hpLook() {
   const busy = hp.loading || hp.preview || hp.previewing || hp.applying || hp.askSame || hp.askApi || uiBusy()
@@ -19036,13 +18281,11 @@ async function hpLook() {
   renderHandoffPage()
 }
 async function loadHandoffPage() {
-  // One read at a time: a second refresh while one runs would end its spinner early.
   if (hp.loading) return
   hp.loading = true
   hp.error = null
   renderHandoffPage()
   try {
-    // What is missing is only worth the check once it is on; while off the button shows the whole plan.
     const [data, plan] = await Promise.all([
       api('/api/handoff/overview', {}),
       ahState().settings.auto ? api('/api/handoff/enable', {}) : Promise.resolve(null),
@@ -19056,7 +18299,6 @@ async function loadHandoffPage() {
   hp.loading = false
   renderHandoffPage()
 }
-// The Handoff Rules on this page write each setting as it is switched, so turning on keeps whatever is set.
 function hpBody() {
   return {}
 }
@@ -19098,7 +18340,6 @@ async function hpApply() {
   hp.applying = false
   renderHandoffPage()
 }
-// Every change on this page applies at once and its toast carries the undo (spec §3.17 "接力规则").
 async function hpChange(change, message, opts = undefined) {
   hp.busyOff = true
   renderHandoffPage()
@@ -19249,7 +18490,6 @@ function hpRows(d) {
       return h(
         'li',
         null,
-        // A hidden Account can still take over (spec §3.25): the mark says why it is here though the list leaves it out.
         h(
           'span',
           { class: 'title-logo' },
@@ -19279,7 +18519,6 @@ function hpRecent(d) {
     ),
   )
 }
-// ---- Handoff Rules (spec §3.17 "接力规则"): every rule in effect, each next to the switch that changes it ----
 function hpRuleText(r) {
   const p = r.params
   const thr = ahState().settings.threshold
@@ -19314,7 +18553,6 @@ function hpRuleText(r) {
   }
   return r.text
 }
-// An on/off pair like Remote Control's; onPick(true|false) runs only when the side changes.
 function hpSwitch(key, label, on, onPick) {
   return h(
     'div',
@@ -19372,7 +18610,6 @@ function hpConfirm(key, warn, cancel, confirmLabel, run) {
     ),
   )
 }
-// The AIs in the order they take over; ↑↓ write familyOrder at once.
 function hpAiOrder(order) {
   const move = (i, d) => {
     const l = order.slice()
@@ -19417,7 +18654,6 @@ function hpAiOrder(order) {
     ),
   )
 }
-// ctl sits right of the rule's text; below takes the full width under it (a sub-switch, a confirmation, the AI order).
 function hpRuleControls(r) {
   const p = r.params
   switch (r.id) {
@@ -19528,7 +18764,6 @@ function hpRules(d) {
     ),
   ]
 }
-// When no account could take over anywhere, say which switch opens the way instead of leaving a dead end.
 function hpNoneHint(d) {
   if (!d.takeover.length || d.takeover.some((r) => r.decision.kind !== 'none')) return null
   const st = ahState().settings
@@ -19536,8 +18771,6 @@ function hpNoneHint(d) {
     ? null
     : h('p', { class: 'note', 'data-enter': 'none-hint' }, t('hp.noneAll'))
 }
-// A user who turned Auto Handoff on before API accounts needed their own switch has not chosen yet (ADR-0046);
-// this asks once, and either answer ends the question.
 function hpApiBanner() {
   const st = ahState()
   if (!st?.apiUndecided || BOOT.readOnly) return null
@@ -19604,7 +18837,6 @@ function renderHandoffPage() {
   if (hp.error) kids.push(errorNote(hp.error, loadHandoffPage))
   if (BOOT.readOnly) kids.push(h('p', { class: 'note' }, t('banner.readOnly')))
   const d = hp.data
-  // One status card on top: whether it is on, what that means, and the one action that changes it.
   const status = (text, action) =>
     h(
       'div',
@@ -19728,11 +18960,6 @@ function renderHandoffPage() {
   swapKids(box, kids)
 }
 
-// ---------- the Unattended page (spec §3.37, ADR-0058) ----------
-// The status in one sentence (as Android's Do Not Disturb says it) with the one action that changes it, the Schedule
-// edited in place (each change is written at once and its toast carries the undo), what sessions left for the user,
-// and where it works. The status comes with the Panel state; the Pending Decisions are read when the page opens, so
-// it opens at its final size. Parts that appear grow in and parts that go away shrink out (uaPatch).
 const UA_MS = 15000
 const UA_DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
 const UA_PRESET = {
@@ -19770,17 +18997,14 @@ const ua = {
   waitSaves: 0,
   setupPlan: {},
   setupBusy: {},
-  // ADR-0125: ids marked seen (true) or not (false) here, shown before the answer comes back.
   seen: {},
   seenBusy: {},
-  // Opened at #urgent (a Portal's badge, the Menu Bar Item): the list is scrolled to once it is drawn.
   toUrgent: location.hash === '#urgent',
 }
 let uaSaving = Promise.resolve()
 function uaStatusNow() {
   return S.state?.unattended || null
 }
-// The latest status's count, less the ones being marked done right now (the page shows them gone already).
 function uaPendingCount() {
   return uaWaitingCount(
     uaStatusNow(),
@@ -19797,11 +19021,9 @@ function loadUa() {
       ua.error = null
       ua.at = Date.now()
       ua.nextAt = ua.at + 1000
-      // WHY: ADR-0094 only keep status from read when no user write started meanwhile.
       if (ua.writeSeq === wseq) uaKeepStatus(d.status)
       for (const id of Object.keys(ua.gone)) if (!d.pending.some((x) => x.id === id)) delete ua.gone[id]
     } catch (e) {
-      // The next try waits a full refresh round, whatever the counts say meanwhile.
       ua.error = e
       ua.at = Date.now()
       ua.nextAt = ua.at + AUTO_MS
@@ -19816,41 +19038,33 @@ function uaKeepStatus(st) {
   if (S.state) S.state.unattended = st
   if (ua.data) ua.data.status = st
 }
-// Everything that shows the status: the header badge, the tab and the page.
 function uaRedraw() {
   renderUaBadge()
-  // Draws the page too while it shows.
   renderPageChrome()
 }
 
-// A moment relative to now: "08:00" today, else "tomorrow 08:00", "Mon 08:00" or "Nov 3 08:00".
 function uaDayWord(ms, now) {
   const w = uaWhen(ms, now)
   if (w.day === 'today') return ''
   if (w.day === 'tomorrow') return t('ua.tomorrow')
   return dateIn(new Date(ms), w.day === 'week' ? { weekday: 'short' } : { month: 'short', day: 'numeric' })
 }
-// kind: until ("until 08:00"), back ("back on at 08:00") or next ("next: Mon 23:00"; today is said too).
 function uaAt(kind, ms) {
   const now = Date.now()
   const time = uaWhen(ms, now).hhmm
   const day = uaDayWord(ms, now) || (kind === 'next' ? t('ua.today') : '')
   return day ? t('ua.' + kind + 'Day', { day, time }) : t('ua.' + kind + 'Today', { time })
 }
-// A Slot as the page calls it: its name (the preset in the page's language), else its number.
 function uaSlotName(slot, i) {
   if (slot?.name) return slot.name === UA_PRESET.name ? t('ua.presetName') : slot.name
   return t('ua.slotN', { n: i + 1 })
 }
-// In the status sentence: "Slot “Weeknights”", or "Slot 2" for one without a name.
 function uaSlotWord(slot, i) {
   return slot.name ? t('ua.slotQuoted', { name: uaSlotName(slot, i) }) : t('ua.slotN', { n: i + 1 })
 }
 function uaDayNames(style) {
-  // 2024-01-01 was a Monday.
   return UA_DAYS.map((_d, i) => dateIn(new Date(2024, 0, 1 + i), { weekday: style }))
 }
-// WHY: ADR-0094 effective three-state summary parts for card, badge and Portal ("Unattended · screen locked · Slot ...").
 function uaSentence(st) {
   const p = uaStatusParts(st)
   const ep = uaEffectiveParts(st)
@@ -19893,7 +19107,6 @@ function uaSentence(st) {
   return [t('ua.stateAsking'), p.next ? uaAt('next', p.next.at) : null]
 }
 
-// WHY: ADR-0094 header badge reflects effective unattended, calm armed slot, or amber pause.
 function renderUaBadge() {
   const b = $('ua-badge')
   const st = uaStatusNow()
@@ -19969,11 +19182,7 @@ function renderUaBadge() {
   }
 }
 
-// Like patch, and a [data-ua] part that was not there grows in while one that went away shrinks out where it was.
-// A first draw animates nothing; reduced motion only switches.
 function uaPatch(box, kids) {
-  // Parts still shrinking out sit outside the redraw and go back where they were, so a second draw right after
-  // the first (the answer to a change) does not cut their motion short.
   const ghosts = [...box.querySelectorAll('[data-ua-ghost]')].map((el) => ({
     el,
     parent: el.parentElement,
@@ -20000,7 +19209,6 @@ function uaPatch(box, kids) {
   if (!old.length) return
   const here = new Set([...box.querySelectorAll('[data-ua]')].map((x) => x.getAttribute('data-ua')))
   for (const x of box.querySelectorAll('[data-ua]')) if (!before.has(x.getAttribute('data-ua'))) uaGrow(x)
-  // Last first, so a part that went away with the one after it goes back before that one.
   for (const o of old.reverse()) {
     if (here.has(o.key) || o.el.isConnected || !o.parent.isConnected) continue
     if (o.next && o.next.parentElement === o.parent) o.parent.insertBefore(o.el, o.next)
@@ -20034,7 +19242,6 @@ function uaGrow(el) {
   el.animate([UA_FLAT, uaBox(el)], { duration: 180, easing: EASE })
 }
 function uaShrink(el) {
-  // A part on its way out takes no clicks and is not read out.
   el.setAttribute('inert', '')
   el.setAttribute('aria-hidden', 'true')
   el.setAttribute('data-ua-ghost', '')
@@ -20154,7 +19361,6 @@ function uaResumePause() {
     ua.choosing = false
   })
 }
-// WHY: ADR-0094 optimistic switches for whenAway and askWhileHere with Undo toast.
 async function uaSetWhenAway(enabled) {
   const cur = uaStatusNow()
   if (!cur || ua.busy) return
@@ -20223,8 +19429,6 @@ async function uaUndo(undo) {
   uaRedraw()
 }
 
-// Each row keeps an id while the page shows it, so a removed Slot is the row that leaves and an edited one stays the
-// same element (focus stays in its time field). A Schedule changed elsewhere matches rows by what they cover.
 function uaSchedule() {
   const st = uaStatusNow()
   return ua.local || st?.schedule || []
@@ -20274,7 +19478,6 @@ function uaSaveSchedule(next, message, opts = undefined) {
     } catch (e) {
       toast(e.message, { kind: 'fail' })
     }
-    // The page shows what the config holds once every change is written; a failed one goes back.
     if (!--ua.saves) ua.local = null
     uaRedraw()
   })
@@ -20293,7 +19496,6 @@ function uaTimeSave(input, id, which) {
   const rows = uaRowsFor(uaSchedule())
   const row = rows.find((r) => r.id === id)
   if (!row) return
-  // A field emptied or half typed goes back to what is saved; 730 or 7:30 is written as 07:30.
   const v = uaParseClock(input.value)
   input.value = v || row.slot[which]
   if (!v || v === row.slot[which]) return
@@ -20306,9 +19508,6 @@ function uaTimeSave(input, id, which) {
     t('ua.saved'),
   )
 }
-// The page's own 24-hour field (the browser's time field follows its language: 11:00 PM on a Chinese page). HH:MM
-// typed (730, 7:30 and 07:30 all work), the arrow keys step the hour or the minute the caret is in, Enter commits.
-// What it accepts is its pattern, so a value it cannot take is marked while typing, without a redraw.
 const UA_CLOCK = ' *([01]?[0-9]|2[0-3])([:：.]?[0-5][0-9])? *'
 function uaClockField(value, props, commit) {
   return h(
@@ -20366,7 +19565,6 @@ function uaAdd(slot, message) {
     message,
   )
 }
-// A new Slot covers the days no Slot has yet (all of them when none is left), overnight.
 function uaNewSlot() {
   const taken = new Set(uaSchedule().flatMap((s) => s.days))
   const free = UA_DAYS.filter((d) => !taken.has(d))
@@ -20615,15 +19813,12 @@ async function uaDone(ids, all = undefined) {
       all ? { all: true } : ids.length > 1 ? { ids } : { id: ids[0] },
     )
     const done = r.ids
-    // A status read meanwhile already counts without them; only the one from before is lowered.
     if (before && uaStatusNow() === before) {
       before.pending = Math.max(0, before.pending - done.length)
       if (Array.isArray(before.pendingIds))
         before.pendingIds = before.pendingIds.filter((id) => !done.includes(id))
     }
     for (const id of ids) ua.inflight.delete(id)
-    // Each mark has its own toast and Undo: a second mark does not take the first one's away.
-    // Done elsewhere meanwhile (another tab, the CLI): nothing was marked here, so there is nothing to undo.
     if (!done.length) toast(t('ua.doneAlready'))
     else
       toast(done.length > 1 ? tn('ua.doneMany', done.length) : t('ua.doneOne'), {
@@ -20636,12 +19831,10 @@ async function uaDone(ids, all = undefined) {
       delete ua.gone[id]
       ua.inflight.delete(id)
     }
-    // ADR-0126: a toast of its own per failed mark, so two cards failing alike never merge into one.
     toast(e.message, { kind: 'fail', key: 'ua-done-fail-' + ++ua.batch })
   }
   uaRedraw()
 }
-// "Seen" on an urgent one (ADR-0125): it stays open, only the badge stops counting it; the toast carries the undo.
 async function uaSeen(id, seen) {
   ua.seen[id] = seen
   ua.seenBusy[id] = true
@@ -20665,11 +19858,6 @@ async function uaSeen(id, seen) {
   uaRedraw()
 }
 const uaIsSeen = (x) => (ua.seen[x.id] !== undefined ? ua.seen[x.id] : Boolean(x.seenAt))
-// "Waiting for your OK" (ADR-0125): the open ones nobody touched that ask to deploy, send, merge, delete, change
-// production or pay, on top of the page, oldest first. A seen one stays in its place, quieter, until it is marked done,
-// so a click never moves the row under the pointer.
-// A Portal that frames the Panel (same origin only) hears the urgent counts as they change, so its badge follows a
-// Seen or Done here without a reload (ADR-0125): `{ source: 'sideby', type: 'pending-urgent', urgent, unseen }`.
 let uaPosted = ''
 function uaPostUrgent(urgent, unseen) {
   const said = urgent + ':' + unseen
@@ -20686,7 +19874,6 @@ function uaUrgentBlock(st) {
     .filter((x) => x.urgent && !ua.gone[x.id])
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
   uaPostUrgent(list.length, list.filter((x) => !uaIsSeen(x)).length)
-  // Opened at #urgent: say that nothing waits, for as long as the address asks for this list.
   if (!list.length)
     return ua.toUrgent || location.hash === '#urgent'
       ? [
@@ -20786,7 +19973,6 @@ function uaUrgentBlock(st) {
                     t('ua.back'),
                   )
                 : null,
-              // Stays in place once pressed, so focus never lands on Done by itself.
               h(
                 'button',
                 {
@@ -20820,7 +20006,6 @@ function uaUrgentBlock(st) {
     ),
   ]
 }
-// Undo after "Done", and "Reopen" in the done list (said: what the toast says then).
 async function uaReopen(ids, said = undefined) {
   try {
     await api('/api/unattended/pending', { ids, done: false })
@@ -20831,11 +20016,9 @@ async function uaReopen(ids, said = undefined) {
   }
   await load({ silent: true })
   await loadUa()
-  // The done list hid them while they were reopened; it shows what the answer says now.
   for (const id of ids) delete ua.gone['re:' + id]
   uaRedraw()
 }
-// "Back to the session": a running one is on the Sessions page; an ended one resumes with the copied command.
 function uaBack(d) {
   if (d.live) {
     hs.mode = 'live'
@@ -20848,7 +20031,6 @@ function uaBack(d) {
       palFlash(row)
       return true
     }
-    // The Sessions page may still be reading its first answer.
     let tries = 0
     const look = () => {
       if (!find() && ++tries < 20) setTimeout(look, 150)
@@ -20858,9 +20040,7 @@ function uaBack(d) {
   }
   if (d.resume) copyText(d.resume, t('ua.resumeWhat'))
 }
-// ADR-0126: the rows of one card (same session, kept close together) under a line with their count. Its Done marks
-// exactly the rows drawn in it, through the same path as each row's Done, so its Undo reopens exactly those. Past
-// UA_CARD_MAX rows one request could pass the Panel's 64 KiB body limit, so such a card has no Done of its own.
+// WHY: more ids in one Done request could pass the Panel's 64 KiB body limit.
 const UA_CARD_MAX = 500
 function uaCardBlock(c, row, off) {
   if (c.items.length < 2) return c.items.map(row)
@@ -20912,10 +20092,8 @@ function uaPendingBlock(st) {
       }),
     ]
   if (!ua.data) return [head, h('p', { class: 'muted' }, spinner(), ' ', t('ua.loading'))]
-  // Until the folder is fixed nothing is read; "nothing waits" would not be true.
   if (st.problem) return [head, h('p', { class: 'note', 'data-key': 'ua-blocked' }, t('ua.pendingBlocked'))]
   const list = ua.data.pending.filter((d) => !ua.gone[d.id])
-  // Marked done in the last 30 days, folded at the end: one marked by mistake is reopened there.
   const doneList = (ua.data.done || []).filter((d) => !ua.gone['re:' + d.id])
   const doneFold = doneList.length
     ? h(
@@ -21079,10 +20257,8 @@ function uaPendingBlock(st) {
       ),
     )
   }
-  // By Project (ADR-0078), then by the session that left them; what nobody touched first at every level.
   const session = (g) => {
     const d = g.first
-    // Kept outside a session (a defer typed in a terminal): no account or tool to name.
     const known = d.account || (d.family && d.family !== 'unknown')
     const who = d.accountLabel || d.account || (known ? family(d.family).title : t('ua.noSession'))
     const where = d.cwd ? h('code', { class: 'ua-cwd' }, d.cwd) : null
@@ -21136,8 +20312,6 @@ function uaPendingBlock(st) {
       ),
     )
   }
-  // In each Project the untouched ones show; the ones written in afterwards fold under them (writing there does not
-  // mean it was finished), each with its own Done, and a counted mark for all of them with a caution.
   const box = h(
     'div',
     { class: 'ua-groups', 'data-key': 'ua-groups', 'data-ua': 'groups', 'data-patch': '' },
@@ -21279,10 +20453,6 @@ function uaPendingBlock(st) {
   ]
 }
 
-// ---------- Answer Wait (ADR-0077) ----------
-// How long a question shown in a session waits for you before, with the mode on, the session goes on. One row of
-// choices that writes at once (the toast carries the undo); the choice moves before the answer comes back, stays on
-// the latest click while earlier ones are still being written, and a failure puts it back. A wait set elsewhere (the CLI takes any 1 to 120) shows as one more choice.
 const UA_WAITS = [5, 10, 15, 30, 60]
 function uaWaitNow(st) {
   return ua.wait !== undefined ? ua.wait : st.answerWait === undefined ? 10 : st.answerWait
@@ -21321,7 +20491,6 @@ async function uaSetWait(minutes, opts = undefined) {
     } catch (e) {
       toast(t('ua.waitFailed', { msg: e.message }), { kind: 'fail' })
     }
-    // The latest choice stays shown until every change is written; then the page shows what the config holds.
     if (!--ua.waitSaves) ua.wait = undefined
     uaRedraw()
   })
@@ -21374,9 +20543,6 @@ function uaWaitBlock(st) {
   ]
 }
 
-// ---------- Attended Sessions (ADR-0075) ----------
-// While it is on: the sessions someone typed into within the last 30 minutes, which ask as usual, each with until
-// when; with none, one line that says typing in a session is all it takes. Only shown: nothing here sets it.
 function uaHereBlock(st) {
   if (uaEffectiveParts(st).effectiveState !== 'unattended' || st.problem) return []
   const now = Date.now()
@@ -21431,7 +20597,6 @@ function uaHereBlock(st) {
   ]
 }
 
-// ADR-0089, ADR-0104: Hosts whose Unattended Mode hook is a file sideby adds once the user confirms it.
 const UA_SETUP_HOSTS = ['agy', 'grok']
 async function uaSetupPreview(f) {
   if (ua.setupBusy[f]) return
@@ -21728,7 +20893,6 @@ function uaChooser(st) {
     ),
   )
 }
-// The Search Catalog's actions: to the page, then the chooser open, or the "Add a Slot" button shown.
 function uaGo(what) {
   if (what === 'done' && !ua.showDone) {
     ua.showDone = true
@@ -21786,7 +20950,6 @@ function renderUaPage() {
       h(
         'div',
         { class: 'row-actions' },
-        // No spinner for the background reread: a refresh with the same answer redraws nothing.
         askBridged(BOOT, window)
           ? null
           : h(
@@ -21996,20 +21159,14 @@ function renderUaPage() {
   }
 }
 
-// ---------- Remote Control (spec §3.22) ----------
-// Shown while some Claude settings file turns Remote Control on. "Turn all off" first lists each file, the change
-// and the accounts it reaches, in the banner itself; the toast after it carries the undo.
-// target: the side the dialog's switch was moved to, waiting for its confirmation; null while nothing is chosen.
 const rc = { confirm: false, busy: false, target: null }
 const shortRef = (ref) => ref.replace(/^claude:/, '')
-// One settings key's change: the key and literal values in the code font, "not set" in words.
 function keyChange(key, from, to) {
   const val = (v) => (v === null ? t('rc.notSet') : h('code', null, v))
   return h('span', { class: 'key-change' }, h('code', null, key), ' ', val(from), ' → ', val(to))
 }
 function remoteControlBanner() {
   const groups = S.state.remoteControl || []
-  // API Accounts never sign in to claude.ai, so Remote Control cannot reach their sessions.
   const api = new Set(S.state.accounts.filter((a) => a.kind === 'api').map((a) => a.ref))
   const refs = groups
     .filter((g) => g.state === 'on')
@@ -22077,7 +21234,6 @@ function remoteControlBanner() {
       h('span', { class: 'muted' }, t('rc.usedBy', { refs: g.accounts.map(shortRef).join(', ') })),
     ),
   )
-  // Files sideby cannot change stay listed, as in the dialog, so "all" never hides one.
   for (const g of groups.filter((g) => g.state === 'blocked' || g.state === 'missing'))
     lines.push(
       h(
@@ -22151,7 +21307,6 @@ async function setRemoteControl(to) {
     const r = await api('/api/remote-control/' + to, { confirm: true, files })
     if (r.changedSince) toast(t('as.changedSince'), { kind: 'fail' })
     else if (r.ok) {
-      // Show the new state now; the reload that follows confirms it.
       const changed = new Set(remoteControlTodo(S.state.remoteControl || [], to).map((g) => g.file))
       S.state.remoteControl = (S.state.remoteControl || []).map((g) =>
         changed.has(g.file) ? { ...g, state: to, undo: true } : g,
@@ -22180,13 +21335,10 @@ async function remoteControlUndo() {
   }
   await load({ silent: true })
 }
-// The header button keeps the setting in reach after the banner is gone (turned off, or "Keep it on").
 function rcSummary() {
   const api = S.state.accounts.filter((a) => a.kind === 'api').map((a) => a.ref)
   return remoteControlSummary(S.state.remoteControl || [], api)
 }
-// The refresh button reads everything again; Families that ask their Host for Quota (Grok, spec §3.26) are asked
-// again first, so the numbers are new and not the kept ones.
 function asking() {
   return !BOOT.readOnly && S.state && (S.state.quotaChecks || []).some((c) => c.on && !c.blocked)
 }
@@ -22204,7 +21356,6 @@ async function refreshAll() {
     if (btn instanceof HTMLButtonElement) btn.disabled = false
   }
   load({ check: true, announce: true })
-  // The page in view reads again too, so the pages need no refresh button of their own.
   if (curPage === 'sessions') {
     if (hs.mode === 'history') {
       hs.error = null
@@ -22232,8 +21383,6 @@ async function setCheck(fam, on) {
   }
   load({ silent: true })
 }
-// Progress Reminders (spec §3.42): on with every minutes, or off with null. The switch moves at once (the state
-// here first), so the interval row grows in or folds away without waiting for the server; a failure puts it back.
 async function setProgressEvery(every) {
   const p = S.state?.progress
   if (!p) return
@@ -22260,7 +21409,6 @@ async function setProgressEvery(every) {
   }
   load({ silent: true })
 }
-// The section's rows: the switch, the interval (it grows in under the switch while on), and three short notes.
 function progressItems() {
   const p = S.state.progress
   const every = p.every || p.defaultEvery
@@ -22364,9 +21512,6 @@ function progressItems() {
     )
   return out
 }
-// Carried trust (spec §3.43, ADR-0078): the switch writes config claude.carryTrust at once (the words beside it say
-// what it does) and the toast offers the way back. The trust sideby copied is listed behind Review, read from
-// sideby's own records, and goes only after the list is shown and Remove is pressed.
 const tu = { open: false, busy: false, items: null, error: null }
 async function setTrust(on) {
   const tr = S.state?.trust
@@ -22388,7 +21533,6 @@ async function setTrust(on) {
   }
   load({ silent: true })
 }
-// The list is read before it opens, so it opens at its full size.
 async function trustReview() {
   if (tu.open) {
     tu.open = false
@@ -22578,9 +21722,6 @@ function trustItems() {
     )
   return out
 }
-// Output speed (spec §3.52, ADR-0109): one row per Host the user has. Grok's row sets up its status line: the plan is
-// read before it opens, applied after Add, and the toast's Undo reverses only the Accounts that step changed.
-// open is kept apart from plan so the preview keeps its content while it eases shut.
 const spd = { busy: false, open: false, plan: null, exact: false }
 function speedChanged(r) {
   if (r?.speed && S.state) S.state.speed = r.speed
@@ -22612,7 +21753,6 @@ async function speedPreview() {
   spd.busy = false
   refreshSettings()
 }
-// accounts: only these refs (an Undo); without it, every Grok account.
 async function speedWrite(path, undone, accounts = undefined) {
   if (spd.busy) return
   spd.busy = true
@@ -22648,7 +21788,6 @@ async function speedWrite(path, undone, accounts = undefined) {
     refreshSettings()
   }
 }
-// The words come from here, by Host and state; only a reason sideby could not foresee is the server's own text.
 function speedHow(x) {
   if (x.status === 'unsupported') return t('sp.no.' + x.family)
   if (x.family === 'grok') {
@@ -22752,7 +21891,6 @@ function speedItems() {
         ),
       )
     const plan = spd.plan
-    // A wrapped account's diff shows its own line as removed; the plain words come first so it does not read as lost.
     const wraps = Boolean(plan) && plan.accounts.some((a) => a.status === 'off' && a.kind === 'wrap')
     const diff = plan ? diffView(plan.diff.replace(/\n$/, ''), 'diff-wrap') : null
     const body = plan
@@ -22877,8 +22015,6 @@ function speedItems() {
     )
   return out
 }
-// Shared Project Memory (spec §3.44, ADR-0081): the switch writes config claude.shareMemory at once (the words beside
-// it say what it does and what Fix all moves) and the toast offers the way back. Its state reads no account folder.
 async function setMemory(on) {
   const mm = S.state?.memory
   if (!mm) return
@@ -22964,10 +22100,6 @@ function memoryItems() {
     )
   return out
 }
-// ADR-0106: Skill Scopes (spec §3.49), read-only here: each scope from config skillScopes, what it does, what it
-// leaves alone, and the AI (or sideby config set skillScopes) to change them. ADR-0107: each repoSkills root (spec
-// §3.50) with how many of its skills stay listed and how many wait until needed. ADR-0108: and how many its
-// collapse list names (spec §3.51).
 function scopesItems() {
   const list = S.state.skillScopes.scopes
   const repos = S.state.skillScopes.repoSkills || []
@@ -23064,10 +22196,6 @@ function scopesItems() {
     )
   return out
 }
-// ADR-0120, spec §3.57: a Host that reads a skill file from the checkouts (Antigravity CLI), per repoSkills root: how
-// many checkouts hold sideby's current file, one button to write or update them (shown first, then confirmed, with
-// Undo), and a link to remove them.
-// undoable: the toast offers Undo only for a first set up or a removal (an update has no earlier state to go back to).
 const skf = { busy: false, open: null, off: false, plan: null, undoable: false }
 function repoFileItems(root, f) {
   const key = root + '|' + f.family
@@ -23233,12 +22361,8 @@ function famTitleOf(fam) {
   const f = S.state?.families.find((x) => x.id === fam)
   return f ? f.title : fam
 }
-// One header button opens the settings; settingsSections() lists the sections that have something to show
-// right now, and the button hides when none do. A dot on it says Remote Control starts by itself, so that state stays visible after its banner is gone.
-// ADR-0144: the section has something to say once a tool that can hold duplicates has two folders.
 function mergeSectionShown() {
   const list = S.state?.accounts || []
-  // WHY: the section stays while the user looks at it, so the last folder can leave and the page says there is none.
   if (mgRows.live) return true
   return ['claude', 'codex', 'grok'].some((f) => list.filter((a) => a.family === f).length > 1)
 }
@@ -23278,11 +22402,6 @@ function renderSettingsButton() {
   if (dlg.kind === 'advisor') renderAdvisor()
   if (dlg.kind === 'net' && net) renderNet()
 }
-// The settings live in two places (spec §3.29, 2026-10-20). The header popover holds only what people change
-// often, one click each and no explanations: language, theme, Auto Handoff, asking an AI, and "All settings…".
-// Everything else is in the settings dialog, one section at a time, picked in a list at its side; each section
-// explains itself once. leave() closes whichever holds them before a link goes elsewhere; a link that opens a
-// dialog keeps the dialog element open (opens: true), since one dialog element is shared.
 function setSeg(label, opts, cur, pick) {
   return h(
     'div',
@@ -23378,9 +22497,6 @@ function aiLink(leave) {
     true,
   )
 }
-// The dialog's sections, in order: General, Menu bar, Accounts, Quota checks, Auto Handoff, Progress updates,
-// Output speed (ADR-0109), Folder trust, Shared memory, Skill scopes (ADR-0106), Network check, Let AI help. Each is
-// { id, title, items, foot }: foot is the one line that explains the whole section.
 function settingsGroups(leave) {
   const secs = settingsSections()
   const link = (label, state, cls, run, opens = undefined, key = undefined) =>
@@ -23392,7 +22508,6 @@ function settingsGroups(leave) {
   ]
   if (!BOOT.readOnly) general.push(fm('terminal', link(t('term.title'), '', '', openTerminals, true)))
   if (!BOOT.readOnly && S.state) general.push(fm('editor', editorRow()))
-  // The menu bar switch shows only where it works (macOS); while its state loads it waits, unseen.
   const bar = []
   if (li.menubar.status?.supported) {
     bar.push(fm('menubar', autostartRow('menubar')))
@@ -23413,7 +22528,6 @@ function settingsGroups(leave) {
       )
   }
   const acct = []
-  // The arrange mode (spec §3.25) has a place here too, where people look for "how do I change this".
   if (secs.includes('order')) {
     const d = displayOf()
     const pins =
@@ -23463,7 +22577,6 @@ function settingsGroups(leave) {
   }
   if (secs.includes('rc')) acct.push(fm('rc', rcLink(leave)))
   if (secs.includes('advisor')) acct.push(fm('advisor', advLink(leave)))
-  // Quota checks that ask the Host (spec §3.26): one switch per Family under one shared explanation.
   const checks = []
   let every = 15
   if (secs.includes('checks')) {
@@ -23471,7 +22584,6 @@ function settingsGroups(leave) {
     if (mins.length) every = Math.min(...mins)
     for (const c of S.state.quotaChecks) {
       const label = t('set.quotaCheck', { host: c.title })
-      // The first row is where the palette takes the user.
       const mark = checks.length ? (el) => el : (el) => fm('checks', el)
       const note = c.blocked || (c.onlyWhenActive ? t('set.quotaCheckActive') : '')
       checks.push(
@@ -23520,7 +22632,6 @@ function settingsGroups(leave) {
       )
     }
   }
-  // Network Guard (spec §3.35): its own dialog, with the state on the link.
   const netItems = []
   if (secs.includes('net')) {
     const n = S.state.network
@@ -23538,7 +22649,6 @@ function settingsGroups(leave) {
       ),
     )
   }
-  // Everything here can also be asked of an AI assistant through the sideby skill (spec §3.8).
   const ai = [
     fm('skill', aiLink(leave)),
     link(
@@ -23595,7 +22705,6 @@ function settingsGroups(leave) {
     { id: 'ai', title: t('set.g.ai'), items: ai, foot: t('set.aiHint') },
   ].filter((g) => g.items.length)
 }
-// The popover: a few things, no scrolling, then the way to everything else.
 function settingsPop() {
   loadAutostart()
   const leave = () => closeMenu()
@@ -23629,8 +22738,6 @@ function openSettingsDialog(sec = undefined) {
   showDialog('settings')
   renderSettingsDialog()
 }
-// The dialog opens on the section last looked at; a list at its side (a row of tabs on a narrow screen) picks another.
-// switched: the user picked another section, so the new one slides in; a refresh redraws it in place.
 function renderSettingsDialog(switched = undefined) {
   const leave = (opens) => {
     if (!opens && dlg.kind === 'settings') dlg.el.close()
@@ -23674,11 +22781,8 @@ function renderSettingsDialog(switched = undefined) {
     cur.foot ? h('p', { class: 'set-foot' }, cur.foot) : null,
     h('div', { class: 'set-group', 'data-patch': '' }, cur.items),
   )
-  // Gone once it has slid in, so the next refresh sees the same markup.
   if (switched) pane.addEventListener('animationend', () => pane.classList.remove('view-in'), { once: true })
-  // It stays wide while it fades out; showDialog drops the width when another dialog takes the element.
   dlg.el.classList.add('dialog-wide')
-  // Patched in place: the refresh every few seconds redraws only what changed, and a list the user has open stays.
   const frame = dialogFrame(
     t('set.title'),
     null,
@@ -23687,7 +22791,6 @@ function renderSettingsDialog(switched = undefined) {
   frame[1].setAttribute('data-patch', '')
   if (switched) setKids(dlg.el, frame)
   else patch(dlg.el, frame)
-  // A redraw replaced the list; a section picked from it keeps the focus on its tab.
   if (switched) {
     const tab = document.getElementById('set-tab-' + cur.id)
     if (tab) tab.focus()
@@ -23698,10 +22801,6 @@ function refreshSettings() {
   if (dlg.kind === 'settings') renderSettingsDialog()
 }
 
-// ---------- Command Palette (spec §3.36, ADR-0054) ----------
-// The Search button and Cmd/Ctrl+K open one list of pages, settings and actions from the Search Catalog that
-// sideby commands searches too. It finds features, never Sessions: the last row hands the words to Session History.
-// A setting opens where it lives and lights up; an action only opens its own preview or confirmation.
 const CATALOG = JSON.parse(document.getElementById('sideby-catalog').textContent)
 const PAL_RECENT_KEY = 'sideby.palette.recent'
 const PAL_SHOWN = 8
@@ -23709,12 +22808,10 @@ const pal = { q: '', sel: 0, all: false, els: null, opts: [], found: null }
 function palKey() {
   return /Mac|iPhone|iPad/.test(navigator.platform || '') ? '⌘K' : 'Ctrl K'
 }
-// Marks a row the palette can take the user to; the Search Catalog names it by this id.
 function fm(id, el) {
   if (id && el?.setAttribute) el.setAttribute('data-find', id)
   return el
 }
-// The actions the catalog names. ok: whether this Panel has it now; nav: it goes to a page instead of a dialog.
 const PALETTE_ACTIONS = {
   'new-account': { run: () => openCreate(null), ok: () => Boolean(S.state) },
   'remote-control': { run: openRc, ok: () => Boolean(S.state && rcSummary()) },
@@ -23757,7 +22854,6 @@ function palRemember(id) {
     )
   } catch {}
 }
-// Which settings rows this Panel shows now (some depend on the machine, the accounts or a read-only Panel).
 function palFindable() {
   const found = new Set()
   for (const g of settingsGroups(() => {}))
@@ -23789,7 +22885,6 @@ function palWhyOff(e) {
   return e.target.action && e.target.write && BOOT.readOnly ? t('pal.readOnly') : ''
 }
 function openPalette(q = undefined) {
-  // The Commands dialog hands its dialog over (its "Search Panel features" row); any other open dialog stays.
   if (dlg.el?.open && dlg.kind !== 'commands') return
   closeMenu()
   cmd.els = null
@@ -23835,7 +22930,6 @@ function openPalette(q = undefined) {
   drawPalette()
   input.focus()
 }
-// The title with the words the user typed marked; a match in the other language or a synonym is named under it.
 function palText(text, raw) {
   const q = raw ? catalogNorm(raw) : ''
   const i = q ? text.toLowerCase().indexOf(q) : -1
@@ -24005,7 +23099,6 @@ function palKeys(e) {
     const cur = pal.opts[pal.sel]
     if (cur && !cur.disabled) cur.run()
   } else if (e.key === 'Escape') {
-    // Escape first empties the box, as the account search does; a second one closes.
     if (pal.q) {
       e.preventDefault()
       pal.els.input.value = ''
@@ -24015,12 +23108,10 @@ function palKeys(e) {
     }
   }
 }
-// Closes the palette, or the Commands dialog when its "Open in Panel" goes somewhere (both use palGo).
 function palClose() {
   pal.els = null
   if (dlg.kind === 'palette' || dlg.kind === 'commands') dlg.el.close()
 }
-// Lights a row up once it is in view, so the eye finds it; none under reduced motion.
 function palFlash(el) {
   if (REDUCED || !el) return
   el.classList.remove('find-flash')
@@ -24052,7 +23143,6 @@ function palGo(e) {
     return
   }
   if (g.settings) {
-    // The settings dialog takes the same dialog element, so it opens in place of the palette.
     openSettingsDialog(g.settings)
     requestAnimationFrame(() => palReveal(dlg.el, g.find))
     return
@@ -24071,11 +23161,8 @@ function palGo(e) {
   const a = PALETTE_ACTIONS[g.action]
   if (a.nav) palClose()
   a.run()
-  // An action that opened nothing (such as a task handed to the Portal) leaves no palette or Commands dialog behind;
-  // one that opened its own dialog in their place (the palette's Commands action too) keeps it.
   if (dlg.kind === from && (from === 'palette' || from === 'commands')) palClose()
 }
-// The words go to Session History's search box, which reads them as it does typed ones.
 function palHistory(q) {
   palClose()
   hs.q = q.trim()
@@ -24087,14 +23174,9 @@ function palHistory(q) {
   setPage('sessions')
 }
 
-// ---------- Command List (spec §3.38, ADR-0061) ----------
-// The Commands button, ? and the palette open every sideby command by task, from the Command List that
-// sideby --help and sideby commands print too. Each row copies its command (the example when there is one, so it runs
-// as it is); a command with a place in the Panel also goes there, through the palette's own navigation.
 const CMDS = JSON.parse(document.getElementById('sideby-commands').textContent)
 const cmd = { q: '', els: null, found: null }
 function openCommands() {
-  // The palette hands its dialog over (its Commands action); any other open dialog stays.
   if (dlg.el?.open && dlg.kind !== 'palette') return
   closeMenu()
   pal.els = null
@@ -24115,7 +23197,6 @@ function openCommands() {
     drawCommands()
   })
   input.addEventListener('keydown', (e) => {
-    // Escape first empties the box, as in the palette; a second one closes.
     if (e.key === 'Escape' && cmd.q) {
       e.preventDefault()
       input.value = ''
@@ -24190,7 +23271,6 @@ function cmdGroup(title, list) {
     h('ul', { class: 'cmd-rows' }, list.map(cmdRow)),
   )
 }
-// The copy button sits next to what it copies: the example when there is one, else the command itself.
 function cmdCopyBtn(text) {
   const b = h('button', {
     class: 'icon-btn cmd-copy',
@@ -24214,7 +23294,6 @@ function cmdCopyBtn(text) {
 }
 function cmdRow(c) {
   const e = c.feature ? CATALOG.entries.find((x) => x.id === c.feature) : null
-  // "Open in Panel" only where this Panel has the place now, never for this list itself.
   const go = e && !(e.target.action === 'commands') && palAvailable(e, cmd.found) && !palWhyOff(e) ? e : null
   const what = go ? go.title[lang] || go.title.en : ''
   return h(
@@ -24251,9 +23330,6 @@ function cmdRow(c) {
   )
 }
 
-// ---------- start at login (spec §3.29, ADR-0029) and the Menu Bar Item (spec §3.31, ADR-0034) ----------
-// Each switch reads its state when the settings open; moving it shows the file and what will run, and only the
-// confirmation writes. A read-only Panel shows the state only. mb.* words override as.* for the menu bar.
 const liState = () => ({
   status: null,
   loading: false,
@@ -24271,7 +23347,7 @@ function lt(k, key, vars = undefined) {
   return t(Object.hasOwn(MESSAGES.en, own) ? own : 'as.' + key, vars)
 }
 function loadAutostart() {
-  // A failed read is not retried here: the settings re-render after every read, so a retry would loop.
+  // WHY: settings draw again after every read, so retrying a failed one here would loop.
   for (const k of Object.keys(li)) if (!li[k].status && !li[k].loading && !li[k].error) loadLoginItem(k)
 }
 async function loadLoginItem(k) {
@@ -24285,7 +23361,6 @@ async function loadLoginItem(k) {
     st.error = e
   }
   st.loading = false
-  // The same answer again (each open of a dialog reads it anew) redraws nothing: a redraw would close an open list.
   if (JSON.stringify([st.status, st.error?.message]) === was) return
   refreshSettings()
   if (k === 'menubar') {
@@ -24304,7 +23379,6 @@ function autostartRow(k) {
       ? lt(k, 'failed', { msg: st.error.message })
       : lt(k, n.key === 'as.hint' && mech === 'xdg' ? 'hintXdg' : n.key.slice(3)),
   ]
-  // The menu bar item: how to bring it back once hidden, and why a running one may not show (Rectangle, Stats).
   if (k === 'menubar' && s && s.supported && !st.error && n.key === 'as.hint') {
     if (!n.on) hint.push(' ', lt(k, 'hintOff'))
   }
@@ -24326,7 +23400,6 @@ function autostartRow(k) {
         lt(k, 'copyPath'),
       ),
     )
-  // Running, but macOS tucked the icon behind « (a full menu bar): say where it went, whatever else the row says.
   if (k === 'menubar' && s && n.on && s.loaded !== false && s.icon && s.icon.visible === false)
     hint.push(
       h(
@@ -24389,8 +23462,6 @@ async function openMenuBarSettings() {
   }
 }
 
-// The menu bar item's own dialog (spec §3.31): its shortcut, what hides its icon, and the AI Task that checks it.
-// The settings popover keeps one row for it, like Preferred terminal, so the popover stays one line per setting.
 function openMenubarSettings() {
   hk.recording = false
   hk.error = ''
@@ -24404,7 +23475,6 @@ function openMenubarSettings() {
     hk.custom = false
   }
   renderMenubarSettings()
-  // What the page read earlier may be old (the CLI, another tab, an update changed it): read it again now.
   loadLoginItem('menubar')
 }
 function renderMenubarSettings() {
@@ -24477,7 +23547,6 @@ function renderMenubarSettings() {
         ),
       )
   }
-  // How each tool lists its accounts in the menu (config menubar.sort, spec §3.31).
   if (s?.sort) {
     const sort = s.sort === 'room' ? 'room' : 'order'
     body.push(
@@ -24552,8 +23621,6 @@ function renderMenubarSettings() {
   if (hk.recording) focusRecorder()
 }
 
-// The shortcut as a choice, not a recording (spec §3.31): a few checked combinations that work, Off, and Custom…,
-// which opens the recorder. A browser never sees keys another app holds, so recording stays the exception.
 const HOTKEY_PRESETS = ['opt+x', 'opt+z', 'opt+cmd+s', 'ctrl+opt+s']
 const HOTKEY_SIGNS = { ctrl: '⌃', opt: '⌥', shift: '⇧', cmd: '⌘' }
 function hotkeyLabel(keys) {
@@ -24594,12 +23661,6 @@ function hotkeyPicker(v) {
   )
 }
 
-// The shortcut recorder (spec §3.31), one field as in macOS Keyboard Shortcuts and KeyboardShortcuts: click it and
-// press the keys, saved at once; Esc cancels, Delete or its ✕ turns the shortcut off (with Undo). Nothing else
-// appears around it while recording; a refusal is one red line, gone at the next key.
-// undo: the shortcut before it was turned off, offered in the row itself (a toast is out of reach behind the modal).
-// mods: modifiers were held while recording and no letter came yet (see recordUp).
-// custom: the picker's Custom… is open, showing the recorder below it.
 const hk = { recording: false, busy: false, error: '', live: '', undo: '', mods: false, custom: false }
 function hotkeyField(v) {
   const shown = hk.recording ? hk.live || t('hk.recording') : v.enabled ? v.label : t('hk.unset')
@@ -24663,14 +23724,12 @@ function stopRecording() {
   refreshHotkey()
   focusRecorder()
 }
-// The modifiers held now, as macOS writes them, while the letter is still to come.
 function hotkeyLive(e) {
   return (e.ctrlKey ? '⌃' : '') + (e.altKey ? '⌥' : '') + (e.shiftKey ? '⇧' : '') + (e.metaKey ? '⌘' : '')
 }
 function recordKey(e) {
   if (!hk.recording) return
   const mods = e.ctrlKey || e.altKey || e.shiftKey || e.metaKey
-  // Tab is how a keyboard user leaves: recording stops and focus moves on as usual.
   if (e.key === 'Tab' && !mods) {
     hk.recording = false
     hk.live = ''
@@ -24679,7 +23738,6 @@ function recordKey(e) {
     return
   }
   e.preventDefault()
-  // Esc stops recording only; the next Esc closes the dialog.
   e.stopPropagation()
   if (e.key === 'Escape' && !mods) {
     hk.custom = false
@@ -24688,7 +23746,6 @@ function recordKey(e) {
   if ((e.key === 'Backspace' || e.key === 'Delete') && !mods) return saveHotkey('off')
   hk.error = ''
   const keys = hotkeyFromKey(e)
-  // An arrow, an F-key or Space: say at once that only a letter or digit works, rather than seem not to react.
   if (!keys && hotkeyPressKind(e.code) === 'unsupported') {
     hk.error = t('hk.err.key')
     hk.live = ''
@@ -24705,8 +23762,6 @@ function recordKey(e) {
   hk.mods = false
   saveHotkey(keys)
 }
-// The modifiers came up and no letter reached the page: either none was pressed, or macOS handed the keys to the
-// app that holds them as its own shortcut (sideby's own included) before the browser saw them. Say both.
 function recordUp(e) {
   if (!hk.recording) return
   hk.live = hotkeyLive(e)
@@ -24727,7 +23782,6 @@ async function saveHotkey(keys) {
     hk.custom = false
     hk.live = ''
     if (li.menubar.status) li.menubar.status = { ...li.menubar.status, hotkey: r.hotkey }
-    // Off is one click with no question, so the row offers to undo it until something else changes.
     hk.undo = r.changed && !r.hotkey.enabled && before?.enabled ? before.keys : ''
     if (r.changed && r.hotkey.enabled) toast(t('hk.saved', { key: r.hotkey.label }))
   } catch (e) {
@@ -24792,7 +23846,6 @@ function renderAutostart() {
     if (p.blocked.code === 'foreign') body.push(codeCopy(p.path))
   } else if (p && !p.changed) body.push(h('p', null, lt(k, on ? 'alreadyOn' : 'alreadyOff')))
   else if (p && on && p.restartOnly) body.push(h('p', null, lt(k, 'restartBody')))
-  // What happens, in one sentence; the file and the command it runs sit behind Details, for whoever wants them.
   else if (p && on) {
     body.push(h('p', null, lt(k, 'noWindow')))
     body.push(
@@ -24888,7 +23941,6 @@ function setLang(v) {
   }
   showLang(v)
 }
-// Writes config panel.* (spec §3.29). A failure says so; the next state read then shows what config holds.
 async function saveCfg(patch, quiet = undefined) {
   cfgSaving++
   try {
@@ -24901,7 +23953,6 @@ async function saveCfg(patch, quiet = undefined) {
     cfgSaving--
   }
 }
-// A theme or language changed elsewhere (the CLI, an AI assistant) shows at the next state read.
 function adoptPanel(next) {
   if (!CFG || cfgSaving) return
   next = next || {}
@@ -24954,12 +24005,10 @@ function setTheme(v) {
   applyTheme()
   refreshSettings()
 }
-// The sideby Agent Skill: what to say to an AI assistant instead of clicking, and how to install it when needed.
 function skillInstalled() {
   const u = S.state?.update
   return Boolean(u?.skillUpdate?.installed?.length)
 }
-// Example phrases: a click puts one in the Let AI do it box (spec §3.28).
 const AI_ASKS = [
   'ai.ask.quota',
   'ai.ask.reset',
@@ -25002,14 +24051,12 @@ const AI_ASKS = [
   'ai.ask.commands',
   'ai.ask.tool',
 ]
-// Network Guard (spec §3.35): one dialog with the switch, the allowed countries and the newest result per address.
-// Countries are never ticked for the user, the current one included: a wrong network would allow itself.
+// WHY: never tick a country for the user, not even the current one: a wrong network would allow itself.
 const NET_COMMON = ['US', 'JP', 'SG', 'GB', 'DE', 'FR', 'NL', 'CA', 'AU', 'KR', 'TW', 'HK']
 let net = null
 function netState() {
   return S.state?.network
 }
-// A settings file sideby cannot use stops sessions too (ADR-0099), so it shows where a wrong exit would.
 function netProblem() {
   const n = netState()
   if (n?.problem && !n.ci) return { status: 'settings' }
@@ -25026,7 +24073,6 @@ function netCountry(code) {
   if (name === 'net.cty.' + code) return code
   return lang === 'zh' ? name + '（' + code + '）' : name + ' (' + code + ')'
 }
-// "A, B or C" in English, "A、B、C" in Chinese.
 function netList(items) {
   if (items.length < 2) return items.join('')
   return items.slice(0, -1).join(t('net.listSep')) + t('net.listLast') + items[items.length - 1]
@@ -25046,11 +24092,9 @@ function openNet() {
   }
   showDialog('net')
   renderNet()
-  // Opening it answers "where am I now" at once, unless a result is fresh.
   if (!n.targets.some((x) => x.checkedAt && Date.now() - Date.parse(x.checkedAt) < 60000)) netCheck()
   netExits()
 }
-// ADR-0099 amendment: the current exit address in clear, asked when the dialog opens, kept in the dialog only.
 async function netExits() {
   const mine = net
   if (!mine) return
@@ -25097,8 +24141,6 @@ async function netDiagnose() {
   mine.diagnosing = false
   if (dlg.kind === 'net') renderNet()
 }
-// Every change in the dialog applies at once, like a system setting, and its toast carries the undo. Changes are
-// saved one after another in the order clicked; a failed one puts the dialog back to what the config holds.
 let netSaving = Promise.resolve()
 function netApply(next, opts = undefined) {
   opts = opts || {}
@@ -25138,9 +24180,7 @@ function netApply(next, opts = undefined) {
     if (dlg.kind === 'net') renderNet()
   })
 }
-// ADR-0099 amendment: the allowed exit addresses change at once, in click order, shown before the write. Each write
-// says what to add or take out (or to add the current address) and the server merges it into the file as it is now,
-// so an address removed elsewhere since the dialog opened never comes back; undo reverses only what that write did.
+// WHY: a write sends what to add or remove, never the whole list, or an address removed elsewhere comes back.
 let netIpPending = 0
 function netIpApply(change, opts = undefined) {
   opts = opts || {}
@@ -25190,7 +24230,6 @@ function netIpApply(change, opts = undefined) {
 function netCurrentIps() {
   return net?.exits ? [...new Set(net.exits.map((x) => x.ip).filter(Boolean))] : []
 }
-// A typo is caught here, before it shows as a chip; the server still decides (and spells IPv6 its one way).
 function netLooksLikeIp(v) {
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(v)
   if (m) return m.slice(1).every((x) => Number(x) <= 255)
@@ -25331,7 +24370,6 @@ function renderNet() {
       guard: net.guard,
       allow: net.allow.includes(c) ? net.allow.filter((x) => x !== c) : [...net.allow, c],
     })
-  // While it is on, the last country stays: taking it away would leave nothing allowed.
   const lastOne = (c) => net.guard && net.allow.length === 1 && net.allow[0] === c
   const sw = h(
     'div',
@@ -25559,11 +24597,9 @@ function renderNet() {
     ),
   ]
   const frame = dialogFrame(t('net.title'), null, body, foot)
-  // Patched in place, so the state refreshing every few seconds redraws only what changed (a row's "checked … ago").
   frame[1].setAttribute('data-patch', '')
   patchEnter(dlg.el, frame)
 }
-// Let AI do it (spec §3.28): the AI asks which countries, shows the change and writes it after the user agrees.
 function askNetwork() {
   const n = netState()
   if (!n) return
@@ -25576,7 +24612,6 @@ function askNetworkDiagnose() {
     context: { networkDiagnose: networkDiagnoseTaskFacts(net.diagnosis), version: BOOT.version },
   })
 }
-// Where the problem shows: a banner on every page while the guard is on and the exit is wrong or unknown.
 function netBanner() {
   const x = netProblem()
   if (!x) return null
@@ -25625,7 +24660,6 @@ function openRc() {
   showDialog('rc')
   renderRc()
 }
-// One switch for every Claude settings file: moving it lists what changes, and only the confirmation writes.
 function renderRc() {
   const groups = S.state.remoteControl || []
   const sum = rcSummary()
@@ -25745,11 +24779,6 @@ function renderRc() {
   setKids(dlg.el, dialogFrame(t('rc.dialogTitle'), null, body, foot))
 }
 
-// ---------- Advisor (spec §3.41, ADR-0074) ----------
-// Claude Code's advisor: one choice for every Claude settings file. Picking a model lists each file that changes, from
-// what to what, and that sideby will unlock /advisor at launch; only the confirmation writes, and its toast carries
-// the undo. The unlock switch is sideby's own setting, so it writes at once, also with an undo.
-// target: the choice waiting for its confirmation; null while nothing is chosen.
 const adv = { busy: false, target: null }
 const ADV_CHOICES = ['fable', 'opus', 'sonnet', 'off']
 function advState() {
@@ -25764,7 +24793,6 @@ function advName(v) {
 }
 function advLink(leave) {
   const sum = advSummary()
-  // A settings file that turns experimental features off hides the advisor whatever it names, so the row says that.
   if (advState().groups.some((g) => g.betasOff))
     return setLink(leave, t('adv.button'), t('adv.state.betas'), 'chip-warn', openAdvisor, true)
   return setLink(
@@ -25780,11 +24808,9 @@ function openAdvisor() {
   if (!advState()) return
   adv.target = null
   showDialog('advisor')
-  // Empty first, so the first render draws the dialog at its size instead of growing rows in.
   setKids(dlg.el, [])
   renderAdvisor()
 }
-// What advisorModel holds, as keyChange shows it: null is "not set".
 function advValue(g) {
   return g.state === 'off'
     ? null
@@ -25794,7 +24820,6 @@ function advValue(g) {
         : t('adv.otherValue')
       : '"' + g.state + '"'
 }
-// The server's own rule (core/advisor.ts), so the page offers exactly the change the server would make.
 function advPlan(st, to) {
   return to ? advisorPending(st.groups, to, st) : { todo: [], unlocks: false, apiBetas: false }
 }
@@ -25809,7 +24834,6 @@ function renderAdvisor() {
   const to = adv.target
   const { todo, unlocks, apiBetas } = advPlan(st, to)
   const changing = new Set(todo.map((g) => g.file))
-  // API accounts on a file that loses the variable: sideby gives it to them at launch instead.
   const apiRefs = to && to !== 'off' ? todo.filter((g) => g.betasOff).flatMap((g) => g.apiAccounts || []) : []
   const ro = BOOT.readOnly
   const pick = (v) => {
@@ -25936,7 +24960,6 @@ function renderAdvisor() {
       ),
     )
   } else if (to) body.push(h('p', { class: 'small muted', 'data-enter': 'adv-nothing' }, t('adv.nothing')))
-  // sideby's own switch: whether the sessions it starts get the variable that shows /advisor.
   body.push(
     h(
       'div',
@@ -25972,8 +24995,6 @@ function renderAdvisor() {
       ),
     ),
   )
-  // sideby's other setting here: whether API accounts get the variable at launch (config claude.apiBetasOff).
-  // While the chosen change turns it on, the note above already says so; the current "no" would read as a contradiction.
   if ((st.apiBetasOff || groups.some((g) => g.apiAccounts)) && !apiBetas)
     body.push(
       h(
@@ -26058,13 +25079,11 @@ async function setAdvisorModel(to) {
   const files = groups.map((g) => g.file)
   advBusy(true)
   try {
-    // The groups as shown, so the server refuses when a file now holds something the preview did not show.
+    // WHY: `groups` as shown lets the server refuse when a file now holds something the preview did not show.
     const r = await api('/api/advisor/set', { confirm: true, to, files, groups })
     if (r.changedSince) toast(t('as.changedSince'), { kind: 'fail' })
     else if (r.ok) {
-      // Show the new state now; the reload that follows confirms it.
       const changed = new Set(files)
-      // A model also removed the variable that turned experimental features off; off leaves it.
       const base = (g) =>
         g.apiAccounts
           ? { file: g.file, accounts: g.accounts, apiAccounts: g.apiAccounts }
@@ -26123,9 +25142,6 @@ async function setAdvisorUnlock(on) {
   await load({ silent: true })
 }
 
-// ---------- AI Tasks (spec §3.28) ----------
-// One dialog for every "let AI do it" entry: what to do, then the account and the terminal it will use, then one
-// button. When nothing can run it, or the panel is read-only, it copies the prompt instead.
 let ak = null
 const TERM_NAMES = {
   terminal: 'Terminal',
@@ -26168,7 +25184,6 @@ function askBody() {
 function openAsk(opts = undefined) {
   opts = opts || {}
   closeMenu()
-  // In a Portal that offers AI Tasks itself (createPanelHandler's ask bridge), the task goes to its dialog.
   if (askBridge(BOOT, opts, window)) return
   ak = {
     task: opts.task || 'free',
@@ -26196,7 +25211,6 @@ function openAsk(opts = undefined) {
   showDialog('ask')
   hookDrops()
   const mine = ak
-  // Uploads still running when the dialog closes are stopped; the server drops staged files it never received.
   dlg.onClose = () => {
     mine.files.forEach((f) => {
       if (f.xhr) f.xhr.abort()
@@ -26230,7 +25244,6 @@ async function askLoad() {
   ak.loading = false
   if (dlg.kind === 'ask') renderAsk()
 }
-// Title, placeholder and examples of the dialog for its task (spec §3.28 "每个入口的提示").
 function askStrings() {
   return askCopy(ak.task, (k) => Object.hasOwn(MESSAGES.en, k), AI_ASKS)
 }
@@ -26310,13 +25323,9 @@ function askFixedPrompt() {
   )
 }
 
-// Attachments (spec §3.28 "附件"): pasted, dropped or picked files upload at once, one request each, so a wrong
-// type or a file that is too big is named right away. The page shows image thumbnails from the file itself as a
-// data: URL (the CSP allows no blob:); the server decides the type from the first bytes.
 const ATTACH_MAX = 5
 const ATTACH_ACCEPT = 'image/png,image/jpeg,image/gif,image/webp,video/mp4,video/quicktime,video/webm'
 let dropsHooked = false
-// Which open dialog takes pasted or dropped files now: the AI Task's or "Send to it"'s, until it shows its result.
 function fileDropTarget() {
   if (BOOT.readOnly) return null
   if (dlg.kind === 'ask' && ak && ak.task !== 'network-diagnose' && !ak.result) return askAddFiles
@@ -26333,14 +25342,12 @@ function hookDrops() {
   el.addEventListener('paste', (e) => {
     const cd = e.clipboardData
     let files = cd ? Array.from(cd.files || []) : []
-    // Some browsers put a copied screenshot only among the items.
     if (cd && !files.length)
       files = [...(cd.items || [])]
         .filter((i) => i.kind === 'file')
         .map((i) => i.getAsFile())
         .filter(Boolean)
     if (!active() || !files.length) return
-    // A file copied in Finder also carries its name as text; only the file is wanted.
     e.preventDefault()
     fileDropTarget()(files)
   })
@@ -26465,7 +25472,6 @@ function askAddFiles(list) {
       done: null,
     }
     ak.files.push(f)
-    // Over the largest limit there is no point uploading: the server would refuse it.
     if (file.size > 200 * 1024 * 1024) {
       f.status = 'error'
       f.error = t('ask.attachTooBig', { name: f.name })
@@ -26477,7 +25483,6 @@ function askAddFiles(list) {
 }
 function askRemoveFile(f) {
   if (f.xhr) f.xhr.abort()
-  // Free the staged copy now; if this fails the server clears it after a day anyway.
   if (f.id) api('/api/ask/attach/remove', { ids: [f.id] }).catch(() => {})
   ak.files = ak.files.filter((x) => x !== f)
   ak.attachFull = false
@@ -26553,7 +25558,7 @@ async function askUpload(f, file, mine) {
   }
   if (ak === mine && dlg.kind === 'ask') renderAskFiles()
 }
-// A small JPEG data: URL of an image, drawn on a canvas so a 20 MB screenshot is not kept in the page.
+// WHY: a data: URL, since the Panel's CSP allows no blob:.
 function thumbnail(file) {
   return new Promise((resolve) => {
     const reader = new FileReader()
@@ -26578,7 +25583,6 @@ function thumbnail(file) {
     reader.readAsDataURL(file)
   })
 }
-// Open and Copy prompt wait for uploads still running, so the task carries every file the person added.
 async function askUploadsDone() {
   const pending = ak.files.filter((f) => f.status === 'uploading' && f.done).map((f) => f.done)
   if (pending.length) await Promise.all(pending)
@@ -26666,7 +25670,6 @@ function askConfirm() {
   }
   if (rows.length) out.push(h('div', { class: 'ask-pick' }, rows))
   if (ak.account) {
-    // After the confirm line: the checks stay on (ADR-0031), or the Account's own arguments are used (ADR-0070).
     const acct = S.state?.accounts.find((x) => x.ref === ak.account)
     const note = acct ? askPermissionNote(S.state, acct.family) : null
     const target = askTargetName(
@@ -26813,7 +25816,6 @@ async function askOpen() {
       return
     }
     if (!r.command) {
-      // No account can run it after all: the dialog turns into Copy prompt.
       ak.account = null
       ak.reason = r.reason || null
       renderAsk()
@@ -26830,7 +25832,6 @@ async function askOpen() {
   }
 }
 
-// Sign in: "sideby login <ref>" in the person's terminal, no AI involved; the command is copied when it cannot open.
 async function signIn(a) {
   const cmd = 'sideby login ' + a.ref
   if (BOOT.readOnly) {
@@ -26859,8 +25860,6 @@ function keyable(a) {
   return !BOOT.readOnly && (a.kind === 'api' || Boolean(family(a.family).keyAlways))
 }
 
-// Enter key (spec §3.28): a password field, saved into the account's proxy.env; then an optional "Try it" that says
-// what it runs and that it spends a few tokens before it runs.
 let ky = null
 function openKey(a) {
   if (!keyable(a)) return
@@ -27099,8 +26098,6 @@ async function keyTry() {
   renderKey()
 }
 
-// Preferred terminal and the custom command (spec §3.28): the installed list, "Guess for me" with where the guess
-// comes from, and a template for any other terminal.
 let tm = null
 function openTerminals() {
   closeMenu()
@@ -27136,7 +26133,6 @@ async function termSave(body) {
   tm.busy = false
   if (dlg.kind === 'terminal') renderTerminals()
 }
-// "Not sure how?": AI writes the custom command, starting from what is typed or saved and what is installed.
 function termAskAi(d) {
   const name = (id) => {
     const f = d.terminals.find((x) => x.id === id)
@@ -27182,7 +26178,6 @@ function renderTerminals() {
       placeholder: 'myterm --cwd {cwd} -e {cmd}',
       disabled: tm.busy,
     })
-    // What was typed stays after a refusal, and so does the open section.
     input.value = tm.draft !== null ? tm.draft : d.custom || ''
     input.addEventListener('input', () => {
       tm.draft = input.value
@@ -27246,13 +26241,8 @@ function renderTerminals() {
   )
 }
 
-// ---------- Themes (spec §3.34, ADR-0050) ----------
-// The Theme dialog: Built-in Themes and Theme Files as cards, the user's own color, and "Let AI pick my colors".
-// A switch swaps the page's token rules in place (a constructed sheet after the page's own), so the colors ease over
-// instead of the page reloading.
 let th = null
 let themeFetching = false
-// The Theme config names ('default' when none) and the one the page shows (inside a Portal, 'default' is its colors).
 let themeChosen = BOOT.panel?.colorTheme || 'default'
 let themeNow = themeChosen === 'default' ? BOOT.themes.default : themeChosen
 function themeName(x) {
@@ -27364,8 +26354,6 @@ async function undoThemeSwitch() {
 }
 function renderThemes() {
   if (!th) return
-  // Keyboard use of the dots ends once focus sits on another control (Tab to Remove, a field), so this render
-  // leaves it there instead of pulling it back to the dot in use.
   const was = document.activeElement
   const at =
     !was || was === document.body || was === dlg.el
@@ -27376,7 +26364,6 @@ function renderThemes() {
   if (th.keyed && !dotsKeepKeyboard(at)) th.keyed = false
   const d = th.data
   const body = [h('p', { class: 'muted small' }, t('th.intro'))]
-  // What changed, with undo, sits in the footer beside Close, so the dialog never grows when it appears.
   const st = th.status
   const status = h(
     'p',
@@ -27398,8 +26385,6 @@ function renderThemes() {
   if (d) {
     if (d.fallback) body.push(h('p', { class: 'note note-warn' }, d.fallback))
     else if (d.adjusted) body.push(h('p', { class: 'note' }, t('th.adjusted', { n: d.adjusted })))
-    // One row of color dots, a radio group: the arrows move the choice (and switch the Theme), the dot in use has a
-    // ring in its own color and a check; the name is in its tooltip.
     const dots = h(
       'div',
       {
@@ -27431,7 +26416,6 @@ function renderThemes() {
             css: { '--dot': x.swatches[2] || x.swatches[0] },
             disabled: th.busy || (BOOT.readOnly && !on),
             onclick: (e) => {
-              // A pointer click (detail > 0) ends keyboard use; the arrows click with detail 0.
               if (e.detail > 0) th.keyed = false
               if (!on && !BOOT.readOnly) useThemeBy({ use: x.id })
             },
@@ -27553,16 +26537,12 @@ function renderThemes() {
       h('button', { class: 'btn', type: 'button', onclick: () => dlg.el.close() }, t('btn.close')),
     ]),
   )
-  // A switch made with the arrows re-renders the dialog (more than once): keep the keyboard on the dot now in use.
   if (th.keyed && !th.busy) {
     const on = dlg.el.querySelector('.theme-dot[aria-checked="true"]')
     if (on) on.focus()
   }
 }
 
-// ---------- pick commands (spec §3.13, ADR-0035) ----------
-// A short command per tool that starts, each time, the account with the most quota left. The dialog lists every
-// tool that has one or could have one; adding shows what the name would hide in the shell before it writes.
 let pk = null
 function pickOf(fam) {
   const e = Object.entries(S.state.pickCommands || {}).find(([, f]) => f === fam)
@@ -27579,7 +26559,6 @@ function openPick(fam) {
   const input = fam && document.getElementById('pk-name-' + fam)
   if (input) input.focus()
 }
-// By the Pick Command's name, or by tool (the "Best to use now" card, spec §3.45).
 async function startPick(name, fam = undefined) {
   if (BOOT.readOnly) {
     copyText(name, name)
@@ -27602,7 +26581,6 @@ async function startPick(name, fam = undefined) {
               longLimit: String(r.longLimit),
             })
           : t(r.reason === 'others-full' ? 'pk.why.othersFull' : 'pk.why.noData')
-    // The start counts for the next pick (ADR-0083): the card and the Next mark move on at once.
     if (r.opened) {
       toast(t('pk.started', { terminal: TERM_NAMES[r.terminal] || r.terminal, ref: r.picked, why }))
       load({ silent: true })
@@ -27620,8 +26598,6 @@ async function startPick(name, fam = undefined) {
     toast(e.message, { kind: 'fail' })
   }
 }
-// The dialog is the preview: a name that hides nothing is added at once; one that hides a command on PATH shows
-// that first and needs a second click. A rename adds the new name, then removes the old one.
 async function pickAdd(fam, name, shown, replaces) {
   pk.busy = true
   pk.error = null
@@ -27663,7 +26639,6 @@ async function pickRemove(name) {
   pk.busy = false
   if (dlg.kind === 'pick') renderPick()
 }
-// The config is written first; a shell-init file sideby could not rewrite is said, not hidden behind "added".
 function pickToast(results, done) {
   const failed = results
     .filter(Boolean)
@@ -27671,7 +26646,6 @@ function pickToast(results, done) {
   if (failed.length) toast(t('pk.fileFailed', { msg: failed.join('; ') }), { kind: 'fail', duration: 12000 })
   else toast(done)
 }
-// A name field with what it would hide and its button; typing updates them in place, so the caret stays put.
 function nameEditor(fam, info, initial, replaces) {
   const id = 'pk-name-' + fam
   const input = h('input', {
@@ -27789,7 +26763,6 @@ function renderPick() {
   if (!pk) return
   const body = [h('p', { class: 'muted small' }, t('pk.intro'))]
   const fams = pickFamilies()
-  // Once a pick command exists, the line that makes terminals load it is the next step: first, not below the fold.
   const setupFirst = Object.keys(S.state.pickCommands || {}).length ? shellSetupNote() : null
   if (setupFirst) body.push(setupFirst)
   if (!fams.length) body.push(h('p', { class: 'note' }, t('pk.none')))
@@ -27881,7 +26854,6 @@ function renderPick() {
     ]),
   )
 }
-// Default launch arguments per Family (families.<id>.args, ADR-0097).
 let fa = null
 function openFamilyArgs() {
   closeMenu()
@@ -28031,8 +27003,6 @@ function renderFamilyArgs() {
     ]),
   )
 }
-// Short commands of one Account (spec §3.13): add one, rename or remove it. A terminal that loads shell-init picks
-// the change up at its next prompt, so the page says that instead of "open a new terminal".
 let al = null
 function openAlias(a) {
   al = {
@@ -28111,7 +27081,6 @@ async function alRemove(name) {
   al.busy = false
   if (dlg.kind === 'alias') renderAlias()
 }
-// The field is built per render, but keeps what was typed in al.draft; Enter saves.
 function alEditor(replaces) {
   const input = h('input', {
     id: 'al-name',
@@ -28132,7 +27101,6 @@ function alEditor(replaces) {
     t(replaces ? 'pk.save' : 'pk.add'),
   )
   const hint = h('p', { class: 'field-hint', id: 'al-name-hint' }, t('al.hint'))
-  // The same rule as the config (ALIAS_NAME), said in words while typing, so a bad name never reaches the server.
   const ok = (n) => /^[A-Za-z_][A-Za-z0-9_-]*$/.test(n)
   const sync = () => {
     const n = input.value.trim()
@@ -28272,8 +27240,6 @@ function renderAlias() {
     ]),
   )
 }
-// New terminals load short commands only through one line in the shell's rc file (ADR-0036). Where a short command
-// is added and that line is missing, say so and offer to add it: the line and the file shown are the preview.
 let ssBusy = false
 async function shellSetup(undo) {
   if (ssBusy) return
@@ -28313,16 +27279,13 @@ function shellSetupNote() {
     ),
   )
 }
-// The label ends in a colon and the command name follows: a space after an English colon, none after a Chinese one.
 function pickStartLabel() {
   const l = t('pk.start')
   return /[:：]$/.test(l) && lang !== 'zh' ? l + ' ' : l
 }
-// In a tool's group head: the button that starts the account with the most room, or the offer to add one.
 function pickHead(fam) {
   if (famDisabled(fam)) return null
   const name = pickOf(fam)
-  // On a narrow screen only the icon and the name stay; the words are in the hover text and the label.
   if (name)
     return h(
       'button',
@@ -28339,7 +27302,6 @@ function pickHead(fam) {
     )
   const offer = S.state.pickOffers?.[fam]
   if (!offer || BOOT.readOnly) return null
-  // Short in the head ("Add cc"); what it does is in its hover text, so several groups do not repeat a sentence.
   const full = offer.name ? t('pk.offerShort', { name: offer.name }) + t('pk.offerMore') : t('pk.offerNoName')
   return h(
     'button',
@@ -28354,7 +27316,6 @@ function pickHead(fam) {
   )
 }
 
-// Offered once on macOS (spec §3.31), when quota shows and the menu bar item is off; "No thanks" is for good.
 function menubarHint() {
   if (BOOT.readOnly || prefs.mbHintDone) return null
   const st = li.menubar
@@ -28478,7 +27439,6 @@ function renderBanners() {
         ),
       )
     else {
-      // About the accounts' quota, so it shows on the Accounts page only.
       const mb = curPage === 'accounts' ? menubarHint() : null
       if (mb) out.push(mb)
       else if (curPage === 'accounts') {
@@ -28486,7 +27446,6 @@ function renderBanners() {
         if (op) out.push(op)
       }
     }
-    // On every page until answered: whether API accounts may still take over (ADR-0046).
     const apiBanner = hpApiBanner()
     if (apiBanner) out.push(apiBanner)
     const rcBanner = remoteControlBanner()
@@ -28521,9 +27480,6 @@ function renderBanners() {
   growInboundBanner()
   growExpiredBanner()
 }
-// One banner while any Account's sign-in has expired (ADR-0071), on the Accounts page. Its text and button change
-// only when the list of expired Accounts does, so a refresh with the same answer redraws nothing. It grows in when it
-// appears and shrinks away when the last one is signed in again.
 const exb = { el: undefined }
 function expiredBanner() {
   const list = S.state ? expiredLogins(visibleAccounts()).filter((a) => !a.loginProblem?.signedInAt) : []
@@ -28556,7 +27512,6 @@ function expiredBanner() {
 function expiredBannerKept() {
   const old = $('banners').querySelector('[data-key="exp-banner"]')
   if (!(old instanceof HTMLElement) || old.dataset.gone || REDUCED) return null
-  // Another render while it shrinks keeps it, so it is not cut short.
   if (old.dataset.leaving) return old
   old.dataset.leaving = '1'
   old.style.pointerEvents = 'none'
@@ -28584,9 +27539,7 @@ function renderAll() {
   renderCheckup()
   renderPageChrome()
 }
-// A load that starts while another runs is queued, never dropped, so a change made meanwhile (a new
-// account, a fix) always ends up on screen; and only the newest response is ever rendered. A silent load is a
-// background refresh: no spinner, and its render waits while the viewer is busy (see uiBusy).
+// WHY: a load asked for while another runs is queued, never dropped, or a change made meanwhile is missed.
 let loadSeq = 0
 let queued = null
 async function load(opts = undefined) {
@@ -28621,12 +27574,10 @@ async function load(opts = undefined) {
       S.state = state
       S.loadError = null
       S.loadedAt = Date.now()
-      // The server now runs another build (sideby was reinstalled and restarted): this page's script is old.
       if (state.build && BOOT.build && state.build !== BOOT.build && !S.newBuild) {
         S.newBuild = true
         if (uiBusy()) toast(t('toast.updated'))
       }
-      // A read-only Panel never records checks, so keep the result of its own last check over the disk.
       if (!BOOT.readOnly || !S.history) S.history = state.history || null
       adoptPanel(state.panel)
     } else if (!error.network) S.loadError = error // a lost connection has its own notice
@@ -28651,8 +27602,6 @@ async function load(opts = undefined) {
   resetFromHash()
   reloadForNewBuild()
 }
-// Reloads into the new build once the viewer is not in the middle of something (a dialog, a form, a selection).
-// The update dialog and the version popover describe the old build, so they do not hold the reload back.
 function reloadForNewBuild() {
   if (!S.newBuild) return
   const updateView = (dlg.kind === 'update' && Boolean(dlg.el?.open)) || menu.kind === 'version'
@@ -28666,8 +27615,6 @@ function reloadForNewBuild() {
   )
     location.reload()
 }
-// Once a second: the "Updated" age ticks, a deferred render lands once the viewer is done, and the state
-// reloads on schedule while the page is visible.
 function tick() {
   renderUpdated()
   reloadForNewBuild()
@@ -28682,13 +27629,9 @@ function tick() {
     renderAll()
   }
   const now = Date.now()
-  // An Account still being read is asked for again soon, so it fills in without waiting for the next round.
-  // For half a minute: the server says "took too long" after a minute, which the normal round then shows.
   const pending = S.state.accounts.some((a) => a.pending || a.usagePending || a.refreshing)
   if (!pending) S.pendingSince = 0
   else if (!S.pendingSince) S.pendingSince = now
-  // A Host being asked for its Quota behind the kept answer (spec §3.26): its row takes the new numbers as soon as
-  // they land, without waiting for the next round. For half a minute, as above: an ask ends after 20 s.
   const asking = (S.state.quotaAsking || []).length > 0
   if (!asking) S.askingSince = 0
   else if (!S.askingSince) S.askingSince = now
@@ -28703,8 +27646,7 @@ function tick() {
   if (!S.loading && !conn.lost && !S.fixing && !S.checking && !dlg.busy && now - S.lastTry >= every)
     load({ silent: true })
 }
-// One request held open while the page is visible: the server answers it when a Quota file changes, and the page
-// reads its state at once. Not through api(): a request this page stops when hidden is not a lost connection.
+// WHY: not through api(): a request this page stops when hidden is not a lost connection.
 async function watchChanges() {
   if (chg.ctl || chg.off || conn.lost || document.visibilityState !== 'visible' || Date.now() < chg.retryAt)
     return
@@ -28739,14 +27681,11 @@ async function watchChanges() {
   if (data.changed) quotaChanged()
   watchChanges()
 }
-// A Quota file changed: read now, or, while a check, a fix or a dialog's work runs, at the first tick after it.
 function quotaChanged() {
   if (!conn.lost && !S.fixing && !S.checking && !dlg.busy) load({ silent: true })
   else S.lastTry = 0
 }
-// Coming back to the page refreshes at once.
 function wake() {
-  // Back from the vendor's page a Limit Reset is used on: that account's quota is asked once (ADR-0072).
   if (resetJump.ref && resetJump.away) {
     resetReturned()
     return
@@ -28759,17 +27698,11 @@ function wake() {
   }
 }
 
-// ---------- updates (spec §3.23, ADR-0021) ----------
-// A label in the header only when a newer sideby exists; the footer version opens the same dialog any time, with
-// the Auto Update switch. Updating is one plan shown first and one click; afterwards the page waits for the new
-// build and reloads (a background Panel restarts itself, a Portal loads the new code by itself).
 let up = null
 function updState() {
   return BOOT.updates && S.state ? S.state.update || null : null
 }
-// The skill agents read is part of the version (spec §3.23): behind a current CLI it is the one thing to update.
 const isLocal = (u) => u.method.kind === 'local'
-// A Local Build the Panel can leave for npm itself (ADR-0024): then that switch is the update, not a command.
 const leavesLocal = (u) => canLeaveLocal(u, BOOT.readOnly)
 const skillOld = (u) => !!(u && !u.available && !isLocal(u) && u.skillUpdate?.outdated)
 const skillDue = (u) => skillOld(u) && u.skillUpdate.canRun
@@ -28778,7 +27711,6 @@ const orcaOld = (u) =>
 const orcaDue = (u) => !!(orcaOld(u) && u.orcaPluginUpdate.outdated && u.orcaPluginUpdate.canRun)
 const orcaFor = (u) => u.orcaPluginUpdate?.installed || t('upd.orcaNoVer')
 function skillFor(u) {
-  // Only a skill for an older sideby is behind; one for a newer sideby means the CLI is the one to update.
   const older = (a, b) => {
     const p = (x) => String(x).split(/[.+-]/).slice(0, 3).map(Number)
     const x = p(a),
@@ -28789,7 +27721,6 @@ function skillFor(u) {
   const v = u.skillUpdate.installed.find((x) => x !== u.current && (x === null || older(x, u.current)))
   return v ? v : t('upd.skillNoVer')
 }
-// Why sideby cannot do something itself, in the viewer's language; the English reason when the code is unknown.
 const why = (o) => (o?.reasonCode ? t('why.' + o.reasonCode, { at: o.reasonAt || '' }) : o?.reason || '')
 const offText = (u) =>
   u.checksOffCode
@@ -28798,8 +27729,6 @@ const offText = (u) =>
 function renderUpdateButton() {
   const b = $('update')
   const u = updState()
-  // The version the page runs, a pill after the name; it opens the same dialog (with "Check for updates"), and
-  // takes a dot while a newer version waits.
   const v = $('ver-top')
   v.hidden = !BOOT.version
   if (!v.hidden) {
@@ -28878,7 +27807,6 @@ async function updRun() {
       const now = updState()
       return now ? now.current === target : null
     },
-    // The answer was cut: say only that it is being confirmed, never "updated", until the state shows it.
     confirming: () => {
       free()
       up.confirming = target
@@ -28888,7 +27816,6 @@ async function updRun() {
       free()
       up.confirming = null
       if (r && !r.updated) {
-        // The registry names another version than the dialog showed: show the new plan and let the person look again.
         Object.assign(S.state.update, {
           latest: r.latest,
           available: r.available,
@@ -28924,7 +27851,6 @@ async function updRun() {
     },
   })
 }
-// The CLI is current and the skill is behind: update the skill alone, as sideby update --skill --yes does.
 async function updSkillRun() {
   up.busy = true
   dlg.busy = true
@@ -28936,7 +27862,6 @@ async function updSkillRun() {
     if (r.skillUpdated) {
       up.skillDone = true
       toast(t('upd.skillDoneOnly'))
-      // The health check still lists the old skill: check again so its Findings go.
       if ((findingsNow() || []).some((f) => f.code === 'skill.outdated')) runCheck()
     } else up.skillChanged = true
     await load({ silent: true })
@@ -28947,7 +27872,6 @@ async function updSkillRun() {
   dlg.busy = false
   renderUpdate()
 }
-// WHY: standalone Orca plugin catch-up when the CLI is already current (ADR-0119).
 async function updOrcaRun() {
   up.busy = true
   dlg.busy = true
@@ -28970,8 +27894,6 @@ async function updOrcaRun() {
   dlg.busy = false
   renderUpdate()
 }
-// The version pill opens a small popover, not the dialog: the version, whether it is the newest, "Check for
-// updates" in place, and the way into the dialog when there is something to do (update, Auto Update).
 const vp = { checking: false, checked: false, error: null }
 function openVerPop(anchor) {
   if (!BOOT.updates) return
@@ -28982,7 +27904,6 @@ function openVerPop(anchor) {
 function renderVerPop() {
   refreshPopover('version')
 }
-// Where an update fails (spec §3.28): the AI checks the network, the proxy and the install method, and fixes them.
 function updAskKids(err) {
   if (BOOT.readOnly) return []
   const go = () => {
@@ -28998,8 +27919,6 @@ function updAskKids(err) {
     ),
   ]
 }
-// A Local Build (ADR-0024) names its commit, with + when the working tree had changes, so the viewer can tell
-// which code they are looking at.
 function verLabel() {
   const l = BOOT.local
   return 'v' + BOOT.version + (l ? '-dev' + (l.commit ? ' · ' + l.commit + (l.dirty ? '+' : '') : '') : '')
@@ -29105,13 +28024,10 @@ function verPopKids() {
     )
   return kids
 }
-// The switch between a Local Build and the npm package (ADR-0024), only where the state offers it: the other side,
-// one button. After the switch the page waits for the server to run the new build and reloads into it.
 const vs = { busy: false, to: null, stuck: false, unknown: false, error: null }
 function localSwitchKids(u) {
   const ls = u?.localSwitch
   if (!ls || BOOT.readOnly) return null
-  // While it switches the state already shows the other side; keep the words of the side clicked.
   const toNpm = vs.busy ? vs.to === 'npm' : ls.running === 'local'
   if (!toNpm && !ls.local) return null
   const l = ls.local
@@ -29202,7 +28118,6 @@ async function localSwitchTo(to) {
   })
 }
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
-// Reads the state; true when this read answered (a cut connection or a load already running leaves the old state).
 async function readState() {
   const before = S.loadedAt
   try {
@@ -29210,7 +28125,6 @@ async function readState() {
   } catch {}
   return S.loadedAt !== before
 }
-// A request that may swap the server's code (runCodeSwap): each wait is 20 s, read every 1.5 s.
 function codeSwap(o) {
   return runCodeSwap(
     Object.assign(
@@ -29243,7 +28157,6 @@ async function verPopCheck() {
   const b = menu.el?.querySelector('.popover-actions button')
   if (b) b.focus()
 }
-// "Check for updates": asks the registry now (the daily check only runs once a day), then shows the answer.
 async function updCheck() {
   up.checking = true
   up.error = null
@@ -29286,8 +28199,6 @@ async function updAutoSave() {
   up.autoBusy = false
   renderUpdate()
 }
-// The installed sideby skill follows the CLI (spec §3.23): one quiet line when the Update brings it along, the
-// reason and the command only when sideby may not.
 function updSkill(u) {
   const s = u.skillUpdate
   if (!s?.outdated) return []
@@ -29300,7 +28211,6 @@ function updOrca(u) {
   if (o.canRun) return [h('p', { class: 'muted small' }, t('upd.orcaToo'))]
   return [h('p', { class: 'small' }, t('upd.orcaMoved')), codeCopy(o.command)]
 }
-// What a person runs by hand, behind a click: the default path is the button.
 function updManual(cmds) {
   return h('details', { class: 'tune-details' }, h('summary', null, t('upd.manual')), cmds)
 }
@@ -29314,7 +28224,6 @@ function renderUpdate() {
     return
   }
   body.push(h('p', null, t('upd.current', { v: u.current })))
-  // While an Update runs, is being confirmed or could not be, the dialog offers nothing else to start.
   const swapping = Boolean(up.done || up.confirming || up.unknown)
   if (up.confirming) {
     body.push(h('p', { class: 'muted small' }, spinner(), ' ', t('upd.confirming', { v: up.confirming })))
@@ -29372,7 +28281,6 @@ function renderUpdate() {
   } else if (up.orcaDone && !orcaOld(u) && !skillOld(u)) {
     body.push(h('p', { class: 'note' }, t('upd.orcaDoneOnly')))
   } else if (u.available && isLocal(u) && (leavesLocal(u) || vs.busy || vs.stuck || vs.unknown)) {
-    // A Local Build the Panel can leave (ADR-0024): switching to the release is the update, and brings the skill.
     body.push(
       h(
         'p',
@@ -29388,7 +28296,6 @@ function renderUpdate() {
     if (vs.error) body.push(errorNote(vs.error, null))
     body.push(updManual([h('p', { class: 'small' }, t('upd.localManual')), codeCopy(u.command)]))
   } else if (u.available && isLocal(u)) {
-    // A Local Build (ADR-0024): one way back to npm, which brings the skill along.
     body.push(
       h(
         'p',
@@ -29417,7 +28324,6 @@ function renderUpdate() {
     } else {
       body.push(h('p', { class: 'note note-warn' }, t('upd.cannot', { why: why(u.method) || u.method.kind })))
       body.push(codeCopy(u.command))
-      // An install by hand leaves the skill behind; sideby update (or Auto Update) brings it along afterwards.
       const s = u.skillUpdate
       if (s?.outdated && s.canRun) body.push(h('p', { class: 'muted small' }, t('upd.skillLater')))
       else body.push(...updSkill(u))
@@ -29475,7 +28381,6 @@ function renderUpdate() {
       ),
     )
   } else body.push(h('p', { class: 'muted small' }, t('upd.notYet')))
-  // A read-only Panel sends no request and writes nothing, so it cannot check (spec §3.23).
   if (!BOOT.readOnly && !swapping && !u.available && !skillDue(u) && !orcaDue(u))
     body.push(
       h(
@@ -29668,7 +28573,6 @@ $('refresh').addEventListener('click', refreshAll)
 $('ask-ai').addEventListener('click', () => openAsk())
 $('search-btn').addEventListener('click', () => openPalette())
 $('cmds-btn').addEventListener('click', () => openCommands())
-// Cmd/Ctrl+K opens the Command Palette from anywhere and closes it again; / and Cmd/Ctrl+F stay on the account search.
 document.addEventListener('keydown', (e) => {
   if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || (e.key !== 'k' && e.key !== 'K')) return
   if (dlg.el?.open) {
@@ -29681,8 +28585,6 @@ document.addEventListener('keydown', (e) => {
   e.preventDefault()
   openPalette()
 })
-// ? opens the Command List (as GitHub and Linear open their shortcut lists), and closes it again; typing a ? in a
-// field stays typing.
 document.addEventListener('keydown', (e) => {
   if (e.key !== '?' || e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return
   const el = e.target
@@ -29702,7 +28604,6 @@ document.addEventListener('keydown', (e) => {
   e.preventDefault()
   openCommands()
 })
-// N goes to the session that needs the user, as in the Orca plugin (ADR-0159).
 document.addEventListener('keydown', (e) => {
   if ((e.key !== 'n' && e.key !== 'N') || e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return
   if (e.target instanceof Element && e.target.closest('input, select, textarea, [contenteditable]')) return
@@ -29712,11 +28613,9 @@ document.addEventListener('keydown', (e) => {
   e.preventDefault()
   void jumpToOrca(next)
 })
-// In a Portal that offers AI Tasks itself the Portal has the button; opened on its own, the Panel keeps it.
 $('ask-ai').hidden = askBridged(BOOT, window)
 $('accounts').addEventListener('dragover', onDragOver)
 $('accounts').addEventListener('drop', onDrop)
-// Escape leaves the arrange mode, as "Done" does, unless a menu or dialog takes it first.
 document.addEventListener('keydown', (e) => {
   if (
     e.key !== 'Escape' ||
@@ -29734,7 +28633,6 @@ $('settings').addEventListener('click', () =>
 )
 document.addEventListener('contextmenu', onContextMenu)
 document.addEventListener('keydown', onMenuKey)
-// The first load of this version writes this browser's earlier theme and language into config, once (spec §3.29).
 if (CFG && !prefs.cfgDone) {
   if (!cfgMigrate) {
     prefs.cfgDone = true
@@ -29752,25 +28650,20 @@ renderStatic()
 buildToolbar()
 raiseToasts()
 load({ check: true }).then(() => {
-  // WHY: A reader that a reload opened before the state was read gets its tool's mark.
   if (dlg.kind !== 'history' || !sc.cur) return
   renderHistoryView()
   if (sc.cur.front?.els) sideWhoChip(sc.cur.front)
 })
-// The switches' state is read now, not when Settings opens, so the popover opens at its final size.
 loadAutostart()
 if (curPage === 'sessions' && hs.mode === 'history') {
-  // WHY: paint #sessions and fetch /api/history + /api/history/projects immediately without blocking on /api/state or /api/sessions.
   renderPageChrome()
   loadOrcaStatus()
 } else {
-  // The sessions too, so the Sessions page opens with its rows already there.
   loadSessions()
 }
 setInterval(tick, 1000)
 sideAfterReload()
 document.addEventListener('visibilitychange', () => {
-  // A hidden page holds no request: browsers give a site only a few connections.
   if (document.visibilityState !== 'visible') {
     resetLeft()
     if (chg.ctl) chg.ctl.abort()
@@ -29784,8 +28677,6 @@ document.addEventListener('visibilitychange', () => {
 })
 window.addEventListener('blur', resetLeft)
 window.addEventListener('focus', wake)
-// A Portal that changed something the Panel shows says so (ADR-0006): read the state now instead of at the next
-// round, and the Unattended page its list too, so the Portal's switch and this page never disagree for long.
 window.addEventListener('message', (e) => {
   if (!portalRefresh(e, window)) return
   ua.nextAt = 0

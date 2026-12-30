@@ -1,10 +1,3 @@
-// When sideby calls a Family's `fetchQuota`, and what it shows from the answer (spec §3.26, ADR-0025): the last answer
-// is kept per Account, asked again only when it is older than the Family's `everyMinutes` (`activeEveryMinutes` while
-// the login is in use, ADR-0085), when one of its windows passed its published reset time (once per reset instant,
-// ADR-0073) or the user refreshes, and not while a local reading newer than that covers all of it (`localCovers`);
-// one fetch per Account at a time, in this process and across processes, at most four fetches on the machine at once,
-// 20 seconds each; the newer of the kept answer and the local reading is shown, except that a newer local window lower
-// than the kept one of the same window loses to it.
 import { mkdir, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type {
@@ -37,58 +30,33 @@ import { inCi } from './update.ts'
  */
 export type QuotaFetchMode = 'wait' | 'background' | 'look' | 'look-background' | 'force' | 'never'
 
-/**
- * What decides which Account is asked first when several are due at once (spec §3.26): Pinned Accounts, then shown
- * Accounts with a window at its warning level, then the most recently used, Hidden ones last.
- */
 export interface QuotaAskHint {
   pinned?: boolean
   hidden?: boolean
-  /** When the login was last used on this computer, in ms; the newer, the earlier it is asked. */
   usedAt?: number
-  /**
-   * The Family's local reading of this Account, when it has one (Claude Code's status line). While it is newer than
-   * `everyMinutes` and covers everything the kept answer holds, the Host is not asked (`localCovers`).
-   */
   local?: QuotaResult | null
   /**
-   * Only an answer whose ask began at or after this real time (ms) will do, also when another reader is asking right
-   * now or kept its answer meanwhile: a read that must come after a change, such as a Limit Reset just spent
-   * (ADR-0072). When an answer was kept does not count: an ask that began before the change can be kept after it.
+   * WHY: ADR-0072. Real ms, compared with when an ask began, never with when its answer was kept: an ask that began
+   * before a change (a Limit Reset just spent) can be kept after it.
    */
   notBefore?: number
-  /**
-   * What is kept for the other Accounts of this Account's Same Login, read when called. A reset instant one of them
-   * already asked for, or whose answer was taken after it, had its one extra ask (ADR-0073), whichever Account asks
-   * for the login now.
-   */
+  /** WHY: a Same Login gets one extra ask per reset instant, whichever of its Accounts asks (ADR-0073). */
   peers?: () => Promise<readonly (QuotaStoreEntry | null)[]>
   /**
-   * The real time (ms) a Limit Reset was last used for this login (ADR-0072), read when called. An answer whose ask
-   * began before it may hold the numbers from before, however late it arrives: it is not kept, and the Account stays
-   * due.
+   * WHY: ADR-0072. Real ms of the login's last Limit Reset: an answer whose ask began before it may hold the old
+   * numbers, however late it arrives, so it is not kept and the Account stays due.
    */
   changedAt?: () => Promise<number | undefined>
-  /**
-   * When this login was last used on this computer (real ms; the newest local Usage `lastActivityAt` of the Account
-   * and its Same Login), read when called and only when it can change the interval (`activeEveryMinutes`, ADR-0085).
-   */
   lastActive?: () => Promise<number | undefined>
-  /** Host arguments from `FamilyDef.selectArgs` for non-main Accounts (ADR-0090). */
   hostArgs?: readonly string[]
-  /** WHY: lets callers that already read the kept store entry avoid a second disk read before any fetch lock. */
   kept?: QuotaStoreEntry | null
 }
 
-/** How recent a local use must be for the login to count as in use (`activeEveryMinutes`, ADR-0085). */
 export const IN_USE_MS = 5 * 60_000
 /** WHY: recent-activity grace window for `onlyWhenActive` so an ongoing turn started just before a check still refreshes (ADR-0092). */
 export const ACTIVE_GRACE_MS = 10 * 60_000
 
-/**
- * WHY: deterministic per-reading jitter in `[0, jitterMinutes]` hashed from `(ref, attemptedAt)` so repeated 20 s
- * polls never collapse the spread and each new fetch picks a fresh offset (ADR-0092).
- */
+/** WHY: hashed, not random: the Panel's repeated polls would soon draw a zero and collapse the spread (ADR-0092). */
 export function fetchJitterMs(ref: string, attemptedAt: string | undefined, jitterMinutes?: number): number {
   if (
     !attemptedAt ||
@@ -103,10 +71,6 @@ export function fetchJitterMs(ref: string, attemptedAt: string | undefined, jitt
   return (h >>> 0) % (maxMs + 1)
 }
 
-/**
- * WHY: an `onlyWhenActive` Family skips automatic checks once a reading exists and no local activity happened after
- * `kept.attemptedAt` (nor within `ACTIVE_GRACE_MS`), avoiding 24/7 idle background polling (ADR-0092).
- */
 export async function activeForFetch(
   fq: Pick<QuotaFetch, 'onlyWhenActive'>,
   kept: QuotaStoreEntry | null,
@@ -123,11 +87,6 @@ export async function activeForFetch(
   return since >= -60_000 && since <= ACTIVE_GRACE_MS
 }
 
-/**
- * `fq` with the interval this read goes by (ADR-0085): `activeEveryMinutes` while the login was used within
- * `IN_USE_MS`, else `everyMinutes` as it is. The use is read only when the two intervals could judge differently: the
- * kept answer's ask, or the local reading, is older than the short interval and younger than the long one.
- */
 export async function pacedFetch(
   fq: QuotaFetch,
   kept: QuotaStoreEntry | null,
@@ -162,29 +121,20 @@ export async function pacedFetch(
 /** How far apart two reset times of one window may be: `/usage` gives minutes, the status line seconds (ADR-0085). */
 const SAME_RESET_MS = 5 * 60_000
 
-/** Whether two windows are the same window of the vendor: same group and label, reset times a few minutes apart. */
 const sameWindow = (a: QuotaWindow, b: QuotaWindow): boolean =>
   (a.name ?? '') === (b.name ?? '') &&
   a.label === b.label &&
   Math.abs(Date.parse(a.resetsAt) - Date.parse(b.resetsAt)) <= SAME_RESET_MS
 
-/**
- * Whether `local` is a lower reading of the same window as `fetched`, by a whole point at least: `/usage` rounds to
- * whole percents and the status line does not, so 34.6 against 35 is one reading.
- */
 const lowerThan = (local: QuotaWindow, fetched: QuotaWindow): boolean =>
   sameWindow(local, fetched) && fetched.usedPercent - local.usedPercent >= 1
 
-/** Whether the ask that gave `entry` began at or after `notBefore` (real ms); false when it does not say. */
 const beganAfter = (entry: QuotaStoreEntry | null, notBefore: number): boolean =>
   Date.parse(entry?.startedAt ?? '') >= notBefore
 
 /**
- * Whether a local reading stands in for a due ask (spec §3.26): it was taken within `everyMinutes`, after every
- * window of the kept answer was read and after each of their reset times that has passed, and it shows every window
- * the kept answer holds, none of them lower than the kept one (ADR-0085). A kept model-group window the local reading cannot see (Claude Code's status line has only
- * the plan-wide ones), or a kept count of Limit Resets, still needs the Host. Never for a Family whose local records
- * can replay old numbers (`localFallbackOnly`, Codex), nor before a first answer is kept.
+ * WHY: ADR-0085. Claude Code's status line sees only the plan-wide windows, so a kept model-group window or count of
+ * Limit Resets still needs the Host; Codex's local records can replay old numbers (`localFallbackOnly`).
  */
 export function localCovers(
   fq: Pick<QuotaFetch, 'everyMinutes' | 'localFallbackOnly'>,
@@ -194,7 +144,6 @@ export function localCovers(
 ): boolean {
   if (fq.localFallbackOnly || local?.status !== 'ok' || !kept?.quota) return false
   const every = fq.everyMinutes * 60_000
-  // A reading is judged by when it was taken: each window by its own time when it has one, else the reading's.
   const fresh = (at: number) =>
     Number.isFinite(at) && now.getTime() - at >= -60_000 && now.getTime() - at < every
   if (!fresh(Date.parse(local.observedAt))) return false
@@ -209,27 +158,20 @@ export function localCovers(
     if (lowerThan(own, w)) return false
     const at = Date.parse(own.observedAt ?? local.observedAt)
     if (!fresh(at)) return false
-    // Read before the kept window was: it tells nothing newer.
     const before = Date.parse(w.observedAt ?? keptAt)
     if (Number.isFinite(before) && at < before) return false
     const reset = Date.parse(w.resetsAt)
-    // A window that reset after the local reading was taken shows its new numbers only in a newer reading.
     return !(Number.isFinite(reset) && reset <= now.getTime() && reset > at)
   })
 }
 
 export const FETCH_TIMEOUT_MS = 20_000
-/** How long a `background` read waits when nothing is kept yet, so a first Panel load still shows Quota. */
 const FIRST_WAIT_MS = 4_000
-/** Fetches that run at once: in this process, and across every sideby process on the machine. */
 export const MAX_ASKS = 4
-/** How long asks that arrive together are gathered before the first is started, so they start in order. */
 const GATHER_MS = 25
-/** A fetch waits this long for one of the machine's `MAX_ASKS` places, then leaves the kept answer as it is. */
 const SLOT_WAIT_MS = 60_000
 const LOCK = { staleMs: 30_000, beatMs: 5_000, maxMs: 120_000 }
 
-/** One fetch per Account file at a time, shared by every reader in this process. */
 const inFlight = new Map<string, Promise<QuotaStoreEntry | null>>()
 
 /**
@@ -238,13 +180,11 @@ const inFlight = new Map<string, Promise<QuotaStoreEntry | null>>()
  */
 const unmarked = new Map<string, string>()
 
-/** `kept` with the reason its extra ask is waiting, when there is one and no fetch error of its own. */
 const noted = (file: string, kept: QuotaStoreEntry | null): QuotaStoreEntry | null => {
   const why = unmarked.get(file)
   return kept && why && !kept.error ? { ...kept, error: why } : kept
 }
 
-/** Whether this process is asking the Account's Host right now (the Panel marks such a row as being read). */
 export function quotaAsking(stateDir: string, family: string, name: string): boolean {
   return inFlight.has(quotaStoreFile(stateDir, family, name))
 }
@@ -268,10 +208,6 @@ function pump(): void {
   }
 }
 
-/**
- * Runs `fn` when one of this process's `MAX_ASKS` places is free, the lowest `rank` first. Asks that arrive together
- * are gathered for a moment before the first starts, so they start in that order.
- */
 function queued<T>(rank: number, usedAt: number, fn: () => Promise<T>): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     waiting.push({
@@ -330,7 +266,6 @@ async function takeFamilyTurn(
   }
 }
 
-/** One of the machine's `MAX_ASKS` places (lock files in sideby's state directory), or null when none came free. */
 async function takeSlot(stateDir: string, waitMs: number): Promise<(() => Promise<void>) | null> {
   const dir = join(stateDir, 'quota', 'asking')
   await mkdir(dir, { recursive: true, mode: 0o700 })
@@ -341,12 +276,11 @@ async function takeSlot(stateDir: string, waitMs: number): Promise<(() => Promis
       if (release) return release
     }
     if (Date.now() >= deadline) return null
-    // Not unref'd: a CLI that waits for a place must stay alive meanwhile.
+    // WHY: not unref'd: a CLI that waits for a place must stay alive meanwhile.
     await new Promise((r) => setTimeout(r, 150))
   }
 }
 
-/** Why fetching is off for `family`, or null when it is on (spec §3.26). */
 export function quotaCheckOff(
   family: string,
   config: { quota?: { check?: Record<string, boolean> } },
@@ -372,7 +306,6 @@ async function runFetch(
   hint: QuotaAskHint = {},
 ): Promise<QuotaStoreEntry | null> {
   const kept = await readQuotaStore(file)
-  // The real clock, as `attemptedAt`: the Host is asked from here on.
   const startedAt = new Date().toISOString()
   const ac = new AbortController()
   const timer = setTimeout(() => ac.abort(), FETCH_TIMEOUT_MS)
@@ -409,9 +342,6 @@ async function runFetch(
     if (!ac.signal.aborted) ac.abort()
   }
   if (answer?.status === 'unavailable') error = answer.detail ?? answer.reason
-  // Asked before a Limit Reset was used for this login, answered after: these may be the numbers from before, and
-  // kept now they would show as the newest. What is kept stays (nothing, for a first ask), and stays due, so the next
-  // read asks again.
   if (answer?.status === 'ok' && hint.changedAt) {
     const changed = await hint.changedAt().catch(() => undefined)
     if (changed !== undefined && Date.parse(startedAt) < changed) return kept
@@ -447,15 +377,9 @@ async function runFetch(
   return entry
 }
 
-/** What is kept for the other Accounts of the Same Login, read now; none when it cannot be read. */
 const peersOf = (hint: QuotaAskHint): Promise<readonly (QuotaStoreEntry | null)[]> =>
   hint.peers ? hint.peers().catch(() => []) : Promise.resolve([])
 
-/**
- * The published reset instants of the kept answer that passed after it was taken and were not asked for yet
- * (ADR-0073): windows that reset at the same instant count once, and so does an instant handled for another Account of
- * the Same Login (`peers`). Empty without a kept answer.
- */
 export function passedResets(
   kept: QuotaStoreEntry | null,
   now: Date,
@@ -471,11 +395,8 @@ export function passedResets(
     if (!Number.isFinite(at) || !Number.isFinite(taken)) continue
     if (at > taken && at <= now.getTime() && !asked.has(at)) out.set(at, new Date(at).toISOString())
   }
-  // A Same Login is one vendor Quota: an instant another of its Accounts asked for, or answered after, is done.
   for (const p of peers) {
     for (const t of p?.resetAsked ?? []) out.delete(Date.parse(t))
-    // When its kept answer was taken: by the start of the ask that brought it, or, after a later ask failed (the
-    // start kept is then that ask's), by the answer's own time. A failed ask is never taken for an answer.
     const answered = !p?.quota
       ? Number.NaN
       : Date.parse(p.error ? p.quota.observedAt : (p.startedAt ?? p.quota.observedAt))
@@ -484,13 +405,7 @@ export function passedResets(
   return [...out.values()]
 }
 
-/**
- * One ask for `file`, across processes: waits for another process that is asking the same Account and takes its
- * answer, marks the reset instants this ask is for before asking, and holds one of the machine's `MAX_ASKS` places
- * while the Host runs. Null (or the kept answer) when no place or lock came free. `extra` is an ask that is due only
- * because a reset time passed inside `everyMinutes` (ADR-0073): it is sent only once its mark is on disk, and not at
- * all when another process marked that instant meanwhile.
- */
+/** WHY: an `extra` ask goes out only once its mark is on disk, or a failed one would repeat on every read (ADR-0073). */
 async function askOnce(
   fq: QuotaFetch,
   account: Account,
@@ -507,19 +422,13 @@ async function askOnce(
     ...LOCK,
     wait: { timeoutMs: FETCH_TIMEOUT_MS + 10_000, pollMs: 100 },
   }).catch(() => null)
-  // Another process is still asking this Account: what is kept shows meanwhile.
   if (!lock) return readQuotaStore(file)
   try {
     const kept = await readQuotaStore(file)
-    // Another process asked while this one waited for the lock: its answer is the one this ask wanted.
-    // Unless this ask must come after a change, and that answer's ask began before it: kept late, it still holds
-    // the numbers from before.
     const early = notBefore !== undefined && !beganAfter(kept, notBefore)
     if (kept && kept.attemptedAt !== judged?.attemptedAt && !early) return kept
     const due = passedResets(kept, ctx.now, await peersOf(hint))
-    // Judged again under the lock: another process that was due for the same reset instant marked it and asked while
-    // this one waited. `attemptedAt` does not tell, because what its ask brought may not have been kept. The instant
-    // had its one ask, so the kept answer shows on until the regular ask of `everyMinutes` is due.
+    // WHY: judged again under the lock: another process may have asked for this reset while this one waited.
     if (extra && kept && !due.length && !olderThanInterval(fq, kept, ctx.now, account.ref)) return kept
     if (kept && due.length) {
       const marked = await writeQuotaStore(file, {
@@ -531,8 +440,6 @@ async function askOnce(
       )
       if (marked) unmarked.delete(file)
       else if (extra) {
-        // Without the mark a failed ask would be sent again on every read: "once per reset instant" needs it on disk
-        // first. The kept answer goes on showing, with why it was not asked again.
         const why = `a window's reset time has passed, but sideby could not write ${file} to note that it asks again, so it did not ask; it will once that file can be written, or at the next regular check`
         unmarked.set(file, why)
         return noted(file, kept)
@@ -559,10 +466,6 @@ async function askOnce(
   }
 }
 
-/**
- * Whether the regular ask is due: nothing is kept, or it was last asked `everyMinutes` (+ optional jitter) ago or
- * longer. A time in the future (a changed clock) counts as old, so it cannot stop every later fetch.
- */
 function olderThanInterval(
   fq: Pick<QuotaFetch, 'everyMinutes' | 'jitterMinutes'>,
   kept: QuotaStoreEntry | null,
@@ -575,15 +478,9 @@ function olderThanInterval(
   return !kept || !Number.isFinite(at) || age < -60_000 || age >= intervalMs
 }
 
-/** Whether a kept answer has a window that counts toward Quota Pressure at or over its warning level. */
 const tight = (kept: QuotaStoreEntry | null): boolean =>
   (kept?.quota?.windows ?? []).some((w: QuotaWindow) => !w.name && windowLevel(w) !== 'ok')
 
-/**
- * The kept answer for `account`, after asking again when `mode` says so and it is due: older than `everyMinutes`
- * (`activeEveryMinutes` while the login is in use, ADR-0085), or one of its windows passed its published reset time
- * since it was taken and that instant was not asked for yet (ADR-0073).
- */
 export async function fetchedQuota(
   family: QuotaFetch,
   account: Account,
@@ -595,7 +492,6 @@ export async function fetchedQuota(
   const file = quotaStoreFile(ctx.stateDir, account.family, account.name)
   const kept = hint.kept !== undefined ? hint.kept : await readQuotaStore(file)
   if (mode === 'never') return kept
-  // WHY: pacedFetch and activeForFetch may both consult lastActive in one call; memoize it per fetchedQuota invocation.
   let lastActiveMemo: Promise<number | undefined> | undefined
   const looking = !hint.hidden && (mode === 'look' || mode === 'look-background')
   const effectiveHint: QuotaAskHint = looking
@@ -603,31 +499,25 @@ export async function fetchedQuota(
     : hint.lastActive
       ? { ...hint, lastActive: () => (lastActiveMemo ??= hint.lastActive!()) }
       : hint
-  // Every judgement below, the one under the lock and the timeout's message included, uses this read's interval.
   const fq =
     mode === 'force' ? family : await pacedFetch(family, kept, effectiveHint.local, effectiveHint, ctx.now)
-  // A local reading that is newer than the Family asks, and shows all the kept answer holds, spares the Host.
   if (mode !== 'force' && localCovers(fq, effectiveHint.local, kept, ctx.now)) return kept
   if (mode !== 'force' && !(await activeForFetch(fq, kept, effectiveHint, ctx.now))) {
     unmarked.delete(file)
     return kept
   }
   const stale = olderThanInterval(fq, kept, ctx.now, account.ref)
-  // WHY: peers can only suppress already-passed reset instants; skip reading peer store files when no window reset passed.
   const ownPassed = mode !== 'force' && !stale ? passedResets(kept, ctx.now) : null
   if (
     mode !== 'force' &&
     !stale &&
     (ownPassed!.length === 0 || passedResets(kept, ctx.now, await peersOf(effectiveHint)).length === 0)
   ) {
-    // Nothing is due, so no extra ask is waiting for its mark any more.
     unmarked.delete(file)
     return kept
   }
   const notBefore = mode === 'force' ? effectiveHint.notBefore : undefined
   let run = inFlight.get(file)
-  // An ask already running may have begun before the change this one must see, or may bring an answer another
-  // process kept: let it end, and ask anew unless what it brought began after the change.
   while (run && notBefore !== undefined) {
     const joined = await run.catch(() => null)
     if (beganAfter(joined, notBefore)) return joined
@@ -635,7 +525,6 @@ export async function fetchedQuota(
   }
   if (!run) {
     const rank = effectiveHint.hidden ? 3 : effectiveHint.pinned ? 0 : tight(kept) ? 1 : 2
-    // Due only because a reset time passed inside `everyMinutes`: the one extra ask of ADR-0073.
     const extra = mode !== 'force' && !stale
     run = queued(rank, effectiveHint.usedAt ?? 0, () =>
       askOnce(
@@ -690,11 +579,6 @@ export function loginProblemOf(
   }
 }
 
-/**
- * What sideby shows from a Family that fetches Quota: the newer reading, or the kept answer when local events can
- * replay old snapshots (`localFallbackOnly`); else why there is none (`off` is why fetching is off, or null). Under a
- * newer local reading, a kept window higher than the local one of the same window stays (ADR-0085).
- */
 export function shownQuota(
   local: QuotaResult | null,
   kept: QuotaStoreEntry | null,
@@ -733,11 +617,8 @@ export function shownQuota(
       lowered = true
       return stamped(higher)
     })
-    // A local reading (Claude's status line) sees only the plan-wide windows. Keep the fetched model-group windows it
-    // cannot see, so a group's line (such as Fable) does not come and go with whichever reading is newer.
     const seen = new Set(own.windows.map((w) => `${w.name ?? ''}\0${w.label}`))
     const groups = fetched.windows.filter((w) => w.name && !seen.has(`${w.name}\0${w.label}`)).map(stamped)
-    // A local reading knows nothing of Limit Resets; the Host's own count stays, with its own read time.
     const limitResets = own.limitResets ?? fetched.limitResets
     if (!lowered && !groups.length && !limitResets) return { ...own, ...failure }
     return { ...own, windows: [...windows, ...groups], ...(limitResets ? { limitResets } : {}), ...failure }

@@ -45,7 +45,6 @@ function event(
   return JSON.stringify({ timestamp, ordinal: 1, type: 'event_msg', payload })
 }
 
-/** Writes a rollout file in `<dir>/sessions` with the given mtime offset (ms before NOW). */
 async function rollout(h: FakeHome, account: string, name: string, lines: string[], ageMs = 0) {
   const p = await h.write(
     join(account, 'sessions', '2026', '10', '05', `rollout-${name}.jsonl`),
@@ -93,7 +92,6 @@ describe('readCodexQuota', () => {
       if (q.status === 'ok') assert.equal(q.windows[0]!.usedPercent, 12, 'model-specific bucket')
 
       const dir = h.path('.codex-work')
-      // Newest mtime holds the older event; the newest event sits in an older file between bad lines.
       await rollout(h, '.codex-work', 'a', [event('2026-10-05T09:00:00Z', { primary: win(10, 300) })], 0)
       await rollout(
         h,
@@ -144,7 +142,6 @@ describe('readCodexQuota', () => {
           [event('2026-10-05T09:00:00Z', { primary: win(i, 300) })],
           i * 1000,
         )
-      // The 21st file by mtime has the newest event but must not be read.
       await rollout(
         h,
         '.codex-many',
@@ -229,7 +226,6 @@ describe('readCodexUsage', () => {
           },
           'files in window',
         )
-        // The rate-limits-only event is the newest one seen; the truncated line is not.
         assert.equal(lastActivityAt, '2026-10-05T09:06:00.000Z', 'files in window')
         assert.equal(
           daily?.reduce((a, d) => a + d.totalTokens, 0),
@@ -243,15 +239,12 @@ describe('readCodexUsage', () => {
         '.codex-work',
         'long',
         [
-          // Ten days before NOW: outside the window, although the file was modified today.
           event('2026-09-25T09:00:00Z', { usage: usage(1000, 400, 100) }),
           event('2026-10-05T09:00:00Z', { usage: usage(1300, 500, 150) }),
-          // The cumulative value drops back: a new segment adds its whole total.
           event('2026-10-05T10:00:00Z', { usage: usage(20, 0, 5) }),
         ],
         0,
       )
-      // Modified today, but every turn is older than the window: not a session.
       await rollout(
         h,
         '.codex-work',
@@ -303,8 +296,6 @@ describe('fileTokens and fileDeltas', () => {
     assert.deepEqual(fileTokens(events), t(75, 8), 'baseline and segment')
     assert.deepEqual(fileDeltas([]), [], 'empty')
 
-    // input falls 100 -> 50 while output rises 100 -> 150: the size stays 200, but a cumulative counter
-    // only falls when a new segment starts, so the second event counts its whole total.
     const shifted = [
       { total: t(100, 100), turn: t(100, 100) },
       { total: t(50, 150), turn: t(50, 150) },

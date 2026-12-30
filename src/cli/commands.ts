@@ -44,17 +44,14 @@ const c = {
 const createRuntime: typeof import('../runtime.ts').createRuntime = async (opts) =>
   (await import('../runtime.ts')).createRuntime(opts)
 
-/** A change was shown and waits for `--yes` (AGENTS.md, Output contract). */
 export const EXIT_PREVIEW = 10
 
 export interface Io {
   out(s: string): void
   err(s: string): void
-  /** The terminal Auto Handoff counts down on (spec §3.17); `process.stdin` when left out. */
   stdin?: HandoffIo['stdin']
 }
 
-/** Runs `fn` while a record under the state directory says a Host runs (also for `login`), so an Auto Update waits (spec §3.23). */
 async function whileRunning<T>(rt: Runtime, fn: () => Promise<T>): Promise<T> {
   const { markRunning } = await import('../core/update.ts')
   const done = await markRunning(rt.paths)
@@ -65,10 +62,6 @@ async function whileRunning<T>(rt: Runtime, fn: () => Promise<T>): Promise<T> {
   }
 }
 
-/**
- * Runs the Account with Auto Handoff when it applies (spec §3.17), else the Host as usual. `opts.aiTask`: an AI Task's
- * Host, started without permission bypasses (ADR-0031); `sideby run` leaves it out.
- */
 async function runAccount(
   rt: Runtime,
   ref: string,
@@ -79,16 +72,11 @@ async function runAccount(
   return whileRunning(rt, () => runAccountNow(rt, ref, args, io, opts))
 }
 
-/** sideby's own options on a Launch: `--ignore-network` (spec §3.35) and `--unattended` (§3.37). */
 interface LaunchFlags {
   ignoreNetwork?: boolean
   unattended?: boolean
 }
 
-/**
- * Takes sideby's own `--unattended` (spec §3.37) out of the arguments `run` and `resume` pass to the Host, anywhere
- * before `--`: no Host has an option of that name.
- */
 export function takeUnattended(args: readonly string[]): { args: string[]; unattended: boolean } {
   const end = args.indexOf('--')
   const head = end === -1 ? args : args.slice(0, end)
@@ -99,7 +87,6 @@ export function takeUnattended(args: readonly string[]): { args: string[]; unatt
   }
 }
 
-/** Both of sideby's own Launch options, as `run` and `resume` find them among the Host's arguments. */
 function takeLaunchFlags(args: readonly string[]): { args: string[]; flags: LaunchFlags } {
   const net = takeIgnoreNetwork(args)
   const un = takeUnattended(net.args)
@@ -112,10 +99,6 @@ function takeLaunchFlags(args: readonly string[]): { args: string[]; flags: Laun
   }
 }
 
-/**
- * Takes sideby's own `--ignore-network` (spec §3.35) out of the arguments `run` and `resume` pass to the Host,
- * anywhere before `--`: no Host has an option of that name.
- */
 export function takeIgnoreNetwork(args: readonly string[]): { args: string[]; ignoreNetwork: boolean } {
   const end = args.indexOf('--')
   const head = end === -1 ? args : args.slice(0, end)
@@ -207,7 +190,6 @@ async function runAccountNow(
   return code
 }
 
-// The `_notice` main.ts works out before a `--json` command (spec §3.23); every JSON output of this run carries it.
 let notice: object | null = null
 export function setJsonNotice(n: object | null): void {
   notice = n
@@ -229,12 +211,10 @@ export function serializeDoctor(r: DoctorReport) {
   }
 }
 
-/** Shows paths under HOME as `~/…` so output is short and safe to share. */
 function tilde(text: string, home: string): string {
   return text.split(`${home}/`).join('~/')
 }
 
-/** Accounts in the Display Order the user gave them in the Panel (spec §3.25): Families first, then each one's, Pinned Accounts leading. */
 async function displayOrdered(accounts: Account[], rt: Runtime): Promise<Account[]> {
   const { inDisplayOrder, withPinned } = await import('../panel/page-logic.ts')
   const d = rt.displayOrder()
@@ -251,10 +231,6 @@ async function displayOrdered(accounts: Account[], rt: Runtime): Promise<Account
   )
 }
 
-/**
- * Groups the Display Order may name (spec §3.25): every Family, and every desktop app with windows of its own (Grok
- * Bot, `grok-bot`), each with the names it holds.
- */
 async function orderGroups(rt: Runtime, accounts: Account[]): Promise<Map<string, string[]>> {
   const { listAppProfiles } = await import('../core/app-profiles.ts')
   const out = new Map<string, string[]>()
@@ -270,7 +246,6 @@ async function orderGroups(rt: Runtime, accounts: Account[]): Promise<Map<string
   return out
 }
 
-/** Drop deleted accounts and unloaded Families only when saving a display change. */
 function cleanDisplay(rt: Runtime, groups: Map<string, string[]>): DisplayConfig {
   const d = rt.displayOrder()
   const clean = (lists: Record<string, string[]> | undefined) =>
@@ -326,10 +301,6 @@ export async function cmdPin(a: ParsedArgs, io: Io, pin: boolean): Promise<numbe
   return 0
 }
 
-/**
- * `sideby hide|unhide <family|account>` (spec §3.25): takes a Family, or an Account with the other directories of its
- * Same Login, out of the lists or puts it back. Display only.
- */
 export async function cmdHide(a: ParsedArgs, io: Io, hide: boolean): Promise<number> {
   if (a.positionals.length !== 1 || a.rest.length)
     throw new UsageError('usage: sideby hide|unhide <family|account|short command> [--json]')
@@ -380,11 +351,6 @@ export async function cmdHide(a: ParsedArgs, io: Io, hide: boolean): Promise<num
   return 0
 }
 
-/**
- * `sideby disable [<family|account|short command>] [--keep <accounts>] [--all] [--json]` and
- * `sideby enable <family|account|short command> [--json]` (ADR-0095): pause or resume quota checks,
- * picks, handoffs and launches while preserving history and configuration.
- */
 export async function cmdDisable(a: ParsedArgs, io: Io, disable: boolean): Promise<number> {
   const rt = await createRuntime()
   const asJson = a.flags.has('json')
@@ -571,7 +537,6 @@ export async function cmdRemove(a: ParsedArgs, io: Io): Promise<number> {
   return 0
 }
 
-/** `sideby merge` (spec §3.66, ADR-0144): preview first (exit 10), `--yes` folds the folder into the Main Account. */
 export async function cmdMerge(a: ParsedArgs, io: Io): Promise<number> {
   if (a.positionals.length !== 1 || a.rest.length)
     throw new UsageError('usage: sideby merge <account|short command> [--yes] [--json]')
@@ -767,7 +732,6 @@ export async function cmdList(a: ParsedArgs, io: Io): Promise<number> {
         return hiddenIn(s, d) ? { ...marked, hidden: true as const } : marked
       }),
     ),
-    // Desktop app windows in the Display Order too (spec §3.25), the main window first by default.
     listAppProfiles(rt).then((list) => {
       const appOf = (ref: string) => ref.slice(0, ref.indexOf(':'))
       const nameOf = (ref: string) => ref.slice(ref.indexOf(':') + 1)
@@ -792,7 +756,6 @@ export async function cmdList(a: ParsedArgs, io: Io): Promise<number> {
   }
   const [{ installHint }, { table }] = await Promise.all([import('../core/launch.ts'), import('./format.ts')])
   const home = rt.paths.home
-  // Hidden and Disabled Accounts stay out of the text unless --all asks for them; --json above has them all.
   const all = a.flags.has('all')
   const shown = all ? statuses : statuses.filter((s) => !s.hidden && !s.disabled)
   const hiddenCount = statuses.filter((s) => s.hidden && !s.disabled).length
@@ -820,7 +783,6 @@ export async function cmdList(a: ParsedArgs, io: Io): Promise<number> {
       io.out(`Install a host first:\n${families.map((f) => `  ${f.title}: ${installHint(f)}`).join('\n')}`)
     else io.out(`Run ${installed.map((f) => f.bin).join(' or ')} once, then \`sideby new <family> <name>\`.`)
   } else {
-    // `= main`: the other Accounts of its Same Login, which share its Quota (spec §3.21).
     const brokenOf = (id: string) => families.find((f) => f.id === id)?.brokenBin
     const sameMark = (refs: readonly string[] | undefined) =>
       refs?.length ? ` ${c.dim(`= ${refs.map((r) => r.slice(r.indexOf(':') + 1)).join(', ')}`)}` : ''
@@ -846,7 +808,6 @@ export async function cmdList(a: ParsedArgs, io: Io): Promise<number> {
     io.out(
       table(rows, ['ACCOUNT', 'TYPE', 'LOGIN', 'EMAIL', 'MODEL', 'DIR', ...(hasDesktop ? ['DESKTOP'] : [])]),
     )
-    // One line per Host that cannot run, with what to do: the rows only say which accounts it affects.
     for (const f of families.filter((x) => !x.installed && shown.some((s) => s.family === x.id)))
       io.out(
         c.yellow(
@@ -933,17 +894,10 @@ async function unknownConfigNotes(file: string): Promise<string[]> {
 export interface NewSuggestion {
   name: string
   alias?: string
-  /** Why the alias the pattern suggests was left out (taken, reserved); the Account is created without it. */
   aliasProblem?: string
-  /** No short command was suggested, and how to get one (an API Account without `--vendor`, or no prefix to use). */
   aliasHint?: string
 }
 
-/**
- * `new --next` and `new --vendor`: the name (the next one of the Family with `--next`), and a short command from the
- * same helpers the Panel uses (spec §3.16). A Subscription Account follows the pattern of the Family's aliases
- * (`cc008`); an API Account is named after its Vendor (`cc-ds`) and never gets a numbered one.
- */
 async function suggestNew(
   rt: Runtime,
   family: string,
@@ -1040,8 +994,6 @@ export async function cmdNew(a: ParsedArgs, io: Io): Promise<number> {
   const where = tildify(res.account.dir, home)
   if (res.ok) io.out(`${c.green('✓')} created ${c.bold(res.account.ref)} at ${where}`)
   else io.out(`${c.yellow('!')} created ${c.bold(res.account.ref)} at ${where} with problems; see below`)
-  // Items the main account does not have are normal for a new setup: one line, not one per item, so a beginner does
-  // not read a list of problems.
   const notInMain = res.steps.filter(
     (x) => x.ok && x.action === 'skipped' && x.message === 'not in the main account',
   )
@@ -1071,10 +1023,6 @@ export async function cmdNew(a: ParsedArgs, io: Io): Promise<number> {
   return res.ok ? 0 : 1
 }
 
-/**
- * The Pick Command `sideby new` offers once, when the new Account is its Family's second Subscription Account and
- * the Family has none yet (spec §3.13).
- */
 async function pickOfferAfterNew(
   rt: Runtime,
   account: Account,
@@ -1115,7 +1063,6 @@ export async function cmdRun(a: ParsedArgs, io: Io, command: 'run' | 'login'): P
   return runLogin(rt, ref, io, browser)
 }
 
-/** Who an Account is signed in as, for `runLogin`; identity fields and Same Login peers only, never a credential. */
 async function loginSnapshot(rt: Runtime, account: Account): Promise<LoginSnapshot> {
   const s = await rt.status(account)
   return {
@@ -1125,10 +1072,6 @@ async function loginSnapshot(rt: Runtime, account: Account): Promise<LoginSnapsh
   }
 }
 
-/**
- * `sideby login` and the Panel's sign-in (spec §3.21 "换个账号登录"): the Host's own sign-in, with a line before on how
- * to choose another login and a line after on whether the Account now has a login of its own. Exits as the Host does.
- */
 async function runLogin(
   rt: Runtime,
   ref: string,
@@ -1141,7 +1084,6 @@ async function runLogin(
     import('../core/private-browser.ts'),
   ])
   const account = await rt.resolve(ref)
-  // pi signs in inside the app (`login.args` null), so there is no sign-in of its own to compare around.
   const before = rt.families.get(account.family)?.login.args
     ? await loginSnapshot(rt, account).catch(() => undefined)
     : undefined
@@ -1257,7 +1199,6 @@ async function runPick(
     const moved = await routeOrcaChat(rt, args)
     if (moved) return runAccount(rt, moved.ref, moved.args, io, opts)
   }
-  // A resumed session lives in one Account only, so it starts there whatever the Quota (spec §3.13 "按 id 恢复").
   const target = pickFamily === undefined ? null : await rt.resumeTarget(pickFamily, args)
   if (target) {
     io.err(
@@ -1335,7 +1276,6 @@ export async function cmdResume(a: ParsedArgs, io: Io, runtime?: Runtime): Promi
   return whileRunning(rt, () => runHost(route.launch))
 }
 
-/** `sideby next <family>`: recommend the Account with the most room, then start it (spec §3.13). */
 export async function cmdNext(a: ParsedArgs, io: Io): Promise<number> {
   const [family, ...extra] = a.positionals
   if (!family || extra.length)
@@ -1376,7 +1316,6 @@ export async function cmdNext(a: ParsedArgs, io: Io): Promise<number> {
     : takeoverLimits(rt.handoffSettings().threshold)
   const low = (e: (typeof plan.accounts)[number]) =>
     e.state === 'full' && e.pressure !== null && e.pressure < 100
-  // The window closest to its own Takeover Limit, which decides the rank: "7d 87% of 95%".
   const closest = (e: (typeof plan.accounts)[number]) =>
     e.window
       ? `${e.window.label} ${e.window.usedPercent}% of ${e.window.limit}%`
@@ -1401,7 +1340,6 @@ export async function cmdNext(a: ParsedArgs, io: Io): Promise<number> {
     return `signed out; sign in with \`sideby login ${e.ref}\``
   }
   const mark = { ready: c.green, unknown: c.yellow, api: c.cyan, full: c.red, 'logged-out': c.dim } as const
-  // A full Account with no window used up still has some quota: `low` in the table, and a Last Resort can start it.
   const stateText = (e: (typeof plan.accounts)[number]): string =>
     e.skip?.reason === 'login-expired'
       ? c.yellow('expired')
@@ -1446,7 +1384,6 @@ export async function cmdNext(a: ParsedArgs, io: Io): Promise<number> {
     ' ',
   )
   if (!plan.hasQuota) {
-    // Without any Quota the pick is a guess, often the Account that just ran out: recommend nothing, start nothing.
     const setup = (await rt.quotaSetups()).some(
       (s) => s.family === family && s.plan.status === 'ready' && !s.plan.upgrade,
     )
@@ -1459,7 +1396,6 @@ export async function cmdNext(a: ParsedArgs, io: Io): Promise<number> {
     )
     return 1
   }
-  // A weekly window "7d" reads as "weekly"; any other Long Window by its label.
   const longName = (label: string) => (label === '7d' ? 'weekly' : label)
   const reason =
     plan.reason === 'expiring' && picked.expiring
@@ -1477,7 +1413,6 @@ export async function cmdNext(a: ParsedArgs, io: Io): Promise<number> {
     io.out(`Start it with \`${runCmd}\`.`)
     return 0
   }
-  // The old session stays in the old Account (spec §3.13); a short note carries the context over.
   io.out(c.dim('Tip: ask your old session for a short handoff note and paste it into the new one.'))
   if (!rt.handoffSettings().auto)
     io.out(
@@ -1530,7 +1465,6 @@ export async function cmdDoctor(a: ParsedArgs, io: Io): Promise<number> {
   return report.status === 'ok' ? 0 : 1
 }
 
-/** The words a person reads before agreeing to a change: where, from what to what, and who else it reaches. */
 function tuneChangeLines(plan: TuneApplyPlan, home: string, compactNumber: (n: number) => string): string[] {
   const from = plan.current === null ? 'the default' : compactNumber(plan.current)
   const lines = [
@@ -1547,7 +1481,6 @@ function tuneChangeLines(plan: TuneApplyPlan, home: string, compactNumber: (n: n
   return lines
 }
 
-/** `160000`, `160k` or `1m` as a number of tokens, `default` as null (go back to the default); NaN when it is none of those. */
 function parseTokens(text: string): number | null {
   if (text.trim().toLowerCase() === 'default') return null
   const m = /^(\d+(?:\.\d+)?)([kKmM]?)$/.exec(text.trim())
@@ -1555,7 +1488,6 @@ function parseTokens(text: string): number | null {
   return Math.round(Number(m[1]) * (m[2] === '' ? 1 : m[2]?.toLowerCase() === 'k' ? 1_000 : 1_000_000))
 }
 
-/** `sideby tune apply <account> [tokens]` and `sideby tune undo <account>` (spec §3.18, ADR-0012). */
 async function cmdTuneChange(a: ParsedArgs, io: Io, action: 'apply' | 'undo'): Promise<number> {
   const [, ref, tokens] = a.positionals
   if (!ref || a.positionals.length > (action === 'apply' ? 3 : 2))
@@ -1656,10 +1588,6 @@ function rcGroupLine(g: RemoteControlGroup, home: string): string {
   return `  ${paint(state)} ${c.bold(g.accounts.join(', '))}  ${c.dim(where)}`
 }
 
-/**
- * `sideby remote-control [on|off|undo] [--yes] [--json]` (spec §3.22, ADR-0017): whether Claude sessions connect to
- * claude.ai by themselves, and turning that on or off for every Account (a preview with exit 10 until --yes).
- */
 export async function cmdRemoteControl(a: ParsedArgs, io: Io, runtime?: Runtime): Promise<number> {
   const [action, extra] = a.positionals
   if (
@@ -1712,7 +1640,6 @@ export async function cmdRemoteControl(a: ParsedArgs, io: Io, runtime?: Runtime)
         : groupsToUndo(groups)
   const verb = action === 'off' ? 'turn it off' : action === 'on' ? 'turn it on' : 'undo'
   if (todo.length === 0) {
-    // Only what was read: writing here would act on a file the user never saw in a preview.
     const r = remoteControlNothingToDo(action, groups)
     if (wantJson) out({ applied: false, groups: show(groups), message: r.message })
     else io.out(tilde(r.message, home))
@@ -1770,7 +1697,6 @@ const ADVISOR_STATE: Record<AdvisorState, string> = {
   blocked: 'cannot change',
 }
 
-/** The value a group's `advisorModel` holds, as a preview shows it. */
 function advisorValue(g: AdvisorGroup): string {
   if (g.state === 'off') return 'not set'
   if (g.state === 'other') return g.model ? `"${g.model}"` : 'another value'
@@ -1788,10 +1714,6 @@ function advisorGroupLine(g: AdvisorGroup, home: string): string {
 const ADVISOR_USAGE =
   'usage: sideby advisor [fable|opus|sonnet|off] [--account <account>] [--yes] [--json]\n       sideby advisor undo [--yes] [--json]\n       sideby advisor unlock on|off [--yes] [--json]'
 
-/**
- * `sideby advisor` (spec §3.41, ADR-0074): which model Claude Code's advisor asks in each Claude settings file, and
- * whether sideby unlocks it at launch; `<model>|off`, `undo` and `unlock on|off` show the change (exit 10) until --yes.
- */
 export async function cmdAdvisor(a: ParsedArgs, io: Io, runtime?: Runtime): Promise<number> {
   const {
     ADVISOR_UNLOCK_VAR,
@@ -1936,7 +1858,6 @@ export async function cmdAdvisor(a: ParsedArgs, io: Io, runtime?: Runtime): Prom
   const plan = choice ? advisorPlan(scope, choice, status) : null
   const todo = plan ? plan.todo : advisorGroupsToUndo(status.groups)
   if (!todo.length && !plan?.unlock) {
-    // Only what was read: writing here would act on a file the user never saw in a preview.
     const r = advisorNothingToDo(choice ?? 'undo', scope)
     if (wantJson)
       out({
@@ -1951,7 +1872,6 @@ export async function cmdAdvisor(a: ParsedArgs, io: Io, runtime?: Runtime): Prom
   }
   const name = choice && choice !== 'off' ? choice[0]!.toUpperCase() + choice.slice(1) : ''
   const verb = choice === 'off' ? 'turn it off' : choice ? `use ${name}` : 'undo'
-  // Undo turns config claude.apiBetasOff back only while it is on and every file it was turned on for comes back.
   const apiBack = !plan && status.apiBetasOff && todo.some((g) => g.undoApiBetas)
   if (!yes) {
     if (wantJson)
@@ -1982,7 +1902,6 @@ export async function cmdAdvisor(a: ParsedArgs, io: Io, runtime?: Runtime): Prom
           if (g.state !== choice) io.out(`  ${file}: advisorModel ${advisorValue(g)} -> ${to}`)
           if (plan?.betas.includes(g)) io.out(`  ${file}: env.${BETAS_VAR} ${g.betasValue} -> removed`)
         } else {
-          // Only what undo really puts back: a change that kept the model only removed the env entry.
           if (g.undoModel) io.out(`  ${file}: advisorModel ${advisorValue(g)} -> ${g.undoModel}`)
           if (g.undoBetas) io.out(`  ${file}: env.${BETAS_VAR} absent -> ${g.undoBetas}`)
         }
@@ -2066,10 +1985,6 @@ const FROM: Record<string, string> = {
   last: 'last session',
 }
 
-/**
- * `sideby model <account> [<model>|default] [--effort <level>|default] [--yes]` (spec §3.19, ADR-0014): shows the
- * Account's model and effort; with a change, shows it (exit 10) and writes it with --yes.
- */
 export async function cmdModel(a: ParsedArgs, io: Io): Promise<number> {
   const [ref, model] = a.positionals
   if (!ref || a.positionals.length > 2 || a.flags.get('effort') === true)
@@ -2139,7 +2054,6 @@ export async function cmdModel(a: ParsedArgs, io: Io): Promise<number> {
   return r.changed && !yes ? EXIT_PREVIEW : 0
 }
 
-/** `sideby tune [account|family]`: estimated Compaction Threshold per model (spec §3.18). */
 export async function cmdTune(a: ParsedArgs, io: Io): Promise<number> {
   if (a.positionals[0] === 'apply' || a.positionals[0] === 'undo')
     return cmdTuneChange(a, io, a.positionals[0])
@@ -2214,7 +2128,6 @@ export async function cmdQuota(a: ParsedArgs, io: Io): Promise<number> {
     createRuntime(),
     import('../core/limit-reset.ts'),
   ])
-  // Records of Limit Reset operations that finished a day ago go with the next quota command (spec §3.40).
   const [, allAccounts] = await Promise.all([
     pruneLimitResetRecords(rt.paths.stateDir, rt.readContext().now).catch(() => {}),
     rt.accounts(),
@@ -2224,9 +2137,7 @@ export async function cmdQuota(a: ParsedArgs, io: Io): Promise<number> {
     : rt.families.has(sub)
       ? (await displayOrdered(allAccounts, rt)).filter((x) => x.family === sub)
       : [await rt.resolve(sub)]
-  // Asks the Families that fetch Quota again now (spec §3.26); a check that is turned off stays off.
   if (a.flags.has('refresh')) await rt.refreshQuota(accounts)
-  // WHY: read quota and usage concurrently per account instead of awaiting quota before starting usage.
   const rows = await Promise.all(
     accounts.map(async (x) => {
       const [quota, usage] = await Promise.all([rt.quota(x), rt.usage(x)])
@@ -2246,8 +2157,6 @@ export async function cmdQuota(a: ParsedArgs, io: Io): Promise<number> {
     import('./format.ts'),
   ])
   const now = new Date()
-  // A reading over an hour old is old only when this computer used the login since (spec §3.31); a Same Login's
-  // sessions count too, read only then.
   const accountByRef = new Map(accounts.map((y) => [y.ref, y]))
   const lastUse = new Map<string, string | undefined>()
   await Promise.all(
@@ -2264,7 +2173,6 @@ export async function cmdQuota(a: ParsedArgs, io: Io): Promise<number> {
     table(
       rows.map((r) => [
         c.bold(r.ref),
-        // A Same Login's Limit Resets are said once, on the row the reading came from.
         `${quotaText(r.quota, now, {
           lastUseAt: lastUse.get(r.ref),
           resets: !(r.quota.status === 'ok' && r.quota.from && listed.has(r.quota.from)),
@@ -2279,7 +2187,6 @@ export async function cmdQuota(a: ParsedArgs, io: Io): Promise<number> {
     if (r.quota.status === 'ok' && r.quota.fetchError)
       io.out(c.dim(`${r.ref}: the latest check failed: ${r.quota.fetchError}`))
   }
-  // Suggest a setup only where it would help: the Family has one and its plan can be applied.
   const off = new Set(
     rows
       .filter((r) => r.quota.status === 'unavailable' && r.quota.reason === 'not-enabled')
@@ -2296,7 +2203,6 @@ export async function cmdQuota(a: ParsedArgs, io: Io): Promise<number> {
   return 0
 }
 
-/** One window as the Limit Reset plan lists it: its name, used percent and own reset time. */
 function resetWindowLine(
   w: QuotaWindow,
   now: Date,
@@ -2309,12 +2215,6 @@ function resetWindowLine(
   }`
 }
 
-/**
- * `sideby quota reset <account> [--yes] [--operation <id>] [--open] [--json]` (spec §3.40, ADR-0072): use a Limit
- * Reset. Where the Host can spend one (Codex) it shows the plan, read from the Host now, and exits 10; `--yes` spends
- * one, which cannot be undone. Where only the vendor's page can (Claude Code) it prints the page, and `--open` opens
- * it. A spend that got no final answer fails with the `operationId` to retry.
- */
 export async function cmdQuotaReset(a: ParsedArgs, io: Io, runtime?: Runtime): Promise<number> {
   const usage =
     'usage: sideby quota reset <account> [--yes] [--operation <id>] [--open [--profile <browser user>]] [--json]'
@@ -2322,7 +2222,6 @@ export async function cmdQuotaReset(a: ParsedArgs, io: Io, runtime?: Runtime): P
   if (!ref || a.positionals.length !== 2 || a.rest.length || a.flags.has('refresh'))
     throw new UsageError(usage)
   const operation = a.flags.get('operation') as string | undefined
-  // Which Chrome browser user `--open` opens the page in (folder, name or Google account); without it, the Account's own.
   const profile = a.flags.get('profile') as string | undefined
   if (profile !== undefined && !a.flags.has('open'))
     throw new UsageError(
@@ -2406,7 +2305,6 @@ export async function cmdQuotaReset(a: ParsedArgs, io: Io, runtime?: Runtime): P
         `--open is for an account whose limit reset is used on the vendor's page (Claude Code); for ${account.ref} run \`sideby quota reset ${account.ref}\``,
         { code: 'no-vendor-page' },
       )
-    // A Family whose Host can use one and that has a vendor page too: `--open` only opens the page, and uses nothing.
     const opened = await (await import('../core/browser-profiles.ts')).openVendorPage(rt, account, profile)
     const message = `Opened ${opened.url}${opened.profile ? ` in the browser user ${opened.profile.name}` : ' in your browser'}: the vendor's page for the limit resets of ${account.ref}. Nothing was used from here; to use one through ${f.title} itself, run \`sideby quota reset ${account.ref}\`.`
     if (asJson)
@@ -2454,13 +2352,10 @@ export async function cmdQuotaReset(a: ParsedArgs, io: Io, runtime?: Runtime): P
           : c.yellow(`\nNot possible now: ${plan.blocked}.`),
       )
     }
-    // 10: the plan is shown and waits for the user's yes (spec §3.9); agents ask before adding --yes.
     return plan.canUse ? EXIT_PREVIEW : 1
   }
   let operationId = operation
   if (operationId === undefined) {
-    // `--yes` alone: the plan is read first, so a spend never goes out on old numbers. An earlier attempt of this
-    // login that got no final answer is the plan's operation, and is asked again with its own key.
     const plan = await rt.limitResetPlan(account)
     if (!asJson) for (const l of planLines(plan)) io.out(l)
     if (!plan.canUse || !plan.operationId)
@@ -2491,7 +2386,6 @@ async function cmdQuotaSetup(a: ParsedArgs, io: Io, sub: 'setup' | 'teardown'): 
   return runSetup(a, io, rt, 'quota', sub, familyId, rt.quotaSetup(familyId))
 }
 
-/** `sideby quota|handoff setup|teardown <family>`: show the change, apply it only with --yes (exit 10 before). */
 async function runSetup(
   a: ParsedArgs,
   io: Io,
@@ -2517,7 +2411,6 @@ async function runSetup(
     else {
       io.out(plan.message)
       if (plan.status === 'ready') {
-        // An upgrade's message already says what the one added key does; the summary describes the first setup.
         io.out(
           `\n${plan.upgrade ? '' : `${setup.summary}\n`}Change to ${tildify(plan.file, rt.paths.home)}:\n`,
         )
@@ -2529,7 +2422,6 @@ async function runSetup(
         )
       }
     }
-    // 10: the change is shown and waits for the user's yes (spec §3.9); agents ask before adding --yes.
     return plan.status === 'blocked' ? 1 : plan.status === 'ready' ? EXIT_PREVIEW : 0
   }
   const after = await setup.apply()
@@ -2538,7 +2430,6 @@ async function runSetup(
   return after.status === 'enabled' ? 0 : 1
 }
 
-/** `sideby handoff status` (spec §3.17): what Auto Handoff still needs, with the commands to run. */
 async function cmdHandoffStatus(a: ParsedArgs, io: Io): Promise<number> {
   const [rt, { handoffStatus }, { handoffRulesView }] = await Promise.all([
     createRuntime(),
@@ -2596,7 +2487,6 @@ async function cmdHandoffStatus(a: ParsedArgs, io: Io): Promise<number> {
   return 0
 }
 
-/** `sideby handoff rules` (spec §3.17 "接力规则"): every rule in effect, in plain words, and how to change each. */
 async function cmdHandoffRules(a: ParsedArgs, io: Io): Promise<number> {
   const [rt, { handoffRulesView }] = await Promise.all([createRuntime(), import('../core/handoff-rules.ts')])
   const view = await handoffRulesView(rt)
@@ -2624,7 +2514,6 @@ async function cmdHandoffRules(a: ParsedArgs, io: Io): Promise<number> {
 const API_UNDECIDED =
   'API accounts no longer take over by default: they are billed per use. Keep them as the last resort with `sideby config set handoff.api true --yes`, or say no with `sideby config set handoff.api false --yes`.'
 
-/** The command that changes a rule, or null for a fixed one. */
 function ruleCommand(r: HandoffRule): string | null {
   const set = (key: string, v: string) => `sideby config set handoff.${key} ${v} --yes`
   switch (r.id) {
@@ -2669,7 +2558,6 @@ function intFlag(a: ParsedArgs, name: string): number | undefined {
   return n
 }
 
-/** The `enable`/`disable` command line for `change`, to repeat with --yes. */
 function switchCommand(sub: 'enable' | 'disable', change: HandoffChange): string {
   const parts = [`sideby handoff ${sub}`]
   if (change.sameFamily === true) parts.push('--same-family')
@@ -2688,7 +2576,6 @@ function switchCommand(sub: 'enable' | 'disable', change: HandoffChange): string
   return parts.join(' ')
 }
 
-/** `sideby handoff enable|disable` (spec §3.17): show the config change (exit 10), write it with --yes. */
 async function cmdHandoffSwitch(a: ParsedArgs, io: Io, sub: 'enable' | 'disable'): Promise<number> {
   const { configureHandoff, handoffStatus } = await import('../core/handoff-status.ts')
   const change: HandoffChange = { auto: sub === 'enable' }
@@ -2765,11 +2652,9 @@ async function cmdHandoffSwitch(a: ParsedArgs, io: Io, sub: 'enable' | 'disable'
       for (const [i, step] of nextSteps.entries()) io.out(`  ${i + 1}. ${step}`)
     }
   }
-  // 10: the change is shown and waits for the user's yes, as for `quota setup`.
   return r.changed && !r.applied ? EXIT_PREVIEW : 0
 }
 
-/** `sideby handoff ready|setup|teardown` (spec §3.17). */
 export async function cmdHandoff(a: ParsedArgs, io: Io): Promise<number> {
   const sub = a.positionals[0]
   if (sub === 'setup' || sub === 'teardown') {
@@ -2795,7 +2680,6 @@ export async function cmdHandoff(a: ParsedArgs, io: Io): Promise<number> {
     import('../core/handoff-run.ts'),
     import('../core/handoff-chain.ts'),
   ])
-  // An Account or a short command; resolve() says what to do when there is no such Account.
   const to = toFlag === undefined ? undefined : (await rt.resolve(toFlag)).ref
   const decision = await readyDecision(rt, process.env, to)
   if (decision && decision.kind !== 'pick')
@@ -2821,7 +2705,6 @@ export async function cmdHandoff(a: ParsedArgs, io: Io): Promise<number> {
       'not inside a session sideby started with Auto Handoff; set `handoff.auto` in the config and start the account with sideby (`sideby run`, a short command), or use `sideby next <family>`',
       { code: 'not-in-handoff-run' },
     )
-  // The account that will really take over; `sideby next` cannot tell, it does not know the chain.
   const next = decision?.kind === 'pick' ? decision.ref : undefined
   if (a.flags.has('json'))
     json(io, {
@@ -2882,8 +2765,8 @@ export async function cmdPlugins(a: ParsedArgs, io: Io): Promise<number> {
     return result.ok ? 0 : 1
   }
   if (a.flags.has('json'))
-    // Plugin settings can hold tokens: report which keys are set, never their values.
     json(io, {
+      // WHY: plugin settings can hold tokens, so only the names of the keys are shown.
       plugins: rt.plugins.map(({ config, ...p }) => ({ ...p, configKeys: Object.keys(config).sort() })),
       errors: [...rt.pluginErrors],
     })
@@ -2933,10 +2816,6 @@ export async function cmdShellInit(a: ParsedArgs, io: Io): Promise<number> {
   return files.every((f) => f.ok) ? 0 : 1
 }
 
-/**
- * `sideby shell-init setup [zsh|bash] [--yes|--undo]` (spec §3.13, ADR-0036): shows the line it would add to the rc
- * file and exits 10, adds it with --yes, or takes out exactly what it added with --undo.
- */
 async function cmdShellSetup(a: ParsedArgs, io: Io): Promise<number> {
   const { SHELLS } = await import('../core/shell-init.ts')
   const [, given, ...extra] = a.positionals
@@ -2979,7 +2858,6 @@ async function cmdShellSetup(a: ParsedArgs, io: Io): Promise<number> {
   return out({ status: r.status }, 0)
 }
 
-/** Absolute path of this CLI's entry (`main.ts` from source, `main.js` from dist), for detached processes. */
 function cliEntry(): string {
   const ext = import.meta.url.endsWith('.ts') ? 'ts' : 'js'
   return fileURLToPath(new URL(`./main.${ext}`, import.meta.url))
@@ -3058,7 +2936,6 @@ export async function cmdUi(a: ParsedArgs, io: Io): Promise<number> {
   })
   if (srv.reused) return 0
   io.out(c.dim('Ctrl+C to stop'))
-  // Like the background Panel, a Panel left running notices the end of a stretch of Unattended Mode (spec §3.37).
   const { watchUnattendedEnded } = await import('../core/unattended-ended.ts')
   const stopWatch = watchUnattendedEnded(paths, async (ctx) => {
     for (const f of await (await createRuntime()).unattendedEnded(ctx))
@@ -3075,11 +2952,6 @@ export async function cmdUi(a: ParsedArgs, io: Io): Promise<number> {
   return 0
 }
 
-/**
- * `sideby update --skill [--yes] [--json]` (spec §3.23): only the installed sideby skill, toward this version. It
- * never installs the CLI, also when a newer one exists (it says that update is separate), and asks no registry. The
- * new code runs it after an install, so a registry that moved meanwhile never installs a version nobody confirmed.
- */
 async function cmdUpdateSkill(a: ParsedArgs, io: Io): Promise<number> {
   if (a.positionals.length || a.rest.length)
     throw new UsageError('usage: sideby update --skill [--yes] [--json]')
@@ -3090,7 +2962,6 @@ async function cmdUpdateSkill(a: ParsedArgs, io: Io): Promise<number> {
   const plan = await u.planSkillUpdate(paths, process.env)
   const shown = u.shownPlan(plan)
   const sk = plan.skill
-  // The skills tool fetches the newest skill, so a newer CLI should follow; that stays the user's own step.
   const cliLine = () => {
     if (plan.available)
       io.out(
@@ -3133,11 +3004,6 @@ async function cmdUpdateSkill(a: ParsedArgs, io: Io): Promise<number> {
   return r?.ok ? 0 : 1
 }
 
-/**
- * `sideby update [--yes] [--json]` (spec §3.23): asks the registry now, shows what an Update runs, and runs it with
- * `--yes` (exit 10 before). An install sideby cannot update gets the command to run and exit 1. `--skill` updates the
- * skill alone (cmdUpdateSkill).
- */
 export async function cmdUpdate(a: ParsedArgs, io: Io): Promise<number> {
   if (a.positionals.length) throw new UsageError('usage: sideby update [--skill] [--yes] [--json]')
   if (a.flags.has('auto')) {
@@ -3321,7 +3187,6 @@ export async function cmdUpdate(a: ParsedArgs, io: Io): Promise<number> {
   return 0
 }
 
-/** The internal `sideby update-check` the CLI starts detached: one Update Check, then Auto Update if it is on. */
 export async function cmdUpdateCheck(_a: ParsedArgs, _io: Io): Promise<number> {
   const { backgroundCheck } = await import('../core/update.ts')
   const { loadConfig } = await import('../core/config.ts')
@@ -3332,10 +3197,6 @@ export async function cmdUpdateCheck(_a: ParsedArgs, _io: Io): Promise<number> {
   return 0
 }
 
-/**
- * `sideby local [on|off]` (ADR-0024): which side the global `sideby` runs, and a switch between the newest Local
- * Build (`pnpm local` builds it) and the npm package. Shows the change first and exits 10 without `--yes`.
- */
 export async function cmdLocal(a: ParsedArgs, io: Io): Promise<number> {
   const usage = 'usage: sideby local [on|off] [--yes] [--json]'
   const sub = a.positionals[0]
@@ -3468,10 +3329,6 @@ export async function cmdApp(a: ParsedArgs, io: Io): Promise<number> {
   return r.skipped.length ? 1 : 0
 }
 
-/**
- * `sideby desktop <account>`: the Family's Desktop App as that Account (spec §3.20); `sideby desktop grok-bot:<name>`:
- * a Grok Bot window, new or open, and with `--remove` its removal (ADR-0019).
- */
 export async function cmdDesktop(a: ParsedArgs, io: Io): Promise<number> {
   const [ref, ...extra] = a.positionals
   if (!ref || extra.length || a.rest.length)
@@ -3512,10 +3369,6 @@ export async function cmdDesktop(a: ParsedArgs, io: Io): Promise<number> {
   return 0
 }
 
-/**
- * `sideby edit <account> [--path] [--with <editor>]`: the Account's Host settings file in the user's editor (spec §3.30,
- * ADR-0033).
- */
 export async function cmdEdit(a: ParsedArgs, io: Io): Promise<number> {
   const [ref, ...extra] = a.positionals
   const usage = 'usage: sideby edit <account> [--path] [--with <editor>]'
@@ -3549,7 +3402,6 @@ export async function cmdEdit(a: ParsedArgs, io: Io): Promise<number> {
   return 0
 }
 
-/** `sideby browser [--enable|--disable] [--yes]` and `sideby browser open <account> [--profile <p>]` (spec §3.24). */
 export async function cmdBrowser(a: ParsedArgs, io: Io): Promise<number> {
   const [sub, ref, ...extra] = a.positionals
   const [rt, { browserReport, openInBrowser, setBrowserChoice, setBrowserSignIns }] = await Promise.all([
@@ -3732,7 +3584,6 @@ export async function cmdAlias(a: ParsedArgs, io: Io): Promise<number> {
   return res.ok ? 0 : 1
 }
 
-/** `sideby alias list`: every Alias and Pick Command in the config. */
 async function aliasList(a: ParsedArgs, io: Io): Promise<number> {
   const [rt, { aliasAccount, aliasArgs }] = await Promise.all([createRuntime(), import('../core/config.ts')])
   const shortCommands = [
@@ -3771,7 +3622,6 @@ async function aliasList(a: ParsedArgs, io: Io): Promise<number> {
   return 0
 }
 
-/** `sideby families [family]`: each Family's layout, sign-in and Shared Items, from its FamilyDef (spec §3.16). */
 export async function cmdFamilies(a: ParsedArgs, io: Io): Promise<number> {
   const [only, ...extra] = a.positionals
   if (extra.length) throw new UsageError('usage: sideby families [family] [--json]')
@@ -3822,10 +3672,8 @@ export async function cmdFamilies(a: ParsedArgs, io: Io): Promise<number> {
   return 0
 }
 
-/** `sideby ask` arguments: `--attach` may repeat, so main.ts collects every value here. */
 export type AskArgs = ParsedArgs & { attach?: string[] }
 
-/** AI Task CLI; the terminal receives only an opaque task id. */
 export async function cmdAsk(a: AskArgs, io: Io, runtime?: Runtime): Promise<number> {
   const [
     {
@@ -3851,13 +3699,11 @@ export async function cmdAsk(a: AskArgs, io: Io, runtime?: Runtime): Promise<num
       stateDir === true
     )
       throw new UsageError('Use `sideby ask --run <id> [--state-dir <dir>]` on its own.')
-    // The task names the state folder the Panel wrote it to; without it, this environment's folder is used.
     const where =
       typeof stateDir === 'string'
         ? { stateDir: await taskStateDir(stateDir) }
         : (runtime?.paths ?? resolvePaths())
     const task = await readTask(run, where)
-    // The Host starts with the HOME, config and state the Panel used, whatever this terminal's environment says.
     const rt =
       task.home && (!runtime || runtime.paths.home !== task.home || runtime.paths.stateDir !== task.stateDir)
         ? await createRuntime({ env: taskEnv(task, runtime?.env ?? process.env) })
@@ -3870,8 +3716,7 @@ export async function cmdAsk(a: AskArgs, io: Io, runtime?: Runtime): Promise<num
         if (task.cwdInHome) throw movedCwdError('does not exist')
         throw err
       }
-      // A Portal's folder is checked where the process now is, so a link swapped in after the task was written is
-      // caught, and the folder cannot change between the check and the Host start.
+      // WHY: checked where the process now is, so a link swapped in after the task was written is caught.
       if (task.cwdInHome) {
         const now = await realCwdInHome(process.cwd(), task.home ?? rt.paths.home)
         if ('why' in now) throw movedCwdError(now.why)
@@ -3920,7 +3765,6 @@ export async function cmdAsk(a: AskArgs, io: Io, runtime?: Runtime): Promise<num
       ? { context: { networkDiagnose: networkDiagnoseTaskFacts(await rt.networkDiagnose()) } }
       : {}),
   }
-  // The files are checked before anything else; `--print` lists them where they are and copies nothing.
   const preview = promptForTask(rt, input, await previewAttachments(rt, input))
   if (preview.removedSecrets)
     io.err('Key-shaped text was removed. Enter keys with `sideby key` or the Panel key box.')
@@ -3928,7 +3772,6 @@ export async function cmdAsk(a: AskArgs, io: Io, runtime?: Runtime): Promise<num
     io.out(preview.prompt)
     return 0
   }
-  // A chosen account becomes the next default, as choosing it in the Panel does.
   const result = await startAiTask(rt, {
     ...input,
     remember: Boolean(input.account || input.terminal || input.surface),
@@ -3941,10 +3784,6 @@ export async function cmdAsk(a: AskArgs, io: Io, runtime?: Runtime): Promise<num
   return result.opened ? 0 : 1
 }
 
-/**
- * What `sideby ask` prints once the terminal opened: with config `ask.permissions: account` that the Host gets the
- * Account's own arguments (ADR-0070); otherwise a Family with `aiTaskArgs` adds that its checks stay on (ADR-0031).
- */
 async function openedLine(
   rt: Runtime,
   result: { terminal: string | null; account: string | null; surface?: 'chat' | 'terminal' },
@@ -3965,10 +3804,6 @@ async function openedLine(
     : line
 }
 
-/**
- * `sideby ask --permissions [checked|account] [--yes]` (ADR-0070): shows config `ask.permissions`, or changes it after
- * showing the change (exit 10 without `--yes`, in both directions).
- */
 async function cmdAskPermissions(a: AskArgs, io: Io, runtime?: Runtime): Promise<number> {
   const usage =
     'Use `sideby ask --permissions [checked|account] [--yes] [--json]` on its own, without a task or its text.'
@@ -4028,11 +3863,7 @@ const PERMISSION_WORDS = {
   account: "start with the account's own arguments, so the permission checks may be off",
 } as const
 
-/**
- * `sideby ask --spec - [--print]` and `sideby ask --choices` (ADR-0030): the AI Tasks a Portal starts. The Task Spec
- * comes on stdin, never through a shell. A refused spec exits 1 with its `code` (and `reason`, as the Portal reads
- * it), or 2 for a spec version this sideby does not know.
- */
+// WHY: the Task Spec comes on stdin, so its text never goes through a shell (ADR-0030).
 async function cmdAskSpec(a: AskArgs, io: Io, runtime?: Runtime): Promise<number> {
   const { previewTaskSpec, parseTaskSpec, readSpecText, SpecError, startTaskSpec, taskChoices } =
     await import('../core/task-spec.ts')
@@ -4077,7 +3908,6 @@ async function cmdAskSpec(a: AskArgs, io: Io, runtime?: Runtime): Promise<number
     if (!result.opened) io.err(result.detail!)
     return result.opened ? 0 : 1
   } catch (err) {
-    // A folder that changed between the check and the task file is refused like a bad one.
     if (!(err instanceof SpecError) && !(err instanceof UserError && err.code === 'bad-cwd')) throw err
     if (a.flags.has('json'))
       json(io, { schemaVersion: 1, error: err.message, code: err.code, reason: err.code })
@@ -4118,13 +3948,12 @@ export async function cmdTerminal(a: ParsedArgs, io: Io): Promise<number> {
   return 0
 }
 
-/** Reads a key only from an interactive terminal, restoring its original mode on every exit. */
 export function readKeyLine(input: NodeJS.ReadStream = process.stdin): Promise<string> {
   if (!input.isTTY || !input.setRawMode)
     throw new UserError('Run `sideby key` in a terminal or use the Panel key box.', { code: 'tty-required' })
   return new Promise((resolve, reject) => {
     const raw = input.isRaw
-    // A stdin nobody read yet is not paused but not flowing either; leaving it flowing keeps the process alive.
+    // WHY: an unread stdin is neither paused nor flowing; left flowing it keeps the process alive.
     const flowing = input.readableFlowing === true
     let value = ''
     const finish = (error?: Error) => {
@@ -4138,13 +3967,10 @@ export function readKeyLine(input: NodeJS.ReadStream = process.stdin): Promise<s
     }
     const onEnd = () => finish(new UserError('Key input ended; rerun `sideby key` in a terminal.'))
     const onError = () => finish(new UserError('Cannot read the key; use the Panel key box.'))
-    // Bytes decode across chunks, so a character split by a paste arrives whole.
     const decoder = new StringDecoder('utf8')
-    // An escape sequence (an arrow key: ESC [ D) is dropped whole: 0 none, 1 after ESC, 2 inside CSI, 3 inside SS3.
     let sequence = 0
     const onData = (data: Buffer | string) => {
       for (const ch of typeof data === 'string' ? data : decoder.write(data)) {
-        // A control character (Enter, Ctrl-C) still counts inside a sequence; it also ends the sequence.
         if (sequence && ch >= ' ' && ch !== '\u007f') {
           if (sequence === 1) sequence = ch === '[' ? 2 : ch === 'O' ? 3 : 0
           else if (sequence === 3 || (ch >= '@' && ch <= '~')) sequence = 0
@@ -4225,7 +4051,6 @@ export async function cmdTry(a: ParsedArgs, io: Io): Promise<number> {
   return result.ok ? 0 : 1
 }
 
-/** `sideby autostart [on|off] [--yes]` (spec §3.29, ADR-0029): start the Panel in the background at login. */
 export async function cmdAutostart(a: ParsedArgs, io: Io): Promise<number> {
   const { applyAutostart, autostartStatus, autostartWhen, planAutostart, refreshAutostart } = await import(
     '../core/autostart.ts'
@@ -4240,7 +4065,6 @@ export async function cmdAutostart(a: ParsedArgs, io: Io): Promise<number> {
   const ctx = { home }
   const wantJson = a.flags.has('json')
   if (a.flags.has('refresh')) {
-    // After an update or a local build switch: point an existing agent at this sideby; never create one.
     const r = await refreshAutostart(ctx)
     const status = await autostartStatus(ctx)
     if (wantJson)
@@ -4338,7 +4162,6 @@ async function oldEnough(quota: Extract<QuotaResult, { status: 'ok' }>, now: num
   return !(now - Date.parse(quotaAge(quota, now).observedAt) <= 900_000)
 }
 
-/** The newest session activity among these Accounts, from their Usage; undefined when none can be read. */
 async function lastLocalUse(rt: Runtime, list: readonly Account[]): Promise<string | undefined> {
   const times = await Promise.all(
     list.map(async (x) => {
@@ -4350,11 +4173,6 @@ async function lastLocalUse(rt: Runtime, list: readonly Account[]): Promise<stri
   return Number.isFinite(newest) ? new Date(newest).toISOString() : undefined
 }
 
-/**
- * What the Menu Bar Item lists (spec §3.31): each Family's accounts in Display Order, with its Handoff ranking. `fetch`
- * `never` reads only the kept answers (the script's cache-only snapshots during a refresh). With `since` (when a manual
- * refresh started, ms), each account that refresh asks says whether its answer is still to come or failed.
- */
 async function menubarFamilies(
   rt: Runtime,
   o: { fetch?: QuotaFetchMode; since?: number; final?: boolean } = {},
@@ -4372,11 +4190,9 @@ async function menubarFamilies(
     import('../core/quota-store.ts'),
     rt.accounts(),
   ])
-  // Hidden and Disabled Families/Accounts stay out of the menu bar and its percent.
   const display = rt.displayOrder()
   const disabled = rt.disabled?.() ?? {}
   const every = await displayOrdered(rawAccounts, rt)
-  // WHY: fetch sameLogin once per account in parallel instead of serially and again inside the per-account map.
   const sameLogins = new Map(
     await Promise.all(every.map(async (x) => [x.ref, await rt.sameLogin(x)] as const)),
   )
@@ -4390,7 +4206,6 @@ async function menubarFamilies(
       const plan =
         f.readQuota || f.fetchQuota ? await rt.handoff(id, { fetch: o.fetch }).catch(() => null) : null
       const now = rt.readContext().now.getTime()
-      // Whether the refresh asks this Family at all: the same rule as `refreshQuota` and `ownQuota`.
       const asks = o.since !== undefined && Boolean(f.fetchQuota) && !quotaCheckOff(f.id, rt.config, rt.env)
       const list = await Promise.all(
         accounts
@@ -4404,11 +4219,9 @@ async function menubarFamilies(
             const login = st ? st.login : ('not-needed' as const)
             let refresh: 'waiting' | 'failed' | undefined
             if (asks && x.kind === 'subscription' && login !== 'logged-out') {
-              // A Same Login is asked once, through one of its Accounts (spec §3.26): that answer is this one's.
               const asked = await rt.quotaAsker(x)
               const kept = await readQuotaStore(quotaStoreFile(rt.paths.stateDir, asked.family, asked.name))
               const attempted = kept ? Date.parse(kept.attemptedAt) : Number.NaN
-              // The refresh's own snapshot has nothing left waiting: an answer it could not keep counts as failed.
               if (!(attempted >= o.since!)) refresh = o.final ? 'failed' : 'waiting'
               else if (kept?.error) refresh = 'failed'
             }
@@ -4452,10 +4265,6 @@ async function menubarFamilies(
   )
 }
 
-/**
- * `sideby menubar [on|off] [--yes]`, `menubar snapshot` and `menubar start <account>` (spec §3.31, ADR-0034): quota in
- * the macOS menu bar.
- */
 export async function cmdMenubar(a: ParsedArgs, io: Io): Promise<number> {
   const [action, extra] = a.positionals
   const wantJson = a.flags.has('json')
@@ -4484,15 +4293,12 @@ export async function cmdMenubar(a: ParsedArgs, io: Io): Promise<number> {
     )
     const rt = await createRuntime()
     const hotkey = menubarHotkey(rt.config.menubar?.hotkey)
-    // The menu bar script says whether it could register the shortcut; the Panel and `menubar hotkey` show it.
-    // The script says whether macOS shows its icon now; the Panel says where it went when it does not.
     if (icon) {
       const { writeMenubarState } = await import('../menubar/hotkey.ts')
       await writeMenubarState(rt.paths.stateDir, {
         icon: { visible: icon === 'visible', at: rt.readContext().now.toISOString() },
       }).catch(() => {})
     }
-    // The script names the shortcut it registered; config may have changed since, and the Panel then shows nothing.
     const label = (a.flags.get('hotkey-label') as string | undefined) ?? hotkey?.label
     if (reported && label) {
       const { readHotkeyState, writeHotkeyState } = await import('../menubar/hotkey.ts')
@@ -4509,15 +4315,11 @@ export async function cmdMenubar(a: ParsedArgs, io: Io): Promise<number> {
       rt.config.panel?.language,
       (a.flags.get('lang') as string | undefined) ?? rt.env.LANG,
     )
-    // A refresh asks every account now; its own snapshot then marks the ones whose answer failed. A cache-only snapshot
-    // (`--cached`, which the menu bar script runs every 2 s during a refresh) never asks a Host.
     let refreshedSince: number | undefined
     if (a.flags.has('refresh')) {
       refreshedSince = Date.now()
       await rt.refreshQuota()
     }
-    // After "Use a reset…" (spec §3.40): that one account is asked once, as its numbers may have changed on the
-    // vendor's page or in the Panel. An account that is gone by now is not an error for the menu.
     if (ask) {
       const one = await rt.resolve(ask).catch(() => null)
       if (one) await rt.refreshQuota([one]).catch(() => {})
@@ -4665,8 +4467,6 @@ export async function cmdMenubar(a: ParsedArgs, io: Io): Promise<number> {
     const paths = resolvePaths()
     const panel = await bg.startBackgroundPanel({ paths, env: process.env, entry: cliEntry() })
     const url = `${panel.url.replace(/#.*$/, '')}#reset=${encodeURIComponent(account.ref)}`
-    // The browser is started detached and does not keep this process alive, so a short timer waits for its answer;
-    // without one, the page is taken as opened.
     let timer: NodeJS.Timeout | undefined
     const opened = await Promise.race([
       openBrowser(url),
@@ -4700,7 +4500,6 @@ export async function cmdMenubar(a: ParsedArgs, io: Io): Promise<number> {
   const home = resolvePaths().home
   const ctx = { home }
   if (a.flags.has('refresh')) {
-    // After an update or a local build switch: point an existing agent at this sideby; never create one.
     const r = await refreshAutostart(ctx, MENUBAR_AGENT)
     const status = await autostartStatus(ctx, MENUBAR_AGENT)
     if (wantJson)
@@ -4788,7 +4587,6 @@ export async function cmdMenubar(a: ParsedArgs, io: Io): Promise<number> {
   }
   const path = tilde(plan.path, home)
   if (!a.flags.has('yes')) {
-    // The file holds the whole menu bar script, so only its path is printed; `--json` carries the content.
     if (wantJson) json(io, shown)
     else
       io.out(
@@ -4818,7 +4616,6 @@ export async function cmdMenubar(a: ParsedArgs, io: Io): Promise<number> {
   return 0
 }
 
-/** The `accounts.<ref>.args` check of `sideby config set`: only the model and effort arguments, as `sideby model`. */
 async function modelArgsProblem(rt: Runtime): Promise<(ref: string, args: string[]) => string | null> {
   const { MODEL_NAME } = await import('../families/shared/model-args.ts')
   return (ref, args) => {
@@ -4838,7 +4635,6 @@ async function modelArgsProblem(rt: Runtime): Promise<(ref: string, args: string
 
 const shownValue = (v: unknown) => (v === undefined ? '(not set)' : JSON.stringify(v))
 
-/** `sideby config get|set|unset` (spec §3.29): every setting has a command. */
 export async function cmdConfig(a: ParsedArgs, io: Io): Promise<number> {
   const cfg = await import('../core/config.ts')
   const [sub = 'get', key, value, ...more] = a.positionals
@@ -4911,7 +4707,6 @@ export async function cmdConfig(a: ParsedArgs, io: Io): Promise<number> {
       ? { checkHandoff: (before, after) => handoffMod.checkHandoffRefs(refs, before, after) }
       : {}),
   })
-  // A running menu bar item reads its settings with each snapshot; tell it to take a saved change now (spec §3.31).
   if (r.changed && yes && top === 'menubar') {
     const { nudgeMenubar } = await import('../menubar/hotkey.ts')
     await nudgeMenubar({ home: paths.home }).catch(() => false)
@@ -4941,7 +4736,6 @@ const SESSION_STATUS: Record<string, string> = {
   unknown: '—',
 }
 
-/** What the user does for a Session that needs them, when it is not the Host itself asking (spec §3.32 step 1). */
 const NEEDS_YOU_FOR: Record<string, string> = {
   'pending-decision': 'a decision',
   'message-to-approve': 'approve a message',
@@ -4955,14 +4749,6 @@ function sessionStatusText(s: { status: string; reason?: string; unread?: boolea
   return s.status === 'needs-you' ? c.yellow(why ? `${text}: ${why}` : text) : text
 }
 
-/**
- * `sideby sessions [<account>|<family>]`: the Live Sessions of every Account (spec §3.32);
- * `sideby sessions copy <account|session-id> [--as reference|id|resume]` copies one of them for another AI;
- * `sideby sessions open <account|session-id>` brings one to the front in Orca (ADR-0113);
- * `sideby sessions next` brings the one that needs the user, or else has a new reply, to the front (ADR-0159);
- * `sideby sessions open-run <account|session-id>` opens the Run Board of one (spec §3.32 step 2b);
- * `sideby sessions restart` restarts idle ones in their Orca terminal (spec §3.54, ADR-0112).
- */
 const SESSIONS_SUBS = new Set(['copy', 'open', 'next', 'open-run', 'restart', 'seen'])
 
 export async function cmdSessions(a: ParsedArgs, io: Io, runtime?: Runtime): Promise<number> {
@@ -5034,10 +4820,7 @@ export async function cmdSessions(a: ParsedArgs, io: Io, runtime?: Runtime): Pro
   const { ago, clock, table, truncate } = await import('./format.ts')
   const now = rt.readContext().now
   const home = rt.paths.home
-  // A long title (often in Chinese, two columns a character) is cut so the table stays readable.
-  // The RUN column shows only when an orchestrator's Session Index ties a Session to a Run (spec §3.32 step 2b).
   const anyRun = sessions.some((s) => s.run)
-  // Where a Session was started from, when not a plain terminal (Started From, spec §3.32): `· Orca`.
   const rows = sessions.map((s) =>
     [
       c.bold(sessionLabel(s.accountLabel, truncate(s.title, 40), s.sessionId)) +
@@ -5065,7 +4848,6 @@ export async function cmdSessions(a: ParsedArgs, io: Io, runtime?: Runtime): Pro
       for (const _ of g.rows) io.out(body.shift() ?? '')
     }
   }
-  // WHY: ADR-0130: under the table, what each Session that needs the user or has a new reply says.
   for (const s of sessions) {
     const at = s.waitingFor?.at ?? s.lastReply?.at
     const text = s.waitingFor?.text ?? s.lastReply?.text
@@ -5076,7 +4858,6 @@ export async function cmdSessions(a: ParsedArgs, io: Io, runtime?: Runtime): Pro
   }
   if (sessions.some((s) => s.unread))
     io.out(c.dim('Mark the new replies as read: sideby sessions seen --all'))
-  // One line per Run board (each checked one, once), so the user can open it.
   const boards = new Map<string, string>()
   for (const s of sessions)
     for (const r of s.run ? [s.run, ...(s.run.others ?? [])] : [])
@@ -5091,7 +4872,6 @@ export async function cmdSessions(a: ParsedArgs, io: Io, runtime?: Runtime): Pro
   return 0
 }
 
-/** `sideby sessions seen` (ADR-0130): marks new replies as read, or with --undo as new again. */
 async function sessionsSeen(a: ParsedArgs, ids: string[], io: Io, runtime?: Runtime): Promise<number> {
   const all = a.flags.has('all')
   const undo = a.flags.has('undo')
@@ -5141,12 +4921,10 @@ async function sessionsSeen(a: ParsedArgs, ids: string[], io: Io, runtime?: Runt
   return 0
 }
 
-/** The line that says a session id was followed along its Handoff chain (ADR-0057). */
 export function handedOverLine(from: string, label: string, doing: string): string {
   return c.dim(`${from.slice(0, 8)} was handed over to ${label}; ${doing}`)
 }
 
-/** Prints the listing's problems to stderr unless the output is JSON. */
 const listedProblems =
   (a: ParsedArgs, io: Io) =>
   (l: { problems: string[] }): void => {
@@ -5161,7 +4939,6 @@ const RESTART_OUTCOME: Record<string, string> = {
   failed: 'failed',
 }
 
-/** Skip reasons that the user clears in the session itself; the others get the line to run by hand. */
 const RESTART_LATER = new Set([
   'busy',
   'waits-for-you',
@@ -5174,7 +4951,6 @@ const RESTART_LATER = new Set([
   'disabled',
 ])
 
-/** `sideby sessions restart` (spec §3.54, ADR-0112): idle Claude sessions in Orca, ended with /exit and resumed. */
 async function sessionsRestart(a: ParsedArgs, targets: string[], io: Io, runtime?: Runtime): Promise<number> {
   const all = a.flags.has('all')
   if ((all && targets.length) || (!all && !targets.length) || a.rest.length)
@@ -5312,7 +5088,6 @@ async function sessionsOpen(a: ParsedArgs, args: string[], io: Io, runtime?: Run
 
 const NEXT_TRIES_MS = 10_000
 
-/** ADR-0159: the listed Sessions with what the user acts on: Runs, replies, read marks, Orca tabs, projects, bots. */
 async function heardSessions(rt: Runtime, listed: readonly LiveSession[]) {
   const [{ withAttention }, { systemOrca }, { withRuns }, { readHandoffChains }, handoffs, { withProjects }] =
     await Promise.all([
@@ -5331,7 +5106,6 @@ async function heardSessions(rt: Runtime, listed: readonly LiveSession[]) {
   return { sessions: await withProjects(sessions), tabs }
 }
 
-/** `sideby sessions next` (ADR-0159): goes to what waits for the user, the way `sessions open` does. */
 async function sessionsNext(a: ParsedArgs, args: string[], io: Io, runtime?: Runtime): Promise<number> {
   if (args.length || a.rest.length) throw new UsageError('usage: sideby sessions next [--json]')
   const rt = runtime ?? (await createRuntime())
@@ -5401,7 +5175,6 @@ async function sessionsOpenRun(a: ParsedArgs, args: string[], io: Io, runtime?: 
     next: { verb: 'open the run report of', command: (id) => `sideby sessions open-run ${id}` },
     onListed: listedProblems(a, io),
   })
-  // The same checks and opener as the Panel's "Open run report": the board comes only from the Session Index.
   const r = await openRunBoard(rt, s.sessionId)
   const board = tildify(r.board, rt.paths.home)
   if (a.flags.has('json')) {
@@ -5504,7 +5277,6 @@ function positiveInt(a: ParsedArgs, name: string): number | undefined {
   return n
 }
 
-/** Prints how far the first build of the History Index is, on stderr, while `work` runs. */
 async function withIndexProgress<T>(rt: Runtime, io: Io, quiet: boolean, work: Promise<T>): Promise<T> {
   const { historyBuilt, historyIndexInfo } = await import('../core/history.ts')
   if (quiet || historyBuilt(rt) || !process.stderr.isTTY) return work
@@ -5523,11 +5295,6 @@ async function withIndexProgress<T>(rt: Runtime, io: Io, quiet: boolean, work: P
   }
 }
 
-/**
- * `sideby history [<words>...]` (spec §3.33, ADR-0042): every Session of every Account, newest or best match first;
- * `history show <id>` reads one, `history projects` lists Projects, `history index [--clear]` shows or deletes the
- * History Index.
- */
 const HISTORY_FLAGS = {
   search: [
     'json',
@@ -5549,7 +5316,6 @@ const HISTORY_FLAGS = {
   index: ['json', 'clear'],
 } as const
 
-/** The filters `history` and `history projects` share, from their flags. */
 function historyFilters(a: ParsedArgs): Pick<HistoryQuery, 'family' | 'account' | 'since' | 'scripts'> {
   const since = a.flags.get('since') as string | undefined
   if (since !== undefined && !['today', '7d', '30d', 'all'].includes(since))
@@ -5617,13 +5383,10 @@ export async function cmdHistory(a: ParsedArgs, io: Io): Promise<number> {
       searchHistory(rt, query, { wait: true, ...(listed ? { listed } : {}) }),
     ),
   ])
-  // The live list is read alongside the search, not before it, so the mark is set here rather than in the query.
   const running = new Set(live.sessions.map((s) => liveKey(s.account, s.sessionId)))
   if (!query.closed) for (const s of r.sessions) s.live = running.has(liveKey(s.account, s.sessionId))
   let toolHits = 0
   let toolsMore = false
-  // Tool output is read only to fill a page the index left short; a full page needs none of it. It is searched as
-  // the records are now and not paged, so the first page that is short gets its finds and later pages none.
   if (
     a.flags.has('tools') &&
     words.trim() &&
@@ -5682,8 +5445,6 @@ export async function cmdHistory(a: ParsedArgs, io: Io): Promise<number> {
     s.branch ? truncate(s.branch, 20) : '',
     c.dim(s.sessionId.slice(0, 8)),
   ])
-  // A snippet goes on its own line under its row, so it does not widen the table; a group header goes above the
-  // first row of its group.
   const lines = table(rows, [
     query.closed ? 'CLOSED' : 'UPDATED',
     'ACCOUNT',
@@ -5741,7 +5502,6 @@ export async function cmdHistory(a: ParsedArgs, io: Io): Promise<number> {
 
 const HISTORY_PAGE_MAX = 500
 
-/** What to try when a search lists nothing, by what the search was narrowed by. */
 function historyEmptyHint(r: HistoryResult, q: HistoryQuery, tools: boolean, hasAccounts: boolean): string {
   if (!r.sources.some((s) => s.sessions)) {
     if (r.state === 'building') return 'The search index is still being built; run this again in a moment.'
@@ -5764,7 +5524,6 @@ function historyEmptyHint(r: HistoryResult, q: HistoryQuery, tools: boolean, has
     q.q?.trim() && !tools ? '--tools to search tool output too' : '',
   ].filter(Boolean)
   const words = q.q?.trim() ?? ''
-  // Words the user already quoted as a phrase are shown as they typed them.
   return `Nothing found${words ? ` for ${words.startsWith('"') ? words : `"${words}"`}` : ''}.${tries.length ? ` Try ${tries.join('; ')}.` : ''}`
 }
 
@@ -5944,14 +5703,9 @@ async function historyIndexCmd(a: ParsedArgs, io: Io): Promise<number> {
 }
 
 export interface SendArgs extends ParsedArgs {
-  /** Every `--image` given, in order (main.ts collects them; parseArgs keeps only the last). */
   images?: string[]
 }
 
-/**
- * `sideby send <account|session> "<text>" [--image <path>]...` (spec §3.32 step 2, ADR-0040): keeps the Message as a
- * file, delivers it through the Host's own channel where it has one (Claude Code), else copies the line to paste.
- */
 export async function cmdSend(a: SendArgs, io: Io): Promise<number> {
   const [target, ...words] = a.positionals
   const text = [...words, ...a.rest].join(' ')
@@ -5976,7 +5730,6 @@ export async function cmdSend(a: SendArgs, io: Io): Promise<number> {
   } else if (r.status === 'unknown') {
     // Not copied: it may already be there, and a paste on top would deliver it twice (ADR-0065).
     io.out(`${c.yellow('●')} sideby could not confirm that ${c.bold(r.to)} got message ${r.id}`)
-    // The note says why, and ends with the same advice.
     io.out(`  ${r.note ?? UNCONFIRMED_ADVICE}`)
   } else {
     io.out(`${c.yellow('●')} kept message ${r.id} for ${c.bold(r.to)}; it needs a paste`)
@@ -6002,10 +5755,6 @@ const MESSAGE_STATUS: Record<string, string> = {
 
 const UNCONFIRMED_ADVICE = 'It may still show up: look at that session before you send it again.'
 
-/**
- * `sideby messages [--to <account|session>] [--limit <n>]`: the Messages sideby kept and how far each got;
- * `sideby messages inbound [accept|undo] [--yes]`: whether Claude sessions show them at once.
- */
 export async function cmdMessages(a: ParsedArgs, io: Io, runtime?: Runtime): Promise<number> {
   const [first, ...more] = a.positionals
   if (first === 'inbound') return messagesInbound(a, more, io, runtime)
@@ -6046,7 +5795,6 @@ export async function cmdMessages(a: ParsedArgs, io: Io, runtime?: Runtime): Pro
     m.from ?? c.dim('you'),
   ])
   io.out(table(rows, ['SENT', 'TO', 'STATUS', 'ID', 'FROM']))
-  // A session whose latest Message waits for a paste gets the line to paste and why, newest first.
   const seen = new Set<string>()
   const waiting = list.filter(
     (m) => !seen.has(m.toSessionId) && seen.add(m.toSessionId) && m.status === 'paste-needed',
@@ -6132,7 +5880,6 @@ async function messagesInbound(a: ParsedArgs, args: string[], io: Io, runtime?: 
     action === 'accept' ? inbound.acceptInbound(accounts, ctx) : inbound.undoInbound(accounts, ctx)
   const verb = action === 'accept' ? 'set it' : 'undo'
   if (todo.length === 0) {
-    // Only from what was read: a run without --yes never writes, even if a file changed since (exit 1).
     const r = inbound.inboundNothingToDo(action, groups)
     if (wantJson) out({ applied: false, groups: show(groups), message: r.message })
     else io.out(tilde(r.message, home))
@@ -6140,7 +5887,6 @@ async function messagesInbound(a: ParsedArgs, args: string[], io: Io, runtime?: 
   }
   if (!a.flags.has('yes')) {
     if (wantJson) {
-      // The same facts as the text preview: the key and value each file gets, and what is left alone and why.
       const preview =
         action === 'accept'
           ? show(todo).map((g) => ({
@@ -6189,7 +5935,6 @@ async function messagesInbound(a: ParsedArgs, args: string[], io: Io, runtime?: 
   return r.ok ? 0 : 1
 }
 
-/** `sideby theme` (spec §3.34): list, use, undo, check, preview, import, export and remove Themes. */
 export async function cmdTheme(a: ParsedArgs, io: Io): Promise<number> {
   const t = await import('../core/themes.ts')
   const { loadConfig } = await import('../core/config.ts')
@@ -6203,7 +5948,6 @@ export async function cmdTheme(a: ParsedArgs, io: Io): Promise<number> {
   const active = async () =>
     (await loadConfig(paths.configFile).catch(() => ({}) as { panel?: { colorTheme?: string } })).panel
       ?.colorTheme ?? DEFAULT_THEME_ID
-  // A name, or a path to a Theme File not yet in the themes folder.
   const load = async (ref: string) => {
     if (t.THEME_ID_RE.test(ref) && !ref.endsWith('.json'))
       return { id: ref, theme: await t.exportTheme(paths, ref) }
@@ -6390,11 +6134,6 @@ export async function cmdTheme(a: ParsedArgs, io: Io): Promise<number> {
   throw new UsageError(usage)
 }
 
-/**
- * `sideby network`: Network Guard (spec §3.35). Without a subcommand shows the switch, the allowed countries and the
- * newest result per address from the cache; `check` asks each address now; `on`, `off`, `allow` and `ip` change the
- * shared settings file (ADR-0099) after a preview (exit 10 without `--yes`).
- */
 export async function cmdNetwork(a: ParsedArgs, io: Io, runtime?: Runtime): Promise<number> {
   const [sub, ...rest] = a.positionals
   const { setNetwork } = await import('../core/network.ts')
@@ -6557,11 +6296,6 @@ export async function cmdNetwork(a: ParsedArgs, io: Io, runtime?: Runtime): Prom
 const NETWORK_IP_USAGE =
   'usage: sideby network ip [--json] | sideby network ip lock [--yes] | sideby network ip add|remove <ip>... [--yes] | sideby network ip clear [--yes]'
 
-/**
- * `sideby network ip` (spec §3.35, ADR-0099 amendment): the exit addresses allowed besides the country. Without a
- * subcommand lists them (no request); `lock` asks both vendors' trace addresses for the current one and adds it;
- * `add`, `remove` and `clear` change the list. Changes are previewed (exit 10) until `--yes`, also while the check is off.
- */
 async function networkIp(rt: Runtime, args: string[], a: ParsedArgs, io: Io): Promise<number> {
   const { lockIps, setNetwork } = await import('../core/network.ts')
   const [op, ...ips] = args
@@ -6650,7 +6384,6 @@ async function networkIp(rt: Runtime, args: string[], a: ParsedArgs, io: Io): Pr
   return r.changed && !r.applied ? EXIT_PREVIEW : 0
 }
 
-/** The family a `defer` from inside a session comes from: its Account, else the Host's own variables. */
 function deferFamily(env: NodeJS.ProcessEnv): string {
   const ref = env.SIDEBY_ACCOUNT
   if (ref?.includes(':')) return ref.slice(0, ref.indexOf(':'))
@@ -6660,14 +6393,12 @@ function deferFamily(env: NodeJS.ProcessEnv): string {
   return 'unknown'
 }
 
-/** What happens to a question nobody answers (Answer Wait, ADR-0077), and how to change it. */
 function answerWaitLine(minutes: number | null): string {
   return minutes === null
     ? `If nobody answers: questions shown in a Claude session wait for you, however long. ${c.dim('Change it with `sideby unattended wait <minutes>`.')}`
     : `If nobody answers: after ${minutes} minute${minutes === 1 ? '' : 's'} with Unattended Mode on, the session goes on (the recommended choice; a step needing your OK is skipped). ${c.dim('Change it with `sideby unattended wait <minutes>|off`.')}`
 }
 
-/** One line for where Unattended Mode stands now (`ADR-0094`). */
 function unattendedLine(
   s: import('../core/unattended.ts').UnattendedStatus,
   now: Date,
@@ -6762,7 +6493,6 @@ function printUnattended(
     io.out(
       `Pending decisions: ${c.yellow(String(s.pending))} open; see them with \`sideby unattended pending\`.`,
     )
-  // Attended Sessions (ADR-0075, ADR-0094): shown while effective unattended mode is active.
   if (!s.effective.askNormally && s.attended.length) {
     io.out('Asking you as usual (you typed there in the last 30 minutes):')
     for (const x of s.attended)
@@ -6816,11 +6546,6 @@ function printUnattended(
   }
 }
 
-/**
- * `sideby progress`: Progress Reminders (spec §3.42, ADR-0076). Without a subcommand shows whether they are on and how
- * often; `on [--every <minutes>]` and `off` change config `progress` at once (only sideby's config is written, so there
- * is no preview) and print the undo.
- */
 export async function cmdProgress(a: ParsedArgs, io: Io): Promise<number> {
   const [sub, ...rest] = a.positionals
   const asJson = a.flags.has('json')
@@ -6898,12 +6623,6 @@ export async function cmdProgress(a: ParsedArgs, io: Io): Promise<number> {
   return 0
 }
 
-/**
- * `sideby trust` (spec §3.43, ADR-0078): carried folder trust between Claude accounts. Without a subcommand shows config
- * `claude.carryTrust`, the carries sideby recorded and, while it is on, each Claude account's trust of the folder
- * (`--dir`, default the current one): booleans only. `on` and `off` change the config, `undo` takes the copied marks
- * back; each shows the change first and exits 10 until `--yes`.
- */
 export async function cmdTrust(a: ParsedArgs, io: Io): Promise<number> {
   const [sub, ...rest] = a.positionals
   const asJson = a.flags.has('json')
@@ -6916,7 +6635,6 @@ export async function cmdTrust(a: ParsedArgs, io: Io): Promise<number> {
       throw new UsageError(`--${k} does not go with \`sideby trust ${sub ?? ''}\`; ${usage}`)
   const rt = await createRuntime()
   const home = rt.paths.home
-  // Inside text too: a reason names a path in the middle of a sentence.
   const show = (p: string) => tilde(p, home)
   const what =
     'Before sideby starts a Claude session in a folder one of your Claude accounts has not trusted yet, it copies the trust another of your Claude accounts already gave that folder, so Claude Code does not ask "Is this a project you created or one you trust?" again. It never trusts a folder none of your accounts trusted.'
@@ -7044,10 +6762,6 @@ export async function cmdTrust(a: ParsedArgs, io: Io): Promise<number> {
   return 0
 }
 
-/**
- * `sideby speed` (spec §3.52, ADR-0109): whether each Host shows the output speed; `setup|teardown grok [<account>...]`
- * change it, in every Grok account or only the ones named.
- */
 export async function cmdSpeed(a: ParsedArgs, io: Io): Promise<number> {
   const [sub, ...rest] = a.positionals
   const asJson = a.flags.has('json')
@@ -7108,7 +6822,6 @@ export async function cmdSpeed(a: ParsedArgs, io: Io): Promise<number> {
         )
       }
     }
-    // 10: the change is shown and waits for the user's yes (spec §3.9); agents ask before adding --yes.
     return plan.status === 'blocked' ? 1 : plan.status === 'ready' ? EXIT_PREVIEW : 0
   }
   const after = sub === 'setup' ? await setup.apply(only) : await setup.teardown(only)
@@ -7121,7 +6834,6 @@ export async function cmdSpeed(a: ParsedArgs, io: Io): Promise<number> {
   return after.status === 'enabled' ? 0 : 1
 }
 
-/** `sideby memory [status|on|off]` (spec §3.44, ADR-0081): Shared Project Memory between Claude accounts. */
 export async function cmdMemory(a: ParsedArgs, io: Io): Promise<number> {
   const [sub, ...rest] = a.positionals
   const asJson = a.flags.has('json')
@@ -7134,7 +6846,6 @@ export async function cmdMemory(a: ParsedArgs, io: Io): Promise<number> {
       throw new UsageError(`--${k} does not go with \`sideby memory ${sub ?? ''}\`; ${usage}`)
   const rt = await createRuntime()
   const home = rt.paths.home
-  // Inside text too: a reason names a path in the middle of a sentence.
   const show = (p: string) => tilde(p, home)
   const what =
     "Every Claude session sideby starts in another account reads and writes the main account's memory for its project, so what one account learned about a project the next one knows. `sideby doctor --fix` moves memory an account wrote on its own (sessions sideby did not start) into the main account."
@@ -7225,11 +6936,6 @@ export async function cmdMemory(a: ParsedArgs, io: Io): Promise<number> {
   return 0
 }
 
-/**
- * ADR-0106: `sideby skills [--dir <path>]` (spec §3.49): the Skill Scopes, and what a session in a folder hides.
- * ADR-0107: also config `repoSkills` (spec §3.50), each root with how many skills it keeps and lists on demand.
- * ADR-0108: each root's `collapse` (spec §3.51), and what Claude Code and Codex get in the folder.
- */
 export async function cmdSkills(a: ParsedArgs, io: Io): Promise<number> {
   if (a.positionals[0] === 'apply') return cmdSkillsApply(a, io)
   if (a.positionals[0] === 'list') return cmdSkillsList(a, io)
@@ -7367,11 +7073,6 @@ export async function cmdSkills(a: ParsedArgs, io: Io): Promise<number> {
   return 0
 }
 
-/**
- * ADR-0135: `sideby skills list [--dir <path>] [--family <id>] [--account <a>] [--untried] [--limit <n>]` (spec
- * §3.61): the skills a session in the folder can use, newest first, each with a hint and what to type. Reads only.
- */
-/** ADR-0141: `sideby skills workflow [<id>|auto]`: the workflows the Skills lists can show here, and the choice. */
 async function cmdSkillsWorkflow(a: ParsedArgs, io: Io): Promise<number> {
   const usage = 'usage: sideby skills workflow [<id>|auto] [--dir <path>] [--yes] [--json]'
   const [, id, ...extra] = a.positionals
@@ -7411,7 +7112,6 @@ async function cmdSkillsWorkflow(a: ParsedArgs, io: Io): Promise<number> {
   return waits ? EXIT_PREVIEW : 0
 }
 
-/** ADR-0143: `sideby skills manual [<name>...] [--off]` (spec §3.63): the skills only the user calls, and the choice. */
 async function cmdSkillsManual(a: ParsedArgs, io: Io): Promise<number> {
   const usage =
     'usage: sideby skills manual [<name>...] [--off] [--dir <path>] [--account <a>] [--yes] [--json]'
@@ -7620,7 +7320,6 @@ async function cmdSkillsList(a: ParsedArgs, io: Io): Promise<number> {
   return 0
 }
 
-/** ADR-0120: one repo-file plan as `sideby skills --json` and `sideby skills apply --json` print it. */
 function repoFilesJson(p: import('../core/skill-delivery.ts').RepoFilesPlan, show: (p: string) => string) {
   return {
     family: p.family,
@@ -7631,11 +7330,6 @@ function repoFilesJson(p: import('../core/skill-delivery.ts').RepoFilesPlan, sho
   }
 }
 
-/**
- * ADR-0120: `sideby skills apply [--dir <path>] [--off] [--yes]` (spec §3.57): writes (or with `--off` removes) the
- * repository skill file each repo-file Host (Antigravity CLI) reads, in every checkout of the repository `--dir` lies
- * in, plus two lines in its `.git/info/exclude`. Shows the change and exits 10 without `--yes`.
- */
 async function cmdSkillsApply(a: ParsedArgs, io: Io): Promise<number> {
   const usage = 'usage: sideby skills apply [--dir <path>] [--off] [--yes] [--json]'
   if (a.positionals.length > 1 || a.rest.length) throw new UsageError(usage)
@@ -7729,7 +7423,6 @@ async function cmdSkillsApply(a: ParsedArgs, io: Io): Promise<number> {
   return 0
 }
 
-/** `sideby unattended …` (spec §3.37, ADR-0058): status, on and off, the Schedule, Pending Decisions and `defer`. */
 export async function cmdUnattended(a: ParsedArgs, io: Io): Promise<number> {
   const [sub, ...rest] = a.positionals
   const asJson = a.flags.has('json')
@@ -7759,7 +7452,6 @@ export async function cmdUnattended(a: ParsedArgs, io: Io): Promise<number> {
     await nudgeMenubar({ home: paths.home }).catch(() => false)
   }
   const { checkUnattendedEnded } = await import('../core/unattended-ended.ts')
-  // Turning it off or on may end a stretch: notice it now, not at the next command (spec §3.37).
   const noticeEnd = () => checkUnattendedEnded(paths, async (ctx) => void (await rt.unattendedEnded(ctx)))
   const show = (change: import('../core/unattended.ts').UnattendedChange, done: string) => {
     if (asJson) {
@@ -8049,8 +7741,6 @@ export async function cmdUnattended(a: ParsedArgs, io: Io): Promise<number> {
       await writePendingSummary(paths.stateDir, summarize(o.rows, now()))
       return o
     }
-    // `--project <name>`: one Project, as `sideby history --project` reads a name; an unknown or unclear one names
-    // the choices.
     const projectFlag = a.flags.get('project')
     if (a.flags.has('project') && (typeof projectFlag !== 'string' || !projectFlag.trim()))
       throw new UsageError(
@@ -8070,7 +7760,6 @@ export async function cmdUnattended(a: ParsedArgs, io: Io): Promise<number> {
           : `no project named "${projectFlag}" has a Pending Decision${choices ? `; the projects are: ${choices}` : ''}`,
       )
     }
-    // `--ids a,b`: whole ids, as `sideby unattended pending` prints them.
     const idList = (): string[] | undefined => {
       if (!a.flags.has('ids')) return undefined
       const v = a.flags.get('ids')
@@ -8091,7 +7780,6 @@ export async function cmdUnattended(a: ParsedArgs, io: Io): Promise<number> {
         )
       return list
     }
-    // What is still open afterwards: the full list for --json, else only how many (no session record is read).
     const left = async (key: 'done' | 'reopened', ids: string[]) => {
       if (asJson) {
         const o = await overview(false)
@@ -8200,7 +7888,6 @@ export async function cmdUnattended(a: ParsedArgs, io: Io): Promise<number> {
         )
       let reopened: import('../core/unattended-pending.ts').PendingDecision[]
       try {
-        // One id may be a start of it, as with `done`; it is whole when nothing else starts the same way.
         const one = args[0] && (await findPendingDecision(paths.stateDir, args[0]))?.id
         reopened = await reopenPendingDecisions(paths.stateDir, ids ?? [one || args[0]!])
       } catch (err) {
@@ -8232,7 +7919,6 @@ export async function cmdUnattended(a: ParsedArgs, io: Io): Promise<number> {
     const inProject = project === undefined ? o.rows : o.rows.filter((r) => r.project === project)
     const rows = keepSharedCards(onlyUrgent ? inProject.filter((r) => r.urgent) : inProject)
     const inScope = project === undefined ? o.projects : o.projects.filter((p) => p.project === project)
-    // With --urgent, only the Projects that hold one of the listed rows.
     const projects = onlyUrgent ? inScope.filter((p) => rows.some((r) => r.project === p.project)) : inScope
     const urgentRows = inProject.filter((r) => r.urgent)
     const urgent = { total: urgentRows.length, unseen: urgentRows.filter((r) => !r.seenAt).length }
@@ -8284,7 +7970,6 @@ export async function cmdUnattended(a: ParsedArgs, io: Io): Promise<number> {
         .join(' · ')
     for (const g of uaGroupByProject(rows)) {
       io.out(`${c.bold(g.project ? g.name : 'Other (no folder)')}  ${c.dim(counts(g))}`)
-      // Within a Project: what nobody touched first, then what was replied to, then the done ones.
       const items = g.sessions.flatMap((s) => s.items)
       const { ago } = await import('./format.ts')
       const rank = (r: (typeof items)[number]) => (r.state === 'open' ? 0 : r.state === 'replied' ? 1 : 2)
@@ -8363,7 +8048,6 @@ export async function cmdUnattended(a: ParsedArgs, io: Io): Promise<number> {
   )
 }
 
-/** One command of the Command List as `sideby commands --json` gives it (spec §3.38). */
 function commandOut(cmd: CliCommand, catalog: typeof import('../core/search-catalog.ts').SEARCH_CATALOG) {
   const place = cmd.feature ? catalog.find((e) => e.id === cmd.feature) : undefined
   return {
@@ -8376,7 +8060,6 @@ function commandOut(cmd: CliCommand, catalog: typeof import('../core/search-cata
   }
 }
 
-/** Rows of `command  description`; a command too long for the column gets the description on the next line. */
 function commandRows(rows: [string, string][]): string[] {
   const col = Math.min(44, Math.max(...rows.map(([u]) => u.length)) + 2)
   return rows.flatMap(([u, d]) =>
@@ -8384,7 +8067,6 @@ function commandRows(rows: [string, string][]): string[] {
   )
 }
 
-/** `sideby commands` with no words: every command by task, the common ones first, each with an example there. */
 async function listCommands(a: ParsedArgs, io: Io): Promise<number> {
   const [{ CLI_COMMANDS, COMMAND_GROUPS, commonCommands }, { SEARCH_CATALOG }] = await Promise.all([
     import('../core/cli-commands.ts'),
@@ -8423,10 +8105,6 @@ async function listCommands(a: ParsedArgs, io: Io): Promise<number> {
   return 0
 }
 
-/**
- * `sideby commands <words>` (spec §3.36, ADR-0054): the Search Catalog the Panel's Command Palette searches, read-only.
- * Titles and places are in English, as every other command prints; the words may be English or Chinese.
- */
 export async function cmdCommands(a: ParsedArgs, io: Io): Promise<number> {
   const query = a.positionals.join(' ').trim()
   if (!query) return listCommands(a, io)
@@ -8515,7 +8193,6 @@ async function readOrcaChatIdsStdin(): Promise<{ ids: string[]; titles?: Record<
   return titles ? { ids: ids as string[], titles } : { ids: ids as string[] }
 }
 
-/** Why Auto chose an Account, for `orca open --here --dry-run` (ADR-0153). */
 const START_WHY = {
   expiring: 'its quota resets within a day, so it goes first',
   'most-room': 'the most room per session',
@@ -8524,10 +8201,6 @@ const START_WHY = {
   'no-quota-data': 'no quota data yet',
 } as const
 
-/**
- * `sideby orca open <account|family> --here` (ADR-0153): a new session in the Orca workspace of this folder. Without a
- * target, `--dry-run` lists what each AI would start, as the picker in Orca shows it.
- */
 async function cmdOrcaOpenHere(
   a: ParsedArgs,
   io: Io,
@@ -8595,7 +8268,6 @@ async function cmdOrcaOpenHere(
   return 0
 }
 
-/** `sideby orca open` (ADR-0111, spec §3.53): a session of one Account, or of a Family's pick, in a new Orca worktree. */
 async function cmdOrcaOpen(
   a: ParsedArgs,
   io: Io,
@@ -8732,10 +8404,6 @@ async function cmdOrcaOpen(
   return 0
 }
 
-/**
- * `sideby orca launch-link` (ADR-0114, ADR-0115, spec §3.55): register an Orca Launch Link and print its address. With
- * `--switch-terminal` the link shows an Orca terminal that already runs instead of starting an agent.
- */
 async function cmdOrcaLaunchLink(a: ParsedArgs, io: Io, extra: string | undefined): Promise<number> {
   const repoFlag = a.flags.get('repo')
   const promptFlag = a.flags.get('prompt-file')
@@ -8846,7 +8514,6 @@ function printOrcaApprovalLines(
   if (approval.approvalFingerprint) io.out(c.dim(`  fingerprint: ${approval.approvalFingerprint}`))
 }
 
-/** WHY: CLI entry for `sideby orca plugin [status|install|update|uninstall|open]` with exit-10 permission preview (ADR-0119). */
 async function cmdOrcaPlugin(
   a: ParsedArgs,
   io: Io,
@@ -9218,9 +8885,6 @@ async function cmdOrcaPlugin(
   return 1
 }
 
-/**
- * `sideby orca status|setup|teardown|target|tag|chats` (ADR-0096): manage Orca Antigravity Chat routing and labels.
- */
 export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
   if (a.rest.length) throw new UsageError('run `sideby orca --help` for usage')
   const [rawSub, arg1, ...extra] = a.positionals
@@ -9809,7 +9473,6 @@ export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
   throw new UsageError(`unknown \`sideby orca\` subcommand "${sub}"; run \`sideby orca --help\``)
 }
 
-/** `sideby args [family] [--yes] [--json] [-- <host args...>|--clear]` (ADR-0097). */
 export async function cmdArgs(a: ParsedArgs, io: Io, runtime?: Runtime): Promise<number> {
   const [familyId, ...extra] = a.positionals
   if (extra.length) {
@@ -9910,7 +9573,6 @@ export async function cmdArgs(a: ParsedArgs, io: Io, runtime?: Runtime): Promise
   return r.changed && !wantYes ? EXIT_PREVIEW : 0
 }
 
-/** How `sideby unattended pending --urgent` names what an urgent Pending Decision waits for (ADR-0125). */
 const URGENT_WORDS: Record<import('../core/pending-urgent.ts').UrgentCategory, string> = {
   production: 'production change',
   payment: 'payment',

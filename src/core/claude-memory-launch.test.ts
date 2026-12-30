@@ -22,7 +22,6 @@ async function setup(h: FakeHome, config: object, cwd = 'code/app') {
   return createRuntime({ env: h.env, builtins, trust: { cwd: () => h.path(cwd), print: () => {} } })
 }
 
-/** The `--settings` files in a Launch's arguments, read. */
 async function settingsFiles(args: readonly string[]): Promise<Record<string, unknown>[]> {
   const out: Record<string, unknown>[] = []
   for (let i = 0; i < args.length; i++)
@@ -40,7 +39,6 @@ describe('shared memory at Launch', () => {
       const rt = await setup(h, { claude: { shareMemory: true } })
       const p = await rt.prepareLaunch('claude:work', ['--model', 'opus'], 'run')
       assert.deepEqual(await settingsFiles(p.args), [{ autoMemoryDirectory: memoryOf(h, 'code/app') }])
-      // Kept as sideby's own session settings, so Auto Handoff never takes it for the user's `--settings`.
       assert.deepEqual(
         p.sessionHookArgs,
         p.args.slice(p.args.indexOf('--settings'), p.args.indexOf('--settings') + 2),
@@ -61,7 +59,6 @@ describe('shared memory at Launch', () => {
       const [file] = await settingsFiles(p.args)
       assert.equal(file?.autoMemoryDirectory, memoryOf(h, 'code/app'))
       assert.ok(file?.hooks && typeof file.hooks === 'object')
-      // Auto Handoff merges sideby's session file into its own: the folder comes along.
       const merged = await withClaudeSessionHooks(['--settings', h.path('handoff.json')], p.sessionHookArgs!)
       assert.equal((await settingsFiles(merged))[0]?.autoMemoryDirectory, memoryOf(h, 'code/app'))
     })
@@ -116,7 +113,6 @@ describe('shared memory at Launch', () => {
   it('an Auto Handoff hop gets the folder in the one --settings file its Host starts with', async () => {
     await withFakeHome(async (h) => {
       const seen = join(h.bin, 'seen.jsonl')
-      // Each start records the memory folder its `--settings` file names; the first marks itself ready.
       await fakeHost(h, 'claude', {
         sleep: 20,
         onStart: `
@@ -129,7 +125,6 @@ if (process.env.SIDEBY_HANDOFF_DIR) fs.writeFileSync(path.join(process.env.SIDEB
   JSON.stringify({ runId: process.env.SIDEBY_HANDOFF_RUN, at: new Date().toISOString(), trigger: 'manual', sessionId: 's1' }))
 `,
       })
-      // Two logins, so the hop may move between them; the hop's order names claude:002, not the main account.
       const login = (email: string) =>
         `${JSON.stringify({ oauthAccount: { emailAddress: email }, projects: {} })}\n`
       await h.write('.claude-001/.claude.json', login('me@example.com'), 0o600)

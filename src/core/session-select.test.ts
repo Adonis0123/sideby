@@ -28,10 +28,6 @@ const deps = (pids: number[]): LiveSessionDeps => ({
   openFiles: async () => [],
 })
 
-/**
- * A chain OLD (claude:main) → MID (claude:work) → LAST (claude:003), with run files written out of order, one that is
- * not JSON, one whose sessionId is not a string, and a Brief that must not be read. MID runs as pid 4101, LAST as 4102.
- */
 async function setUp(h: FakeHome) {
   await h.write('.claude/settings.json', '{}')
   await h.write('.claude-work/settings.json', '{}')
@@ -58,7 +54,6 @@ async function setUp(h: FakeHome) {
 const session = (sessionId: string, account: string): LiveSession =>
   ({ sessionId, account, label: `${account} · ${sessionId.slice(0, 8)}` }) as LiveSession
 
-/** One chain of `ids`, one hop a second apart from `start`. */
 const hops = (...ids: string[]) => ids.map((sessionId, i) => ({ sessionId, at: 1000 + i * 1000 }))
 
 describe('handed-over session ids', () => {
@@ -137,7 +132,6 @@ describe('handed-over session ids', () => {
       ])
       assert.equal(followed?.title, 'Phase 2 audit')
       assert.equal('titleFrom' in (followed ?? {}), false)
-      // R2-08: even when injected `--name` already equals chain.title, omit `titleFrom` so it is not marked as user `/rename`.
       await h.write(
         `${CHAIN}/chain.json`,
         JSON.stringify({
@@ -431,14 +425,12 @@ describe('handed-over session ids', () => {
             assert.equal(newest.session.account, 'claude:003')
             assert.equal(newest.handedOverFrom, OLD)
             assert.deepEqual(newest.session.handedOverFrom, [OLD, MID])
-            // LAST has ended: the hop before it still runs.
             const mid = await selectSession(rt, target, { deps: deps([4101]) })
             assert.equal(mid.session.sessionId, MID)
             assert.equal(mid.session.account, 'claude:work')
             assert.equal(mid.handedOverFrom, OLD)
             assert.deepEqual(mid.session.handedOverFrom, [OLD])
           }
-          // A live id is picked as before, without handedOverFrom.
           const live = await selectSession(rt, MID, { deps: deps([4101]) })
           assert.equal(live.session.sessionId, MID)
           assert.equal(live.handedOverFrom, undefined)
@@ -518,7 +510,6 @@ describe('handed-over session ids', () => {
       async () => {
         await withFakeHome(async (h) => {
           const rt = await setUp(h)
-          // OLD was resumed and handed over again, later, to LAST in a chain whose folder sorts first.
           await rm(h.path(CHAIN), { recursive: true })
           const t = (ms: number) => ms.toString(36)
           const base = Date.UTC(2026, 9, 29)
@@ -541,7 +532,6 @@ describe('handed-over session ids', () => {
           const r = await selectSession(rt, OLD, { deps: deps([4101, 4102]) })
           assert.equal(r.session.sessionId, LAST)
           assert.equal(r.handedOverFrom, OLD)
-          // Each successor came from OLD only; the other branch is not an earlier hop.
           assert.deepEqual(
             r.listed.sessions.map((s) => [s.sessionId, s.handedOverFrom]).sort(),
             [

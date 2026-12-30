@@ -106,7 +106,6 @@ describe('Local Build switch', () => {
       const paths = resolvePaths(h.env)
       const plist = h.path('Library/LaunchAgents/dev.sideby.panel.plist')
       const calls: string[][] = []
-      // A fake launchd: the job is gone right after `bootout`, so nothing waits for it to wind down.
       let loaded = true
       const ctx = {
         platform: 'darwin' as const,
@@ -120,11 +119,9 @@ describe('Local Build switch', () => {
           return { code: 0, output: '' }
         },
       }
-      // No login item: none is created, and the result says nothing about one.
       const none = await switchLocal(paths, d, 'local', h.env, { autostart: ctx })
       assert.equal(none.refreshedAutostart, undefined)
       assert.equal(await readFile(plist).catch(() => null), null)
-      // One that starts another sideby is rewritten to start the one now in use.
       const { applyAutostart, planAutostart, parseProgramArguments } = await import('./autostart.ts')
       const old = { ...ctx, home: h.home, launcher: { node: '/bin/sh', entry: '/bin/ls' } }
       await applyAutostart(old, await planAutostart(old, 'on'))
@@ -135,7 +132,6 @@ describe('Local Build switch', () => {
         '/bin/sh',
         '/usr/bin/env',
       ])
-      // The real entry here sits in a temporary folder, which a login item may not start: it is left as it was.
       const kept = await switchLocal(paths, d, 'local', h.env, { autostart: ctx })
       assert.equal(kept.refreshedAutostart, false)
       assert.deepEqual(parseProgramArguments(await readFile(plist, 'utf8'))?.slice(0, 2), [

@@ -44,7 +44,6 @@ describe('claude statusline setup', () => {
       assert.match(plan.diff, /^- +"command": "bash ~\/\.claude\/statusline-command\.sh",$/m)
       assert.match(plan.diff, /^\+ +"command": "sideby statusline-tap --orig-b64 /m)
       assert.match(plan.diff, /^\+ +"refreshInterval": 30$/m)
-      // command and padding (it gains a comma) change, refreshInterval is added.
       assert.equal(plan.diff.split('\n').filter((l) => /^[-+][^-+]/.test(l)).length, 5)
 
       const applied = await claudeStatusline.apply(ctx(h))
@@ -88,7 +87,6 @@ describe('claude statusline setup', () => {
       const down = await claudeStatusline.teardown(ctx(h))
       assert.equal(down.ok, false)
       assert.match(down.message, /sideby statusline-tap/)
-      // Only the statusLine change is shown; the user's other edits (the theme) never enter the diff.
       assert.match(down.diff ?? '', /^\+.*statusline-command\.sh/m)
       assert.doesNotMatch(down.diff ?? '', /light/)
       assert.equal(await readFile(file, 'utf8'), edited)
@@ -122,7 +120,6 @@ describe('claude statusline setup', () => {
       assert.equal((await claudeStatusline.plan(ctx(h))).status, 'enabled')
     })
     await withFakeHome(async (h) => {
-      // What an older sideby left: the wrapped file without refreshInterval, and a backup naming it.
       const old = ORIGINAL.replace(
         '"bash ~/.claude/statusline-command.sh"',
         JSON.stringify(wrapCommand('bash ~/.claude/statusline-command.sh')),

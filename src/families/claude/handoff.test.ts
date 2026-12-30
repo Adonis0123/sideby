@@ -1,4 +1,3 @@
-// Claude Code in a Handoff (spec §3.17): arguments for the next session, eligibility, hooks and the fallback Brief.
 import assert from 'node:assert/strict'
 import { readFile, stat } from 'node:fs/promises'
 import { describe, it } from 'node:test'

@@ -1,6 +1,3 @@
-// Doctor history: the latest result per Account (and per Family for Family-level findings), kept in
-// sideby's state directory so the Panel can tell "healthy" from "not checked". A run only replaces what
-// it covered, so checking one Account never makes the others look healthy.
 import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Finding } from '../types.ts'
@@ -16,13 +13,10 @@ export interface HistoryEntry {
 
 export interface DoctorHistory {
   version: 2
-  /** Latest result per Account ref; an Account absent here was never checked. */
   accounts: Record<string, HistoryEntry>
-  /** Latest Family-level findings (for example a missing Main Account), per Family id. */
   general: Record<string, HistoryEntry>
 }
 
-/** What one Doctor run covered: every Family, one Family, or one Account. */
 export type DoctorScope =
   { kind: 'all' } | { kind: 'family'; family: string } | { kind: 'account'; ref: string }
 
@@ -36,11 +30,6 @@ function inScope(scope: DoctorScope, ref: string): boolean {
   return ref === scope.ref
 }
 
-/**
- * Pure merge: Accounts inside the scope are replaced by this run (and dropped when the run no longer
- * reports them: deleted, ignored, no longer an Account); Accounts outside the scope are kept. Family-level
- * findings are replaced for every Family the run touched, even with an empty list.
- */
 export function mergeDoctorHistory(
   prev: DoctorHistory | undefined,
   report: DoctorReport,
@@ -69,12 +58,10 @@ export function mergeDoctorHistory(
   return { version: 2, accounts, general }
 }
 
-/** Every finding in the history, Family-level first. */
 export function historyFindings(h: DoctorHistory): StoredFinding[] {
   return [...Object.values(h.general), ...Object.values(h.accounts)].flatMap((e) => e.findings)
 }
 
-/** Older formats (without per-Account entries) count as no history. */
 export async function readDoctorHistory(stateDir: string): Promise<DoctorHistory | undefined> {
   try {
     const data = JSON.parse(await readFile(join(stateDir, FILE), 'utf8')) as Partial<DoctorHistory>
@@ -86,12 +73,9 @@ export async function readDoctorHistory(stateDir: string): Promise<DoctorHistory
   }
 }
 
-/** Best effort: recording a check never fails the check itself. */
 export async function writeDoctorHistory(stateDir: string, history: DoctorHistory): Promise<void> {
   try {
     await mkdir(stateDir, { recursive: true, mode: 0o700 })
     await writeFileAtomic(join(stateDir, FILE), `${JSON.stringify(history, null, 2)}\n`)
-  } catch {
-    // ignore
-  }
+  } catch {}
 }

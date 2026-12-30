@@ -1,4 +1,3 @@
-// Orca tabs for the Sessions page: which Live Session runs in which Orca terminal, with a fake Orca only.
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { type OrcaDeps, orcaHandles, orcaTabs } from './orca.ts'
@@ -29,7 +28,6 @@ describe('orca tabs', () => {
     assert.equal((await orcaHandles(fake(new Error('Orca is not installed')).deps)).size, 0)
     assert.equal((await orcaHandles(fake('not json').deps)).size, 0)
     assert.equal((await orcaHandles(fake(JSON.stringify({ ok: false, error: {} })).deps)).size, 0)
-    // Only an explicit success counts: no `ok`, a failing exit or a list that is not one gives no handles.
     const one = [{ handle: 'a' }]
     assert.equal((await orcaHandles(fake(JSON.stringify({ result: { terminals: one } })).deps)).size, 0)
     assert.equal((await orcaHandles(fake(listOf(one), {}, 1).deps)).size, 0)

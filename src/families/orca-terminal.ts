@@ -22,12 +22,6 @@ const TAB = 'its terminal tab'
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
-/**
- * Delivers through the Orca terminal the target runs in, or answers with a paste. `noChannel` is the Family's plain
- * reason for a target outside Orca. Delivery runs only when the target's own process names a terminal handle that no
- * other listed session shares (a Host started inside another agent's terminal inherits its handle), Orca still lists
- * it, the process is the one listed, and the sender is a verified Orca terminal or Chat other than that terminal.
- */
 export async function deliverOrcaTerminal(req: DeliveryRequest, noChannel: string): Promise<Delivery> {
   const { rt, to, pid, procs, deps } = req
   const paste = (note: string): Delivery => ({ status: 'paste-needed', note })

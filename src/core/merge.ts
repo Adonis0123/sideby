@@ -37,10 +37,7 @@ import {
 } from './merge-fold.ts'
 import { planRemoveAccount, quotaCaches, type RemoveBlockCode, type RemoveDeps } from './remove.ts'
 
-/**
- * ADR-0144: what a Claude Code folder keeps per session, so what a merge brings over (read from Claude Code 2.1.358 on
- * 2026-12-27; `todos` from earlier versions). Everything else stays in the folder and goes to the trash with it.
- */
+/** WHY: what Claude Code 2.1.358 keeps per session (`todos`: earlier versions); the rest is trashed. */
 export const MERGE_ENTRIES = ['projects', 'file-history', 'tasks', 'todos', 'plans', 'session-env'] as const
 
 export type MergeBlockCode =
@@ -68,11 +65,6 @@ export class MergeError extends UserError {
   }
 }
 
-/**
- * ADR-0144: what in sideby's config names the folder and will name the Main Account instead: the short commands that
- * start it, config `ask.account`, its pin, its place in a Handoff Order, and `handoff.crossOrganization`, which lets an
- * Account take over from one of another organization.
- */
 export interface MergeRepoint {
   aliases: string[]
   ask: boolean
@@ -81,15 +73,7 @@ export interface MergeRepoint {
   crossOrganization: boolean
 }
 
-/**
- * ADR-0144: the plan. `into` is the Main Account everything goes into; `sessions` counts the transcripts
- * (`projects/<project>/<id>.jsonl`) and `projects` the Projects that hold them; `memory` the memory files of its own
- * and how many Projects have some; `otherFiles` every other file it brings (subagent records, checkpoints, plans,
- * task lists); `configCleanup` what `sideby remove` cleans once the folder is gone. `ownSettings` names what it has of its
- * own (not links to shared settings, not caches) that a merge does not bring over; the result names it again. `blocked` says why it cannot be
- * done, with the link met (`path`) or the Live Sessions running (`count`). `fingerprint` stands for what the user is asked
- * to confirm: which folders, and what of sideby's config would change. A merge given it refuses once that is different.
- */
+/** WHY: `fingerprint` stands for what the user confirms; a merge given it refuses once that differs. */
 export interface MergePlan {
   ref: string
   family: string
@@ -108,14 +92,6 @@ export interface MergePlan {
   blocked?: { code: MergeBlockCode; message: string; path?: string; count?: number }
 }
 
-/**
- * ADR-0144: what a merge did. `moved` counts the files now in the Main Account under their own name, `sessions` the
- * transcripts among them, `sessionsThere` the transcripts it already held, `same` all files it already held with the
- * same content; `renamed` lists the
- * files kept beside a different file of the same name; `record` is the record of this merge in sideby's state folder.
- * `notCleaned` names what of `configCleanup` (or the `record`) could not be done after the folder had left.
- * `resumed` marks a merge that finished one an earlier run had to stop; its numbers are those of the whole merge.
- */
 export interface MergeResult {
   ref: string
   family: string
@@ -138,35 +114,24 @@ export interface MergeResult {
   resumed?: boolean
 }
 
-/**
- * ADR-0144: `main` is the Family's Main Account, when it has one; `liveRuns` the Account's Live Sessions read from
- * the Host's own records, or why sideby cannot tell.
- */
 export interface MergeDeps extends RemoveDeps {
   main: Account | undefined
   liveRuns: () => Promise<LiveRuns>
-  /** Whether the folder is a Same Login of the Main Account now, read again from both. */
   stillSameLogin: () => Promise<boolean>
-  /** Every Account, to tell what a saved target such as a bare account name means. */
   accounts: readonly Account[]
   now: () => Date
-  /** Pairs of files found to have the same content, kept from the first plan to the end (`merge-fold.ts`). */
   seen: Map<string, string>
-  /** Internal, for tests: runs at each point of a merge where another program could write or sideby could be cut off. */
   step?: (at: 'planned' | 'linked' | 'folded' | 'switched' | 'checked', rel: string) => Promise<void>
 }
 
-/** ADR-0144: how `configCleanup` names the kept Quota readings (`remove.ts`). */
 const QUOTA = 'quota cache'
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 
-/** ADR-0144: a session's own transcript, `projects/<project>/<id>.jsonl`. */
 const isSession = (rel: string): boolean => /^projects\/[^/]+\/[^/]+\.jsonl$/.test(rel)
 
 const within = (a: string, b: string) => `${a}/`.startsWith(`${b}/`)
 
-/** ADR-0144: how many sessions, memory files and other files a pass went through. */
 function countOf(pass: FoldPass) {
   const all = [
     ...pass.placed,
@@ -204,13 +169,11 @@ async function entriesOf(own: string, mainReal: string): Promise<string[]> {
   return out
 }
 
-/** ADR-0144: a folder that would go to the trash, by its real path. */
 interface Root {
   path: string
   st: Stats
 }
 
-/** ADR-0144: whether finding `p` goes through one of `roots` at any step, links on the way included. */
 async function goesThrough(p: string, roots: readonly Root[]): Promise<boolean> {
   const steps = (x: string) => x.split('/').filter((part) => part && part !== '.')
   let todo = steps(resolve(p))
@@ -237,7 +200,6 @@ async function goesThrough(p: string, roots: readonly Root[]): Promise<boolean> 
   return false
 }
 
-/** ADR-0144: what a user may have set up in an Account folder; usually links to the Main Account's. */
 const SETTINGS: readonly string[] = [...LINKED, 'agents', 'rules', 'output-styles']
 
 /**
@@ -247,10 +209,6 @@ const SETTINGS: readonly string[] = [...LINKED, 'agents', 'rules', 'output-style
 const ITS_OWN =
   /^(\.(claude\.json.*|credentials\.json|DS_Store|last-.*)|.*\.bak([.-].*)?|history\.jsonl|proxy\.env|cache|chrome|daemon(\.log)?|debug|ide|jobs|logs|sessions|shell-snapshots|statsig|telemetry|paste-cache|usage-data|(mcp-needs-auth-cache|policy-limits|remote-settings|stats-cache)\..*)$/
 
-/**
- * ADR-0144: what the folder has of its own that a merge does not bring over (not links to shared settings), so that
- * only the trash has it afterwards.
- */
 async function ownSettingsOf(dir: string): Promise<string[]> {
   const out: string[] = []
   for (const e of (await readdir(dir, { withFileTypes: true })).sort((a, b) => (a.name < b.name ? -1 : 1))) {
@@ -264,7 +222,6 @@ async function ownSettingsOf(dir: string): Promise<string[]> {
 /** WHY: only these stop a merge that is under way; a file Claude Code makes for itself meanwhile must not. */
 const settingsIn = (names: readonly string[] = []) => names.filter((x) => SETTINGS.includes(x))
 
-/** ADR-0144: how many entries sideby looks at for links before it says it cannot tell. */
 const MAX_LOOKED_AT = 500_000
 
 /** ADR-0144: what a folder held when it was read, by its mark, so it is read again only when it changed. */
@@ -357,7 +314,6 @@ async function wouldLose(deps: MergeDeps, mainReal: string, known: LinkScan): Pr
 // WHY: a file system may give a new folder the number of one that is gone, but not its time of birth too.
 const idOf = (st: Stats) => `${st.dev}:${st.ino}:${st.birthtimeMs}`
 
-/** ADR-0144: whether a saved target (a full ref or a bare account name) means this Account, as a start reads it. */
 const meaning =
   (deps: Pick<MergeDeps, 'account' | 'accounts'>) =>
   (target: string): boolean => {
@@ -413,7 +369,6 @@ interface Folders {
   scan: LinkScan
 }
 
-/** ADR-0144: what a merge would do, and the reason it would not; reads only, writes nothing. */
 export const planMergeAccount = async (deps: MergeDeps): Promise<MergePlan> => (await planOf(deps)).plan
 
 async function planOf(deps: MergeDeps): Promise<{ plan: MergePlan; folders?: Folders }> {
@@ -661,14 +616,12 @@ export async function takeMergeLock(stateDir: string): Promise<ReleaseLock> {
   )
 }
 
-/** ADR-0144: what the user confirmed is no longer what the merge would do. */
 export const changedSince = (ref: string) =>
   new MergeError(
     'merge-changed',
     `Something changed since you saw the plan (a folder, or what sideby's config names), so nothing was changed. Run \`sideby merge ${ref}\` to see the plan as it is now.`,
   )
 
-/** ADR-0144: how often a merge goes through the folder before it says that files keep changing. */
 const MAX_PASSES = 5
 
 /**
@@ -728,7 +681,6 @@ export async function applyMergeAccount(deps: MergeDeps, confirmed?: string): Pr
   let pass = noPass()
   let last = pass
   let wrote = false
-  /** Puts what the pass did on record; one that did not finish counts too. */
   const note = () => {
     record.placed = unionOf(record.placed, pass.placed)
     record.same = unionOf(record.same, pass.same)
@@ -831,7 +783,6 @@ export async function applyMergeAccount(deps: MergeDeps, confirmed?: string): Pr
   }
   const changing = (path?: string) =>
     stop(path ? `${path} keeps changing` : `Files in ${account.dir} or ${main.dir} keep changing`)
-  /** Goes through the folder until a pass has nothing left to do; answers the entries it went through. */
   const fold = async (): Promise<string[]> => {
     for (let n = 0; n < MAX_PASSES; n++) {
       await ready()

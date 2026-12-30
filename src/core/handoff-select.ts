@@ -1,5 +1,3 @@
-// Which Account an Auto Handoff moves on to (spec §3.17 "选号"). Pure: the Runtime gathers every Account's login,
-// Quota and identity, this decides. Each Account's state and the pressure ranking come from `planHandoff` (§3.13).
 import type { Account, AccountIdentity, LoginProblem, LoginState, QuotaResult } from '../types.ts'
 import type { HandoffSettings } from './config.ts'
 import { type HandoffEntry, loginGone, type PickRecord, planHandoff } from './handoff.ts'
@@ -12,25 +10,17 @@ export interface SelectCandidate {
   isMain: boolean
   kind: Account['kind']
   login: LoginState | 'not-needed'
-  /** Its Expired Login (ADR-0071): such an Account never takes over. */
   loginProblem?: LoginProblem
   quota: QuotaResult
-  /** The model the next session would run there, when its arguments name one (ADR-0145). */
   model?: string
   identity?: AccountIdentity
-  /** The other Accounts of its Same Login (spec §3.21); they share its Quota. */
   sameLogin?: readonly string[]
-  /** Whether the Account's Host is on PATH. */
   installed: boolean
-  /** Whether its Family can start as the next Account (has `handoff`, and the run would be eligible). */
   receive: boolean
-  /** A session stopped at the limit continues by itself at the reset (`FamilyHandoff.resumesAtReset`); set for the origin. */
   resumesAtReset?: boolean
-  /** Its own Live Sessions now; a Family's ranking sums them over each Same Login (ADR-0083). */
   liveSessions?: number
 }
 
-/** An Account the Handoff Order lists that was left out, and why (spec §3.21). */
 export interface SkippedAccount {
   ref: string
   reason: string
@@ -46,16 +36,11 @@ export type HandoffDecision =
       skipped?: SkippedAccount[]
     }
 
-/**
- * An Account this chain already used: its ref, or its hop as `chain.json` keeps it, with the Quota window that made it
- * hand over (`ChainHop.window`).
- */
 export type UsedAccount =
   | string
   | {
       ref: string
       window?: { resetsAt: string }
-      /** When the hop began, as `chain.json` keeps it. */
       startedAt?: string
       /**
        * Set by the Runtime: a Limit Reset the user confirmed was spent for this Account after the hop began, and the
@@ -64,30 +49,17 @@ export type UsedAccount =
       resetUsed?: boolean
     }
 
-/** What an automatic handoff does with the Accounts this chain already used (spec §3.17 "选号" 3, ADR-0060). */
 export interface UsedRule {
-  /** Left out: the origin, a bare ref, and an Account whose latest hop handed over for a window that has not reset. */
   out: Set<string>
-  /**
-   * Back only when its own Quota data shows it ready: its latest hop recorded no window (a manual handoff, an older
-   * chain), or it handed over for a window that has not reset by itself but a Limit Reset was spent for it since.
-   */
   ifReady: Set<string>
 }
 
-/**
- * Sorts the Accounts this chain used by their latest hop: one that handed over for a Quota window that has reset by
- * `now` may take over again like any other, one with no recorded window, or one a Limit Reset was spent for since
- * (`resetUsed`), only when it is `ready`, the rest stay out.
- * A bare ref stays out, and so does the origin.
- */
 export function stillUsed(origin: string, used: readonly UsedAccount[], now: Date): UsedRule {
   const latest = new Map<string, 'out' | 'back' | 'ifReady'>()
   for (const u of used) {
     if (typeof u === 'string') latest.set(u, 'out')
     else if (u.window === undefined) latest.set(u.ref, 'ifReady')
     else if (windowReset(u.window.resetsAt, now)) latest.set(u.ref, 'back')
-    // A confirmed Limit Reset may have emptied the window early: its Quota, read after the spend, decides.
     else latest.set(u.ref, u.resetUsed ? 'ifReady' : 'out')
   }
   latest.set(origin, 'out')
@@ -97,18 +69,12 @@ export function stillUsed(origin: string, used: readonly UsedAccount[], now: Dat
 
 const domain = (email: string) => email.slice(email.lastIndexOf('@') + 1).toLowerCase()
 
-/** Organizations when both have one, else email domains when both have one, else the same. */
 export function sameOrganization(a?: AccountIdentity, b?: AccountIdentity): boolean {
   if (a?.org && b?.org) return a.org.toLowerCase() === b.org.toLowerCase()
   if (a?.email && b?.email) return domain(a.email) === domain(b.email)
   return true
 }
 
-/**
- * The latest reset of the origin's full windows, when they all reset in time to wait. Full means at the threshold;
- * `ahead` also counts the fullest window once it is past `prepareAt`, since it answers what happens when that window
- * reaches the threshold (spec §3.17 "选号" 1: plan.json and the Panel, decided before the moment comes).
- */
 function waitUntil(
   origin: SelectCandidate,
   s: HandoffSettings,
@@ -135,16 +101,11 @@ function waitUntil(
   return new Date(last).toISOString()
 }
 
-/**
- * One candidate's §3.13 state; API accounts are pickable here, as the last resort. An Account with a window at or
- * above its Takeover Limit counts as full, so the next Account starts with room to work (spec §3.17 "接力规则").
- */
 function stateOf(c: SelectCandidate, s: HandoffSettings, now: Date): HandoffEntry {
   return planHandoff(c.family, [c], now, { includeApi: true, limits: takeoverLimits(s.threshold) })
     .accounts[0]!
 }
 
-/** Families in the order `otherFamilies` tries them: `familyOrder` first, then the rest as the candidates come. */
 function familiesInOrder(s: HandoffSettings, candidates: readonly SelectCandidate[]): string[] {
   const seen = [...new Set(candidates.map((c) => c.family))]
   return [...new Set([...s.familyOrder.filter((f) => seen.includes(f)), ...seen])]
@@ -154,26 +115,14 @@ export function selectNext(input: {
   origin: SelectCandidate
   candidates: readonly SelectCandidate[]
   settings: HandoffSettings
-  /** Short command → Account ref, so lists may name either. */
   aliases: Readonly<Record<string, string>>
-  /**
-   * Accounts this chain already used, the origin included; one whose window has reset since may come back, and one
-   * whose hop recorded no window when its Quota shows it ready.
-   */
   used: readonly UsedAccount[]
   now: Date
-  /** Decide now what happens when the origin's fullest window reaches the threshold (see `waitUntil`). */
   ahead?: boolean
-  /**
-   * `sideby handoff ready --to`: the only candidate, which may be an Account this chain already used (handing back to
-   * an Account whose Quota came back); every other rule still applies.
-   */
   to?: string
   /** The user asked to hand over (`sideby handoff ready`): never wait for a reset (ADR-0018). */
   manual?: boolean
-  /** ADR-0158: the origin's sign-in is gone. */
   loginLost?: boolean
-  /** Pick Records: the unexpired ones count as Live Sessions of their login when ranking (ADR-0083). */
   picks?: readonly PickRecord[]
 }): HandoffDecision {
   const { origin, settings: s, now } = input
@@ -204,8 +153,6 @@ export function selectNext(input: {
   if (family?.policy === 'order') {
     list = family.order.map(refOf).flatMap((r) => (byRef.has(r) ? [byRef.get(r)!] : []))
   } else {
-    // The Family by §3.13's ranking; with `otherFamilies`, every other Family's subscriptions the same way, Family by
-    // Family; API accounts last, the origin's Family first (spec §3.17 "接力规则").
     const families = familiesInOrder(s, input.candidates).filter((f) => f !== origin.family)
     const ranked = [origin.family, ...families].map((f) => ({ f, list: rank(f) }))
     list = [
@@ -221,7 +168,6 @@ export function selectNext(input: {
   const skipped: SkippedAccount[] = list
     .filter((c) => sameLogin.has(c.ref))
     .map((c) => ({ ref: c.ref, reason: `same login as ${origin.ref}, so it shares the same quota` }))
-  // An Expired Login cannot start a session, so it never takes over (ADR-0071).
   const expired = (c: SelectCandidate) => loginGone(c.loginProblem)
   for (const c of list)
     if (expired(c) && !sameLogin.has(c.ref) && c.ref !== origin.ref)
@@ -229,11 +175,8 @@ export function selectNext(input: {
         ref: c.ref,
         reason: `its sign-in has expired; run \`sideby login ${c.ref}\` to use it again`,
       })
-  // A used Account with no recorded window comes back only on Quota data that shows it ready: not on a guess
-  // (`unknown`, an API account). It is still counted while full, so its reset can be named.
   const unsure = (c: SelectCandidate) =>
     used.ifReady.has(c.ref) && !['ready', 'full', 'logged-out'].includes(stateOf(c, s, now).state)
-  // Could take over if the settings allowed it: another login, its Host installed and able to receive.
   const couldTake = (c: SelectCandidate) =>
     !sameLogin.has(c.ref) && !expired(c) && !used.out.has(c.ref) && !unsure(c) && c.installed && c.receive
   const allows = (c: SelectCandidate) =>
@@ -258,8 +201,6 @@ export function selectNext(input: {
   const full = states
     .filter(({ e }) => e.state === 'full' && e.resetsAt)
     .sort((a, b) => Date.parse(a.e.resetsAt!) - Date.parse(b.e.resetsAt!))[0]
-  // Say what the user could allow, so "none" is never a dead end; only settings that would bring in an account
-  // that can really take over.
   const notAllowed = [
     !s.sameFamily &&
     list.some((c) => c.family === origin.family && c.kind !== 'api' && c.ref !== origin.ref && couldTake(c))
@@ -285,7 +226,6 @@ export function selectNext(input: {
   }
 }
 
-/** Why `target` may not take over from `origin`, or null when it may; the same rules as `selectNext` but `used`. */
 function refusal(
   origin: SelectCandidate,
   target: SelectCandidate,

@@ -1,5 +1,3 @@
-// Runs `sideby plugins check`'s rules over every built-in Family (spec §3.28), so a built-in passes the same bar a
-// contributed plugin must. CI runs it after `pnpm check`; exit 1 lists each problem with its fix.
 import { stat } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { BUILTIN_PLUGINS } from '../src/families/index.ts'

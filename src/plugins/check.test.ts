@@ -6,7 +6,6 @@ import { diffSnapshots, type FakeHome, snapshot, withFakeHome } from '../../test
 import { checkPlugin, type PluginCheckResult } from './check.ts'
 import { scaffoldPlugin, TODO_MARK } from './scaffold.ts'
 
-/** A scaffold with every TODO line removed: its placeholder values are already fake. */
 async function filled(h: FakeHome, id = 'mytool'): Promise<string> {
   const { dir } = await scaffoldPlugin({ id, dir: h.path('plugins') })
   for (const name of ['index.ts', 'index.test.ts']) {
@@ -117,7 +116,6 @@ describe('checkPlugin', () => {
       assert.equal(r.plugin, 'mytool')
       await assert.rejects(stat(marker), 'the plugin was never loaded')
       assert.deepEqual(diffSnapshots(before, await snapshot(dir)), [], 'nothing was copied or chmod-ed')
-      // The static checks still run.
       await edit(dir, 'const plugin', `const sample = '${`sk-${'a1B2'.repeat(6)}`}'\nconst plugin`)
       assert.deepEqual(codes(await checkPlugin({ dir })), ['leak.token', 'trust'])
     })

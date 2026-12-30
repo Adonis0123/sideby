@@ -39,7 +39,6 @@ const ctxOf = (h: FakeHome, accounts: Account[]): TrustContext => ({
 })
 const now = new Date('2026-11-18T10:00:00.000Z')
 
-/** A `.claude.json` as Claude Code writes it: a login, settings, and a `projects` map. */
 const claudeJson = (projects: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
   `${JSON.stringify(
     {
@@ -53,7 +52,6 @@ const claudeJson = (projects: Record<string, unknown>, extra: Record<string, unk
     2,
   )}\n`
 
-/** Main and work, each with `.claude.json`; main trusts `trusted` (paths under HOME). */
 async function twoAccounts(h: FakeHome, trusted: string[], workProjects: Record<string, unknown> = {}) {
   const main = acct(h, 'main')
   const work = acct(h, 'work')
@@ -72,14 +70,12 @@ async function twoAccounts(h: FakeHome, trusted: string[], workProjects: Record<
   return { main, work, ctx: ctxOf(h, [main, work]) }
 }
 
-/** What changed outside sideby's own state folder. */
 const hostChanges = (before: Map<string, string>, after: Map<string, string>) =>
   diffSnapshots(before, after).filter((p) => p !== '.local' && !p.startsWith('.local/'))
 
 const projectsOf = async (file: string) =>
   (JSON.parse(await readFile(file, 'utf8')) as { projects: Record<string, unknown> }).projects
 
-/** A main checkout at `code/repo` and its linked worktree at `code/repo-wt`, laid out as `git worktree add` does. */
 async function worktree(h: FakeHome, opts: { backTo?: string } = {}) {
   await h.mkdir('code/repo/.git/worktrees/wt')
   await h.mkdir('code/repo/src')
@@ -141,7 +137,6 @@ describe('carryTrust', () => {
       const r = await carryTrust(ctx, work, h.path('code/app/sub'), { now })
       assert.deepEqual(r, { status: 'carried', key: h.path('code/app'), from: 'claude:main' })
       assert.deepEqual(hostChanges(before, await snapshot(h.home)), ['.claude-work/.claude.json'])
-      // Every other key and its order is kept, and the new entry is only the field.
       assert.equal(
         await readFile(file, 'utf8'),
         claudeJson({
@@ -168,7 +163,6 @@ describe('carryTrust', () => {
         carryLine(r, 'claude:work', (p) => p.replace(h.home, '~')),
         'claude:work now trusts ~/code/app, as claude:main does (claude.carryTrust; undo: sideby trust undo)',
       )
-      // The second start finds it trusted and writes nothing.
       assert.deepEqual(await carryTrust(ctx, work, h.path('code/app/sub'), { now }), { status: 'already' })
     })
   })
@@ -225,7 +219,6 @@ describe('carryTrust', () => {
   })
 
   describe('writes nothing', () => {
-    // Only sideby's own state folder (its lock, its records) may change.
     const unchanged = async (h: FakeHome, what: string, fn: () => Promise<unknown>) => {
       const before = await snapshot(h.home)
       const r = await fn()
@@ -377,7 +370,6 @@ describe('reading trust', () => {
       const { main, ctx } = await twoAccounts(h, [h.path('code/app')])
       const read = await readTrustKeys(claudeJsonOf(main))
       assert.deepEqual(read, { status: 'ok', keys: new Set([h.path('code/app'), h.path('elsewhere')]) })
-      // `sideby trust` shows only booleans for the folder asked about, never another projects key or value.
       const st = await trustStatus(ctx, true, h.path('code/app'))
       const text = JSON.stringify(st)
       assert.ok(!text.includes(MARKER) && !text.includes('me@example.com'))
@@ -386,7 +378,6 @@ describe('reading trust', () => {
         { ref: 'claude:main', trusts: true },
         { ref: 'claude:work', trusts: false, carryFrom: 'claude:main' },
       ])
-      // Off, nothing of .claude.json is read.
       assert.deepEqual(await trustStatus(ctx, false, h.path('code/app')), { on: false, carried: [] })
     })
   })
@@ -404,7 +395,6 @@ describe('undoCarries', () => {
       const original = await readFile(file, 'utf8')
       for (const d of ['a', 'b', 'c', 'd'])
         assert.equal((await carryTrust(ctx, work, k(d), { now })).status, 'carried')
-      // Since then: Claude Code used b (added its own fields), the user un-trusted c by hand.
       const p = await projectsOf(file)
       p[k('b')] = { hasTrustDialogAccepted: true, lastCost: 2 }
       p[k('c')] = { hasTrustDialogAccepted: false }
@@ -433,7 +423,6 @@ describe('undoCarries', () => {
       })
       assert.deepEqual(await readCarries(stateDir(h)), [])
       assert.deepEqual(await undoCarries(stateDir(h), { apply: true }), [])
-      // With nothing changed in between, the file comes back byte for byte.
       await writeFile(file, original)
       await carryTrust(ctx, work, k('a'), { now })
       await undoCarries(stateDir(h), { apply: true })
@@ -450,7 +439,6 @@ describe('undoCarries', () => {
       await carryTrust(ctx, work, ka, { now })
       await carryTrust(ctx, work, kb, { now })
       const second = (await readCarries(stateDir(h))).find((c) => c.key === kb)!
-      // While the first is undone, a Launch carries b anew: its record replaces the one the undo listed.
       const newer = { ...JSON.parse(await readFile(second.record, 'utf8')), at: '2026-11-18T11:00:00.000Z' }
       const done = await undoCarries(stateDir(h), {
         apply: true,
@@ -517,7 +505,6 @@ describe('undoCarries', () => {
       const key = h.path('code/app')
       const { work, ctx } = await twoAccounts(h, [key])
       await carryTrust(ctx, work, key, { now })
-      // Since then the work folder was replaced by a link to another account that trusts the same folder itself.
       await h.write(
         '.claude-other/.claude.json',
         claudeJson({ [key]: { hasTrustDialogAccepted: true } }),
@@ -593,13 +580,11 @@ describe('undoCarries', () => {
       const { work, ctx } = await twoAccounts(h, [key])
       const file = claudeJsonOf(work)
       await carryTrust(ctx, work, key, { now })
-      // The user turns it off by hand; the next Launch carries it again, but its record cannot be written.
       const p = await projectsOf(file)
       p[key] = { hasTrustDialogAccepted: false }
       const obj = JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>
       await writeFile(file, `${JSON.stringify({ ...obj, projects: p }, null, 2)}\n`)
       const [old] = await readCarries(stateDir(h))
-      // A folder where the new record goes makes its write fail.
       const r = await carryTrust(ctx, work, key, {
         now,
         hooks: { afterRead: async () => void (await mkdir(old!.record)) },
@@ -659,7 +644,6 @@ describe('undoCarries', () => {
       p[key] = { hasTrustDialogAccepted: false }
       const obj = JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>
       await writeFile(file, `${JSON.stringify({ ...obj, projects: p }, null, 2)}\n`)
-      // The next Launch finds the file unreadable: nothing may change, and the earlier record must stay.
       await chmod(file, 0o000)
       try {
         assert.equal((await carryTrust(ctx, work, key, { now })).status, 'skipped', 'target unreadable')

@@ -75,8 +75,6 @@ describe('statusline-tap', () => {
     })
   })
 
-  // Several sessions of one Account write one cache; each reports the Quota of its own last request.
-  // An hour from now, so the windows these tests report have not reset yet.
   const T = Math.floor(Date.now() / 1000) + 3600
   const reading = (five: [number, number], seven?: [number, number], session?: string) =>
     JSON.stringify({
@@ -99,7 +97,6 @@ describe('statusline-tap', () => {
       const r = await tap([], h.env, reading([90, T], undefined, 'idle'))
       assert.equal(r.stdout, '5h 20%\n')
       assert.equal(await readFile(cacheFile(h, 'main'), 'utf8'), before)
-      // The idle session's next request is fresh again, whatever its numbers.
       await tap([], h.env, reading([21, T], undefined, 'idle'))
       assert.deepEqual(await fiveHour(h), {
         label: '5h',

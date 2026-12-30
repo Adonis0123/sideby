@@ -1,4 +1,3 @@
-// Pending Decisions (spec §3.37): one file each (folder 700, files 600), kept until marked done, deleted 30 days after.
 import assert from 'node:assert/strict'
 import { chmod, readdir, readFile, stat, symlink } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -111,7 +110,6 @@ describe('Pending Decisions', () => {
       const c = await addPendingDecision(dir, { kind: 'deferred', family: 'claude', text: 'c' }, at(1, 3))
       const [doneA] = await markPendingDone(dir, a.id.slice(0, 10), at(2, 0))
       assert.equal(doneA?.doneAt, at(2, 0).toISOString())
-      // One done already is not marked again, so an Undo of this call would not open it.
       assert.deepEqual(await markPendingDone(dir, a.id, at(2, 0)), [])
       assert.deepEqual(
         (await listPendingDecisions(dir, { now: at(2, 1) })).map((d) => d.id),
@@ -120,7 +118,6 @@ describe('Pending Decisions', () => {
       assert.equal((await markPendingDone(dir, 'all', at(3, 0))).length, 2)
       assert.equal((await listPendingDecisions(dir, { now: at(3, 1) })).length, 0)
       assert.equal((await listPendingDecisions(dir, { all: true, now: at(3, 1) })).length, 3)
-      // a was marked on the 2nd: gone after 30 days; b and c (the 3rd) stay one more day.
       const later = new Date(at(2, 0).getTime() + 30 * 24 * 60 * 60 * 1000 + 1000)
       assert.deepEqual(
         (await listPendingDecisions(dir, { all: true, now: later })).map((d) => d.id),
@@ -141,7 +138,6 @@ describe('Pending Decisions', () => {
         ),
       )
       await markPendingDone(dir, a!.id, at(2, 0))
-      // a is done already: the list marks b only, and a keeps the time it was marked.
       const marked = await markPendingDone(dir, [a!.id, b!.id, 'not-there'], at(3, 0))
       assert.deepEqual(
         marked.map((d) => d.id),
@@ -151,7 +147,6 @@ describe('Pending Decisions', () => {
       assert.equal(all.find((d) => d.id === a!.id)?.doneAt, at(2, 0).toISOString())
       assert.deepEqual(await markPendingDone(dir, [a!.id, b!.id], at(4, 0)), [])
       await assert.rejects(markPendingDone(dir, ['nope']), /pending --all/)
-      // Reopening: c is open already, so only a and b come back.
       const reopened = await reopenPendingDecisions(dir, [a!.id, b!.id, c!.id])
       assert.deepEqual(reopened.map((d) => d.id).sort(), [a!.id, b!.id].sort())
       assert.ok(reopened.every((d) => d.doneAt === undefined))
@@ -169,7 +164,6 @@ describe('Pending Decisions', () => {
         { kind: 'question', family: 'claude', text: 'Should I deploy the site now?' },
         at(1, 1),
       )
-      // No summary yet: keeping one writes none, as only a full listing knows every state.
       assert.equal(await readPendingSummary(dir), undefined)
       const rows = (await listPendingDecisions(dir, { now: at(1, 2) })).map((d) => ({
         ...d,
@@ -199,7 +193,6 @@ describe('Pending Decisions', () => {
       assert.deepEqual(await markPendingSeen(dir, [ask.id], true, at(2, 1)), [])
       sum = await readPendingSummary(dir)
       assert.deepEqual([sum?.open, sum?.urgent, sum?.unseen], [3, 2, 1])
-      // Seen stays open, and a done one keeps its seen mark through done and reopen.
       assert.equal((await listPendingDecisions(dir, { now: at(2, 2) })).length, 3)
       await markPendingDone(dir, [ask.id], at(3, 0))
       sum = await readPendingSummary(dir)
@@ -208,7 +201,6 @@ describe('Pending Decisions', () => {
       const back = (await listPendingDecisions(dir, { now: at(3, 1) })).find((d) => d.id === ask.id)
       assert.equal(back?.seenAt, at(2, 0).toISOString())
       assert.equal((await readPendingSummary(dir))?.open, 3)
-      // Undo: counts again; a done one cannot be marked seen.
       assert.equal((await markPendingSeen(dir, [ask.id], false))[0]?.seenAt, undefined)
       await markPendingDone(dir, [send.id], at(4, 0))
       await assert.rejects(markPendingSeen(dir, [send.id], true), /pending --urgent/)
@@ -219,13 +211,11 @@ describe('Pending Decisions', () => {
     await withFakeHome(async (h) => {
       const dir = h.path('state')
       const input = { kind: 'deferred' as const, family: 'claude', text: 'x' }
-      // `<state>/unattended` is a link to a folder elsewhere.
       const outside = await h.mkdir('elsewhere')
       await h.mkdir('state')
       await symlink(outside, join(dir, 'unattended'))
       await assert.rejects(addPendingDecision(dir, input), /real folder you own/)
       assert.deepEqual(await readdir(outside), [])
-      // `pending` is the link, and the folder it points to holds a valid record: nothing is read from it.
       await h.write(
         'elsewhere2/abcdefgh-123456.json',
         JSON.stringify({
@@ -241,7 +231,6 @@ describe('Pending Decisions', () => {
       assert.deepEqual(await listPendingDecisions(h.path('state2'), { all: true }), [])
       await assert.rejects(addPendingDecision(h.path('state2'), input), /real folder you own/)
       assert.deepEqual(await readdir(h.path('elsewhere2')), ['abcdefgh-123456.json'])
-      // A folder group members can write to is refused too.
       await h.mkdir('state3/unattended')
       await chmod(h.path('state3/unattended'), 0o770)
       await assert.rejects(addPendingDecision(h.path('state3'), input), /real folder you own/)

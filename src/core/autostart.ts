@@ -1,8 +1,5 @@
-// Start the Panel at login (spec §3.29, ADR-0029, ADR-0055): a LaunchAgent on macOS, an XDG autostart entry on Linux,
-// and a `.vbs` in the Windows Startup folder under WSL, each running this Node and this sideby's entry with
-// `ui --background --no-open`. sideby writes, replaces or removes only a file that carries its marker; any other
-// file at that path is reported and left alone. Every program runs through `AutostartContext.exec`, so tests never
-// load a real agent.
+// WHY: only a file that carries the marker is sideby's to write or remove. Every program runs through
+// `AutostartContext.exec`, so tests never load a real agent.
 import { execFile } from 'node:child_process'
 import { mkdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir, userInfo } from 'node:os'
@@ -14,41 +11,27 @@ import { type AskLauncher, askLauncher, launcherProblem } from './terminal.ts'
 import { toUnix } from './windows-dirs.ts'
 
 export const AUTOSTART_LABEL = 'dev.sideby.panel'
-/** Present in every agent sideby writes; a file without it is someone else's. */
 export const AUTOSTART_MARKER = 'Written by `sideby autostart`'
 
-/** One LaunchAgent sideby can write: the Panel's (`autostart`) or the menu bar item's (`menubar`, ADR-0034). */
 export interface LoginAgent {
   label: string
-  /** Present in every file of this agent sideby writes; a file without it is someone else's. */
   marker: string
-  /** The sideby subcommand that turns it on and off, for messages. */
   command: string
-  /** The comment after the marker: what the agent starts. */
   comment: string
   programArguments: (l: AskLauncher) => string[]
-  /** The recorded paths that must still exist (state `stale` otherwise). */
   launcherPaths: (args: readonly string[]) => string[]
-  /** What starts at the next login when launchd could not be told now. */
   later: string
-  /** Restarted by launchd when it exits with an error (a long-running process); a clean exit stays out. */
   restartOnCrash?: boolean
-  /**
-   * Variables the agent's process gets, taken from the environment that turns it on: launchd starts jobs with only
-   * `/usr/bin:/bin:/usr/sbin:/sbin`, so Hosts installed elsewhere would not be found.
-   */
+  // WHY: launchd starts jobs with only `/usr/bin:/bin:/usr/sbin:/sbin`, where most Hosts are not found.
   environment?: (env: Env) => Record<string, string>
 }
 
 export type AutostartState = 'off' | 'on' | 'stale' | 'foreign'
 
-/** How the system starts the agent at login: launchd (macOS), an XDG autostart entry (Linux), the Windows Startup folder (WSL). */
 export type AutostartMechanism = 'launchd' | 'xdg' | 'wsl-startup'
 
-/** The Windows file name under WSL; its folder is the current Windows user's Startup folder. */
 export const WSL_STARTUP_FILE = 'sideby-panel.vbs'
 
-/** Runs a program and resolves with its exit code and output; never rejects. */
 export type AutostartExec = (
   file: string,
   args: readonly string[],
@@ -57,58 +40,37 @@ export type AutostartExec = (
 export interface AutostartContext {
   home: string
   platform?: NodeJS.Platform
-  /** The Node and sideby entry the agent should start; this process's by default. */
   launcher?: AskLauncher
   exec?: AutostartExec
   uid?: number
-  /** The home launchd reads LaunchAgents from (the login user's); `launchctl` runs only when `home` is it. */
   loginHome?: string
-  /** The environment an agent's `environment` takes its variables from; this process's by default. */
   env?: Env
-  /** Waits between launchctl calls; tests pass one that returns at once. */
   sleep?: (ms: number) => Promise<void>
-  /** On WSL, the distribution and where Windows drives are mounted; null on other Linux. Found from the environment by default. */
   wsl?: { distro: string; mount: string } | null
-  /** On WSL, the Windows Startup folder as WSL sees it; asked from `cmd.exe` by default (only for the login home). */
   startupDir?: string
 }
 
 export interface AutostartStatus {
-  /** False on a system sideby cannot start at login yet; `reason` says so. */
   supported: boolean
   reason?: string
   state: AutostartState
   path: string
-  /** How it starts at login; absent when unsupported. */
   mechanism?: AutostartMechanism
-  /** What sideby's agent starts (absent when off or foreign). */
   programArguments?: string[]
-  /** The agent starts this sideby with this Node. */
   current: boolean
-  /** Recorded paths that no longer exist (state `stale`). */
   missing?: string[]
-  /**
-   * Whether launchd holds the agent now, for an agent that keeps running (`restartOnCrash`) while it is on: false means
-   * the file is there but nothing runs it until the next login, and `sideby <command> on` starts it again. Absent when
-   * launchd cannot be asked (another HOME than the login one).
-   */
   loaded?: boolean
 }
 
 export interface AutostartPlan {
   action: 'on' | 'off'
   status: AutostartStatus
-  /** False when nothing needs to change. */
   changed: boolean
   path: string
-  /** The file `on` writes. */
   content?: string
   programArguments?: string[]
-  /** Programs run after the write (`on`) or before the removal (`off`). */
   commands: string[][]
-  /** Why it cannot be done, with what to do instead; nothing is changed then. */
   blocked?: { code: string; message: string }
-  /** Hash of the file when planned (null: none); apply refuses when it changed since. */
   hash: string | null
 }
 
@@ -117,7 +79,6 @@ export interface AutostartResult {
   state: AutostartState
   path: string
   programArguments?: string[]
-  /** launchd took the change now (false: it takes effect at the next login, `note` says why). */
   loaded: boolean
   note?: string
 }
@@ -149,10 +110,6 @@ const unxml = (s: string) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').repla
 
 export const programArgumentsFor = (l: AskLauncher) => [l.node, l.entry, 'ui', '--background', '--no-open']
 
-/**
- * The agent's file. The Panel's starts once at login, never again by itself, and outlives the job; an agent with
- * `restartOnCrash` is the long-running process itself, which launchd starts again only after a failed exit.
- */
 export function plistContent(
   args: readonly string[],
   agent: LoginAgent = PANEL_AGENT,
@@ -198,7 +155,6 @@ ${
 `
 }
 
-/** The ProgramArguments of a file sideby wrote; null when it holds none. */
 export function parseProgramArguments(content: string): string[] | null {
   const m = /<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/.exec(content)
   if (!m) return null
@@ -215,7 +171,6 @@ function wslOf(ctx: AutostartContext): { distro: string; mount: string } | null 
   return distro ? { distro, mount: '/mnt' } : null
 }
 
-/** The mechanism for this system and agent; null when there is none. Only the Panel's agent runs outside macOS. */
 export function autostartMechanism(
   ctx: AutostartContext,
   agent: LoginAgent = PANEL_AGENT,
@@ -235,10 +190,6 @@ const loginHomeOf = (ctx: AutostartContext) => {
   }
 }
 
-/**
- * The Windows Startup folder as WSL sees it, from one `cmd.exe` call. Another HOME than the login one (a demo or test
- * HOME) gets a folder inside it instead, so it never writes into the real Windows profile.
- */
 async function wslStartupDir(ctx: AutostartContext, mount: string): Promise<string | null> {
   if (ctx.startupDir) return ctx.startupDir
   if (loginHomeOf(ctx) !== ctx.home) return join(ctx.home, '.sideby-windows-startup')
@@ -251,7 +202,6 @@ async function wslStartupDir(ctx: AutostartContext, mount: string): Promise<stri
   return appData ? join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup') : null
 }
 
-/** Where the agent's file goes for this mechanism; null when Windows could not be asked. */
 async function agentFile(
   ctx: AutostartContext,
   agent: LoginAgent,
@@ -267,17 +217,15 @@ async function agentFile(
   return dir ? join(dir, WSL_STARTUP_FILE) : null
 }
 
-/** The arguments the agent records: under WSL, `--wait` keeps `wsl.exe` attached so WSL keeps the distribution up. */
+// WHY: WSL stops the distribution once no `wsl.exe` is attached; `--wait` keeps this one attached.
 const wantedArguments = (agent: LoginAgent, l: AskLauncher, mech: AutostartMechanism) =>
   mech === 'wsl-startup' ? [...agent.programArguments(l), '--wait'] : agent.programArguments(l)
 
-/** One argument of a desktop entry's `Exec` line (Desktop Entry Specification, "The Exec key"). */
 function desktopArg(a: string): string {
   const q = /^[A-Za-z0-9_/.:=+,@-]+$/.test(a) ? a : `"${a.replace(/[\\"`$]/g, (m) => `\\${m}`)}"`
   return q.replace(/%/g, '%%')
 }
 
-/** The XDG autostart entry; the `sideby-args` line keeps the arguments for status. */
 export function desktopContent(args: readonly string[], agent: LoginAgent = PANEL_AGENT): string {
   return `[Desktop Entry]
 # ${agent.marker}: ${agent.comment}. Turn it off with \`sideby ${agent.command} off\`.
@@ -292,10 +240,9 @@ X-GNOME-Autostart-enabled=true
 `
 }
 
-/** The Windows Startup script: runs `wsl.exe` with a hidden window and does not wait for it. */
 export function vbsContent(args: readonly string[], distro: string, agent: LoginAgent = PANEL_AGENT): string {
   const q = (a: string) => `""${a}""`
-  // `wsl.exe -d` does not unquote the distribution name (WSL 2.4.13 exits -1), so it goes bare; see `unsafeDistro`.
+  // WHY: `wsl.exe -d` does not unquote the distribution name (WSL 2.4.13 exits -1), so it goes bare.
   const line = `wsl.exe -d ${distro} --exec ${args.map(q).join(' ')}`
   return [
     `' ${agent.marker}: ${agent.comment.replace(/ at login$/, '')} when you sign in to Windows. Turn it off with \`sideby ${agent.command} off\`.`,
@@ -305,7 +252,6 @@ export function vbsContent(args: readonly string[], distro: string, agent: Login
   ].join('\r\n')
 }
 
-/** What a WSL Startup script cannot carry safely: a `"`, a `%`, or anything outside printable ASCII. */
 const unsafeDistro = (s: string) => !/^[A-Za-z0-9._-]+$/.test(s)
 const unsafeForVbs = (s: string) => !/^[\x20-\x7e]+$/.test(s) || /["%]/.test(s)
 
@@ -332,7 +278,6 @@ function parseArgsFor(mech: AutostartMechanism, content: string): string[] | nul
   }
 }
 
-/** What turning it on means for the user, by mechanism; used by the CLI and the Panel. */
 export function autostartWhen(mech: AutostartMechanism | undefined): string {
   if (mech === 'wsl-startup') return 'when you sign in to Windows'
   if (mech === 'xdg') return 'when your desktop session starts'
@@ -348,7 +293,6 @@ async function readAgent(path: string): Promise<string | null> {
   }
 }
 
-/** Whether a sideby agent (with the marker) is installed; reads only that one file. */
 export async function autostartInstalled(
   home: string,
   agent: LoginAgent = PANEL_AGENT,
@@ -407,7 +351,6 @@ export async function autostartStatus(
   }
 }
 
-/** Under the system's temporary folders, which are emptied without asking. */
 async function inTempDir(path: string): Promise<boolean> {
   const roots = ['/tmp/', '/private/tmp/', '/var/folders/', '/private/var/folders/']
   const t = await realpathOrNull(tmpdir())
@@ -415,7 +358,6 @@ async function inTempDir(path: string): Promise<boolean> {
   return roots.some((r) => path.startsWith(r))
 }
 
-/** Why the agent cannot start this launcher, with what to do instead; null when it can. */
 export async function autostartLauncherProblem(
   l: AskLauncher,
   command = 'autostart',
@@ -452,7 +394,6 @@ const bootout = (ctx: AutostartContext, agent: LoginAgent) => [
   `gui/${uidOf(ctx)}/${agent.label}`,
 ]
 
-/** What `on` or `off` would change; writes nothing. */
 export async function planAutostart(
   ctx: AutostartContext,
   action: 'on' | 'off',
@@ -498,8 +439,6 @@ export async function planAutostart(
   const content = contentFor(ctx, agent, mech, programArguments)
   const same = hash !== null && hash === sha256(content)
   if (!launchd) return plan({ changed: !same, content, programArguments })
-  // The file alone does not start it: launchd may have let it go (a `launchctl bootout`, a failed start), and then
-  // only loading it again brings it back.
   const loaded = !same || (status.loaded ?? (await agentLoaded(ctx, agent)))
   return plan({
     changed: !same || !loaded,
@@ -513,7 +452,6 @@ export async function planAutostart(
   })
 }
 
-/** Whether launchd holds the agent now; asks only for the login home, and counts any other HOME as loaded. */
 async function agentLoaded(ctx: AutostartContext, agent: LoginAgent): Promise<boolean> {
   if (launchctlNote(ctx)) return true
   const r = await (ctx.exec ?? defaultExec)('launchctl', ['print', `gui/${uidOf(ctx)}/${agent.label}`]).catch(
@@ -525,10 +463,8 @@ async function agentLoaded(ctx: AutostartContext, agent: LoginAgent): Promise<bo
 const BOOTSTRAP_RETRIES = 3
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
-/**
- * Waits, up to 10 s, until launchd no longer holds the agent: `launchctl bootout` returns while the job is still being
- * torn down, and a bootstrap then fails. (`bootout --wait` exists on newer macOS but may block for ever.)
- */
+// WHY: `launchctl bootout` returns while the job is still being torn down, and a bootstrap then fails with
+// error 5. `bootout --wait` may block for ever.
 async function untilUnloaded(ctx: AutostartContext, agent: LoginAgent): Promise<void> {
   const exec = ctx.exec ?? defaultExec
   for (let i = 0; i < 50; i++) {
@@ -538,7 +474,6 @@ async function untilUnloaded(ctx: AutostartContext, agent: LoginAgent): Promise<
   }
 }
 
-/** Whether launchctl may run: only for the login user's own LaunchAgents, never for a demo or test HOME. */
 export function launchctlNote(ctx: AutostartContext): string | null {
   let login = ctx.loginHome
   if (login === undefined)
@@ -552,7 +487,6 @@ export function launchctlNote(ctx: AutostartContext): string | null {
     : `HOME (${ctx.home}) is not your login home, so launchd was not told; it reads this file only from your login home`
 }
 
-/** Carries out a plan the user confirmed. Refuses, changing nothing, when the file changed since it was planned. */
 export async function applyAutostart(
   ctx: AutostartContext,
   plan: AutostartPlan,
@@ -576,7 +510,6 @@ export async function applyAutostart(
       },
     )
   if (plan.status.mechanism !== 'launchd') {
-    // An autostart entry or a Startup script: nothing to tell, it takes effect at the next login.
     if (plan.action === 'off') {
       await rm(path, { force: true })
       return { changed: true, state: 'off', path, loaded: false }
@@ -602,8 +535,7 @@ export async function applyAutostart(
   const note = launchctlNote(ctx)
   const run = async (cmd: string[]) => (note ? null : exec(cmd[0]!, cmd.slice(1)))
   if (plan.action === 'off') {
-    // The file goes first: bootout ends the job's whole process group, which holds this process when the menu bar
-    // item's own "Hide" runs it. Not loaded (already out, or never in) is fine: the file starts it at the next login.
+    // WHY: the file goes first: bootout ends the job's process group, which may hold this very process.
     await rm(path, { force: true })
     await run(bootout(ctx, agent))
     return { changed: true, state: 'off', path, loaded: note === null, ...(note ? { note } : {}) }
@@ -613,7 +545,6 @@ export async function applyAutostart(
     if (!note) await untilUnloaded(ctx, agent)
   }
   await mkdir(dirname(path), { recursive: true, mode: 0o755 })
-  // launchd skips an agent that others can write; 644 is what it expects.
   if (!(await writeIfUnchanged(path, plan.hash, plan.content!, 0o644)))
     throw new UserError(
       `${path} changed while sideby was writing it; nothing was changed. Run the command again`,
@@ -622,8 +553,6 @@ export async function applyAutostart(
       },
     )
   let r = await run(bootstrap(ctx, path))
-  // Error 5 (Input/output error): launchd is still tearing down the job a bootout let go (a bootout returns before it
-  // is done). Wait until it is gone and try again, a few times.
   for (let i = 0; r && r.code === 5 && i < BOOTSTRAP_RETRIES; i++) {
     await untilUnloaded(ctx, agent)
     await (ctx.sleep ?? sleep)(500)
@@ -641,10 +570,6 @@ export async function applyAutostart(
   return result
 }
 
-/**
- * After `sideby update` or `pnpm local`: rewrites an existing sideby agent so it starts `launcher`. Never creates one,
- * never touches a foreign file, and never throws; `rewritten` says whether the file changed.
- */
 export async function refreshAutostart(
   ctx: AutostartContext,
   agent: LoginAgent = PANEL_AGENT,

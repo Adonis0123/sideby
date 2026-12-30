@@ -1,11 +1,4 @@
-// Pending Decisions by Project, and whether the user wrote in the session afterwards (spec §3.37 "按项目看",
-// ADR-0078). The CLI's `sideby unattended pending` and the Panel's Unattended page list them through `pendingOverview`.
-//
-// A Pending Decision is `replied` when the session's own record holds a message the user typed later than the decision
-// was kept: the record is found by the session id in the decision's Account (then the Family's other Accounts) and
-// read read-only with Session History's reader, which gives only what a person typed. Of each record only the times
-// of those messages are kept (per file version, in a FileMemo), never their text. Nothing is written into a Host
-// directory, no credential is read and no model is called.
+// WHY: ADR-0078. Of each session record only the times of the messages a person typed are kept, never their text.
 import { stat } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
 import {
@@ -24,35 +17,15 @@ import { type UrgentCategory, urgentCategory } from './pending-urgent.ts'
 import { hostMade, orcaInjected, PROGRESS_MARK, sidebyMessage } from './prompt-origin.ts'
 import { type PendingDecision, pendingCards } from './unattended-pending.ts'
 
-/**
- * done: marked done; replied: not marked, and the user typed in the session after it was kept (which does not tell
- * whether it was finished: the user looks before marking it done); open: not marked, and nothing typed after it.
- */
 export type PendingState = 'open' | 'replied' | 'done'
 
-/** One Pending Decision as it is listed: with its Project, its state, and when the user replied. */
 export interface PendingRow extends PendingDecision {
-  /** The Project's path (spec §3.33), or '' when the decision has no folder. */
   project: string
-  /** The Project's short name, or '' when it has none. */
   projectName: string
   state: PendingState
-  /** The first message the user typed in the session after `at` (ISO); only when `state` is `replied`. */
   repliedAt?: string
-  /**
-   * Why sideby could not tell whether the user replied: no-record, the session's record was not found; unsupported,
-   * sideby reads no session records of this Family. Only on an open decision with a session id.
-   */
   replyCheck?: 'no-record' | 'unsupported'
-  /**
-   * Only on an `open` one: what it waits for the user to allow (ADR-0125, core/pending-urgent.ts). An urgent one with
-   * `seenAt` was looked at and stays open.
-   */
   urgent?: UrgentCategory
-  /**
-   * The id of the first record of the card this one shares with other open ones (ADR-0126: same session, each within
-   * 15 minutes of the one before, or linked by `attachTo`). Display only; absent on a record alone and on a done one.
-   */
   card?: string
 }
 
@@ -67,7 +40,6 @@ export function keepSharedCards<R extends { card?: string }>(rows: readonly R[])
   })
 }
 
-/** One Project's counts, in the order the Panel lists them. */
 export interface PendingProject {
   project: string
   projectName: string
@@ -77,24 +49,13 @@ export interface PendingProject {
 }
 
 export interface PendingOverview {
-  /** In the order given (oldest first). */
   rows: PendingRow[]
   projects: PendingProject[]
 }
 
-/**
- * The times of the messages the user typed in each session record, by file version. Kept in the memo cache file with
- * the usage readers' memos (times only), so a restarted Panel does not read every record again.
- */
 const replyMemo = new FileMemo<number[]>({ name: 'pending-replies', version: 3 })
 const MEMO_SCOPE = 'pending-replies'
 
-/**
- * Marks of the notes sideby puts into a session, should a Host keep one as a message from the user: Unattended Mode's
- * reasons and wake-ups (src/unattended/hook.ts, core/unattended-retry.ts), in English and Chinese, and the Progress
- * Reminder. Claude Code keeps them as `isMeta` lines or `<task-notification>`s, which Session History's reader leaves
- * out already; these catch any Host that does not.
- */
 export const SIDEBY_NOTE_MARKS: readonly string[] = [
   "sideby's Unattended Mode is on",
   "sideby's Unattended Mode: ",
@@ -103,32 +64,20 @@ export const SIDEBY_NOTE_MARKS: readonly string[] = [
   PROGRESS_MARK,
 ]
 
-/**
- * Lines a person did not type as a reply: a slash command, a `!` shell line, a summary of an earlier conversation,
- * text Orca's orchestration typed into the terminal (`orcaInjected`), and sideby's own notes, should a Host keep one as
- * the user's: Auto Handoff's all start with `sideby: `, and the first
- * prompt of the session a task was handed to starts the same way every time (src/handoff/messages.ts).
- */
 const NOT_TYPED =
   /^\s*(?:[/!]|This session is being continued|sideby: |This task was handed over from \S+ by sideby\b)/
 
-/**
- * Whether a message Session History's reader gives as the user's counts as a reply to a Pending Decision. When unsure
- * it does not, so a decision is shown as untouched rather than as written in afterwards.
- */
 export function typedReply(text: string): boolean {
   if (!text.trim() || NOT_TYPED.test(text)) return false
   if (hostMade(text) || sidebyMessage(text) || orcaInjected(text)) return false
   return !SIDEBY_NOTE_MARKS.some((m) => text.includes(m))
 }
 
-/** The times (ms) of the messages the user typed in one session record, oldest first. */
 async function replyTimes(family: string, path: string): Promise<number[]> {
   const reader = historyReader(family)
   if (!reader) return []
   const out: number[] = []
   for await (const m of reader.messages(path)) {
-    // A person's message: Claude Code marks one `human`, and a notification or a peer's message as something else.
     if (m.role !== 'user' || !m.at || (m.origin && m.origin !== 'human') || !typedReply(m.text)) continue
     const t = Date.parse(m.at)
     if (Number.isFinite(t)) out.push(t)
@@ -136,7 +85,6 @@ async function replyTimes(family: string, path: string): Promise<number[]> {
   return out.sort((a, b) => a - b)
 }
 
-/** Lists each Account's Session records at most once per overview, however many sessions are looked up in it. */
 function recordLists(): (a: Account) => Promise<SessionRecords | undefined> {
   const listed = new Map<string, Promise<SessionRecords | undefined>>()
   return (a) => {
@@ -149,10 +97,6 @@ function recordLists(): (a: Account) => Promise<SessionRecords | undefined> {
   }
 }
 
-/**
- * The session's record: in the decision's Account first, then in the Family's other Accounts. Undefined when none has
- * it, or the session id is not of the plain form Session History accepts.
- */
 async function findRecord(
   d: PendingDecision,
   accounts: readonly Account[],
@@ -168,10 +112,6 @@ async function findRecord(
   return undefined
 }
 
-/**
- * When the user replied after each open decision of one session: the first typed message later than its `at`, or
- * undefined. The record is read only when it was written after the earliest of them.
- */
 async function sessionReplies(
   family: string,
   path: string,
@@ -190,10 +130,6 @@ async function sessionReplies(
   return out
 }
 
-/**
- * Each Pending Decision with its Project, state and reply (in the order given), and every Project's counts in the
- * order the Panel lists them. `accounts` are where session records are looked for; `stateDir` holds the memo cache.
- */
 export async function pendingOverview(opts: {
   decisions: readonly PendingDecision[]
   accounts: readonly Account[]
@@ -218,7 +154,6 @@ export async function pendingOverview(opts: {
   const check = new Map<string, PendingRow['replyCheck']>()
   if (bySession.size) {
     const store = memoStore(opts.stateDir)
-    // WHY: load and flush only the pending-replies memo shard instead of unrelated multi-MB usage/tuning shards.
     await store.ready(['pending-replies'])
     const pass = replyMemo.pass(MEMO_SCOPE)
     const recordsOf = recordLists()
@@ -269,11 +204,6 @@ export async function pendingOverview(opts: {
   return { rows, projects }
 }
 
-/**
- * The Projects a `--project` value names among `projects`, as Session History's `--project` reads one: a path
- * (absolute, or from `~`) names the Project it is, or the one it is in; a name is a short name, else the end of a
- * Project's path.
- */
 export async function pendingProjectsNamed(
   projects: readonly PendingProject[],
   name: string,

@@ -47,7 +47,6 @@ test('the kept store round-trips the Limit Resets, each window’s own time and 
     const back = await readQuotaStore(file)
     assert.deepEqual(back?.quota, answer())
     assert.deepEqual(back?.resetAsked, ['2026-11-12T09:30:00.000Z'])
-    // Every mark is kept, however many reset times the windows have: a forgotten one would be asked for again.
     const marks = Array.from({ length: 20 }, (_, i) => new Date(Date.UTC(2026, 10, 12, 9, i)).toISOString())
     const many = quotaStoreFile(h.path('.local/state/sideby'), 'codex', 'many')
     await writeQuotaStore(many, {
@@ -56,7 +55,6 @@ test('the kept store round-trips the Limit Resets, each window’s own time and 
       resetAsked: [...marks, marks[0]!],
     })
     assert.deepEqual((await readQuotaStore(many))?.resetAsked, marks)
-    // What was read back writes the same bytes again.
     const first = await readFile(file, 'utf8')
     await writeQuotaStore(file, back!)
     assert.equal(await readFile(file, 'utf8'), first)
@@ -68,7 +66,6 @@ test('only a whole count with a readable time is kept as Limit Resets, and nothi
     available: 0,
     observedAt: '2026-11-12T10:00:00.000Z',
   })
-  // A plugin's extra fields (a credit id, a title) never reach the file; an unreadable expiry is left out.
   assert.deepEqual(
     keptLimitResets({
       available: 1,
@@ -89,7 +86,6 @@ test('only a whole count with a readable time is kept as Limit Resets, and nothi
     { available: 1, observedAt: 'when' },
   ])
     assert.equal(keptLimitResets(bad), undefined)
-  // A reading without the field stays without it: absent never turns into zero.
   const { limitResets: _none, ...plain } = answer()
   assert.equal('limitResets' in keptQuota(plain), false)
 })

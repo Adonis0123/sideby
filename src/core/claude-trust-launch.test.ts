@@ -19,11 +19,9 @@ import { runWithHandoff } from './handoff-run.ts'
 
 const builtins = [{ plugin: claudePlugin, version: '0.1.0', description: '', defaultEnabled: true }]
 
-// Two logins: one login in both would make them a Same Login, and a Handoff never moves between those.
 const json = (projects: Record<string, unknown>, email: string) =>
   `${JSON.stringify({ oauthAccount: { emailAddress: email }, projects }, null, 2)}\n`
 
-/** claude:001 trusts `code/app`; claude:002 has never been asked. */
 async function setup(h: FakeHome, config: object) {
   await h.mkdir('code/app')
   await h.write(
@@ -97,7 +95,6 @@ describe('carried trust at Launch', () => {
     await withFakeHome(async (h) => {
       const seen = join(h.bin, 'seen.jsonl')
       const key = h.path('code/app')
-      // Each start records whether its account trusted the folder at that moment; the first marks itself ready.
       await fakeHost(h, 'claude', {
         sleep: 20,
         onStart: `

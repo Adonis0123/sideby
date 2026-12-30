@@ -15,7 +15,6 @@ export interface WindowsDirs {
 
 export type WindowsExec = (file: string, args: readonly string[]) => Promise<{ code: number; stdout: string }>
 
-/** A Windows drive path (`C:\Windows`) as WSL mounts it (`/mnt/c/Windows`); undefined for anything else. */
 export function toUnix(win: string, mount: string): string | undefined {
   const m = /^([A-Za-z]):\\(.*)$/.exec(win.trim())
   if (!m) return undefined
@@ -24,10 +23,6 @@ export function toUnix(win: string, mount: string): string | undefined {
 
 const memo = new Map<string, WindowsDirs>()
 
-/**
- * The current Windows user's folders, from one `cmd.exe` call, remembered for the process; null when cmd.exe does not
- * answer (WSL interop off, or no C: drive), for the caller to fall back without guessing between users.
- */
 export async function askWindowsDirs(exec: WindowsExec, mount: string): Promise<WindowsDirs | null> {
   const hit = memo.get(mount)
   if (hit) return hit

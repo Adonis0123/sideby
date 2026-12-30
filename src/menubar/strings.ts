@@ -1,5 +1,3 @@
-// The words of the Menu Bar Item (spec §3.31), in the Panel's two languages. The menu bar script draws them as given.
-
 export type MenubarLang = 'en' | 'zh'
 
 // WHY: kept in this leaf module so hotkey.ts does not import script.ts (48 KB + PNG) just for the notification name.

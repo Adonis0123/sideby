@@ -1,5 +1,3 @@
-// The running processes Live Sessions are checked against (spec §3.32). Every program sideby runs here (`ps`,
-// `lsof`) goes through LiveSessionDeps, so tests replace it and never look at the machine's real processes.
 import { spawn } from 'node:child_process'
 import { open, readdir, readFile, readlink } from 'node:fs/promises'
 import { basename, isAbsolute, relative, resolve } from 'node:path'
@@ -10,36 +8,19 @@ import type { OrcaAgentListRunner } from './orca-chat.ts'
 export interface ProcessInfo {
   pid: number
   ppid: number
-  /** When the process started, epoch milliseconds (whole seconds, as `ps` gives it). */
   startMs: number
-  /** The command line as `ps` shows it. */
   command: string
 }
 
 export interface LiveSessionDeps {
-  /** Every process of the current user, or throws when `ps` cannot run. */
   processes(signal?: AbortSignal): Promise<ProcessInfo[]>
-  /**
-   * The value of one environment variable of a running process (never any other variable); undefined when the
-   * process does not set it. Throws when the process's environment cannot be read, so a caller never takes "could
-   * not read" for "not set".
-   */
+  // WHY: throws when the environment cannot be read: undefined means "not set", which is the Main Account.
   envVar(pid: number, name: string, signal?: AbortSignal): Promise<string | undefined>
-  /** Paths of the files a process holds open (`lsof`); empty when they cannot be read. */
   openFiles(pid: number, signal?: AbortSignal): Promise<string[]>
-  /**
-   * The exact arguments of a process (after the program), where the system gives them word by word (Linux
-   * `/proc/<pid>/cmdline`); undefined where only the flattened `ps` line exists (macOS).
-   */
   argv?(pid: number, signal?: AbortSignal): Promise<string[] | undefined>
-  /** Optional runner for `orca agent list --json` in tests (ADR-0088). */
   orcaAgents?: OrcaAgentListRunner
 }
 
-/**
- * Runs a program and returns its stdout. It always settles: on a non-zero exit, on `signal`, or after `timeoutMs`
- * (it rejects at once, sends SIGTERM, and SIGKILL after `graceMs` for a program that ignores SIGTERM).
- */
 export function runProgram(
   bin: string,
   args: string[],
@@ -110,7 +91,6 @@ const LSTART_RE = /^\s*\w{3}\s+(\w{3})\s+(\d{1,2})\s+(\d{1,2}):(\d{2}):(\d{2})\s
 const PS_LINE_RE =
   /^\s*(\d+)\s+(\d+)\s+\w{3}\s+(\w{3})\s+(\d{1,2})\s+(\d{1,2}):(\d{2}):(\d{2})\s+(\d{4})\s+(.*)$/
 
-/** `Tue Oct 20 02:14:43 2026` read as UTC (`ps -o lstart` under `TZ=UTC`, Claude Code's `procStart`); NaN otherwise. */
 export function parseLstart(s: string): number {
   const m = LSTART_RE.exec(s)
   if (!m) return Number.NaN
@@ -119,7 +99,6 @@ export function parseLstart(s: string): number {
   return Date.UTC(Number(m[6]), month, Number(m[2]), Number(m[3]), Number(m[4]), Number(m[5]))
 }
 
-/** Parses `ps -Ao pid=,ppid=,lstart=,command=` output; lines it cannot read are skipped. */
 export function parsePs(out: string): ProcessInfo[] {
   const procs: ProcessInfo[] = []
   for (const line of out.split('\n')) {
@@ -135,13 +114,7 @@ export function parsePs(out: string): ProcessInfo[] {
 
 const ENV_NAME = /\s[A-Za-z_][A-Za-z0-9_]*=/g
 
-/**
- * One environment variable of a process on macOS, from two `ps` outputs of it: `argvOut` (`ps -ww -o command=`, the
- * arguments only) and `ewwOut` (`ps eww -o command=`, the same arguments followed by the environment). Only what
- * follows the exact arguments is read, so an argument such as `CODEX_HOME=/x` is never taken for the environment.
- * A value runs to the next ` NAME=`, so a path with spaces stays whole. Throws when the environment cannot be read:
- * the outputs do not match (the process changed, or one was cut off) or no environment is shown.
- */
+// WHY: reads only what follows the exact arguments, or an argument `CODEX_HOME=/x` would pass for a variable.
 export function envFromPs(argvOut: string, ewwOut: string, name: string): string | undefined {
   const argv = argvOut.replace(/\n+$/, '')
   const eww = ewwOut.replace(/\n+$/, '')
@@ -158,7 +131,6 @@ export function envFromPs(argvOut: string, ewwOut: string, name: string): string
   return env.slice(from, next ? next.index : undefined)
 }
 
-/** WHY: parses `ps -o pid=,command=` lines by PID so batched `ps` replaces per-PID spawns. */
 export function parsePsByPid(out: string): Map<number, string> {
   const byPid = new Map<number, string>()
   for (const line of out.split('\n')) {
@@ -169,7 +141,6 @@ export function parsePsByPid(out: string): Map<number, string> {
   return byPid
 }
 
-/** WHY: parses `lsof -n -P -Fpn` output by PID so one batched `lsof` replaces per-PID spawns. */
 export function parseLsofByPid(out: string): Map<number, string[]> {
   const byPid = new Map<number, string[]>()
   let current: string[] | undefined
@@ -196,7 +167,6 @@ const BATCH_PID_LIMIT = 64
 const DARWIN_SINGLE_PID_LIMIT = 32
 const OPEN_BATCH_WINDOW_MS = 2
 
-/** WHY: reads open file paths directly from `/proc/<pid>/fd` on Linux to avoid spawning `lsof`. */
 async function linuxOpenFiles(pid: number): Promise<string[] | null> {
   let names: string[]
   try {
@@ -208,7 +178,6 @@ async function linuxOpenFiles(pid: number): Promise<string[] | null> {
   return targets.filter((t) => t.startsWith('/'))
 }
 
-/** The real `ps` and `lsof`, found on `env.PATH`. */
 export function systemDeps(env: Env): LiveSessionDeps {
   const bins = new Map<string, Promise<string>>()
   const tool = (name: string): Promise<string> => {
@@ -402,7 +371,6 @@ export function systemDeps(env: Env): LiveSessionDeps {
 
   return {
     async processes(signal) {
-      // Only this user's processes; UTC and the C locale make `lstart` one fixed format to read.
       const uid = process.getuid?.()
       const who = uid === undefined ? ['-A'] : ['-U', String(uid)]
       const out = await run(
@@ -486,13 +454,11 @@ export function systemDeps(env: Env): LiveSessionDeps {
   }
 }
 
-/** What a Family's reader sees of the processes: one `ps` per listing, the rest asked per process. */
 export interface ProcessView {
   list(): Promise<ProcessInfo[]>
   get(pid: number): Promise<ProcessInfo | undefined>
   envVar(pid: number, name: string): Promise<string | undefined>
   openFiles(pid: number): Promise<string[]>
-  /** See `LiveSessionDeps.argv`. */
   argv(pid: number): Promise<string[] | undefined>
 }
 
@@ -539,7 +505,6 @@ export function processView(deps: LiveSessionDeps, signal?: AbortSignal): Proces
   }
 }
 
-/** Whether a start time a Host recorded is this process's: within 2 s, as `ps` rounds to the second. */
 export const sameStart = (proc: ProcessInfo, recordedMs: number): boolean =>
   Math.abs(proc.startMs - recordedMs) <= 2000
 
@@ -550,10 +515,6 @@ const stripJsExt = (s: string): string => {
   return s
 }
 
-/**
- * Whether a command line runs the Host `bin`: its program is named `bin`, or it is `node` (or another
- * interpreter) running a script named `bin` or `bin.js`.
- */
 export function runsHost(command: string, bin: string): boolean {
   const len = command.length
   let i = 0
@@ -570,7 +531,6 @@ export function runsHost(command: string, bin: string): boolean {
 
 const hostProcIndex = new WeakMap<ProcessView, Map<string, Promise<ProcessInfo[]>>>()
 
-/** WHY: indexes `runsHost` matches once per `(ProcessView, bin)` so multi-account families do not rescan all processes per account. */
 export function hostProcesses(procs: ProcessView, bin: string): Promise<ProcessInfo[]> {
   let byBin = hostProcIndex.get(procs)
   if (!byBin) {
@@ -585,25 +545,18 @@ export function hostProcesses(procs: ProcessView, bin: string): Promise<ProcessI
   return p
 }
 
-/** The arguments of a command line after the Host program (and after the script, when an interpreter runs it). */
 export function hostArgs(command: string): string[] {
   const words = command.split(/\s+/).filter(Boolean)
   const prog = basename(words[0] ?? '')
   return /^(node|bun|deno)$/.test(prog) ? words.slice(2) : words.slice(1)
 }
 
-/**
- * The Host processes of one Account: those running `bin` (and not left out by `skip`) whose variable `envName`
- * `belongs` to it. The variable is asked for all of them at once. A process whose environment cannot be read is left
- * out and named in `problems`, never taken as one without the variable (which would be the Main Account's).
- */
 export async function accountProcesses(
   procs: ProcessView,
   o: {
     bin: string
     envName: string
     belongs(value: string | undefined): boolean
-    /** `argv` holds the exact arguments where the system gives them, else the flattened `ps` words. */
     skip?(argv: string[], exact: boolean): boolean
   },
   problems: string[],
@@ -629,7 +582,6 @@ export async function accountProcesses(
   return owned.filter((pid): pid is number => pid !== null)
 }
 
-/** Runs `fn` over `items` with at most `limit` at a time, keeping their order. */
 export async function mapLimit<T, R>(
   items: readonly T[],
   limit: number,
@@ -647,12 +599,10 @@ export async function mapLimit<T, R>(
   return out
 }
 
-/** The first `max` bytes of a file as text, for reading a header line without loading a large record. */
 export async function readHead(path: string, max = 64 * 1024): Promise<string> {
   return (await readHeadWithStat(path, max)).head
 }
 
-/** WHY: reads a header slice and fstats the already-open file handle to avoid a second path lookup. */
 export async function readHeadWithStat(
   path: string,
   max = 64 * 1024,
@@ -677,7 +627,6 @@ function regexHeaderField(line: string, key: string): string | undefined {
   }
 }
 
-/** WHY: parses a JSON header line once for multiple keys instead of calling JSON.parse per field. */
 export function headerFields<K extends string>(head: string, keys: readonly K[]): Partial<Record<K, string>> {
   const nl = head.indexOf('\n')
   const line = nl < 0 ? head : head.slice(0, nl)
@@ -699,12 +648,10 @@ export function headerFields<K extends string>(head: string, keys: readonly K[])
   }
 }
 
-/** A string field of a JSON header line, also when the line is cut off before it ends. */
 export function headerField(head: string, key: string): string | undefined {
   return headerFields(head, [key])[key]
 }
 
-/** Whether `path` lies inside the directory `dir` (not merely next to it, as `dir-backup/` would). */
 export function isInside(dir: string, path: string): boolean {
   const rel = relative(resolve(dir), resolve(path))
   return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)

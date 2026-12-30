@@ -1,5 +1,3 @@
-// PATH as the user's login shell sets it. An app started from Finder, a dock or launchd gets a minimal PATH, so
-// Hosts installed under ~/.local/bin, ~/.grok/bin or a version manager would look "not installed".
 import { spawn } from 'node:child_process'
 import { userInfo } from 'node:os'
 import { delimiter, isAbsolute } from 'node:path'
@@ -10,20 +8,16 @@ const END = '__SIDEBY_PATH_END__'
 export const LOGIN_PATH_TIMEOUT_MS = 5000
 
 export interface LoginPathOptions {
-  /** Shell to ask; defaults to `$SHELL`, then the account's shell, then `/bin/sh`. */
   shell?: string
   timeoutMs?: number
 }
 
 export interface LoginPathResult {
   path: string
-  /** `login-shell` when the shell answered, `fallback` when its answer was unusable and `path` is the current one. */
   source: 'login-shell' | 'fallback'
-  /** Why the fallback was used. */
   reason?: string
 }
 
-/** Joins PATH lists, first occurrence wins, dropping empty and relative entries. */
 export function mergePaths(...lists: (string | undefined)[]): string {
   const seen = new Set<string>()
   for (const list of lists)
@@ -32,7 +26,6 @@ export function mergePaths(...lists: (string | undefined)[]): string {
   return [...seen].join(delimiter)
 }
 
-/** Reads the PATH between the markers; rc files may print anything before or after them. */
 export function parseMarkedPath(stdout: string): string | undefined {
   const end = stdout.lastIndexOf(END)
   if (end === -1) return undefined
@@ -53,15 +46,11 @@ function defaultShell(env: Env): string {
   return '/bin/sh'
 }
 
-/**
- * Asks the login shell (`$SHELL -ilc`) for its PATH and merges it in front of `env.PATH`.
- * Never throws: on a timeout, a missing shell or unreadable output it returns the current PATH.
- */
 export function loginShellPath(env: Env, opts: LoginPathOptions = {}): Promise<LoginPathResult> {
   const current = env.PATH ?? ''
   const shell = opts.shell ?? defaultShell(env)
   const timeoutMs = opts.timeoutMs ?? LOGIN_PATH_TIMEOUT_MS
-  // `printenv` prints the exported PATH the same way in sh, bash, zsh and fish (where $PATH is a list).
+  // WHY: `printenv`, because $PATH is a list in fish.
   const script = `echo ${BEGIN}; printenv PATH; echo ${END}`
   return new Promise((resolve) => {
     let done = false
@@ -70,7 +59,6 @@ export function loginShellPath(env: Env, opts: LoginPathOptions = {}): Promise<L
       if (done) return
       done = true
       clearTimeout(timer)
-      // A shell that printed its PATH but hangs on exit (an rc file started something) still counts.
       const found = parseMarkedPath(out)
       if (found) resolve({ path: mergePaths(found, current), source: 'login-shell' })
       else resolve({ path: current, source: 'fallback', reason: reason ?? 'no PATH in the shell output' })
@@ -80,7 +68,7 @@ export function loginShellPath(env: Env, opts: LoginPathOptions = {}): Promise<L
       child = spawn(shell, ['-ilc', script], {
         env: env as NodeJS.ProcessEnv,
         stdio: ['ignore', 'pipe', 'ignore'],
-        // Own process group, so a timeout also stops whatever the rc files started.
+        // WHY: its own process group, so a timeout also stops whatever the rc files started.
         detached: true,
       })
     } catch (err) {

@@ -1,6 +1,6 @@
 // WHY: ADR-0098 tests for prompt-hash Orca Chat intents, agy-shim intent routing, Ask AI & History Open in Orca Chat vs Terminal, CLI `sideby orca surface` / `sideby history open`, and Panel endpoints.
 import assert from 'node:assert/strict'
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -142,10 +142,14 @@ describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
         aiTask: false,
         now,
       })
-      const shortenedClaim = await claimOrcaChatIntent(stateDir, `${secretPrompt.slice(0, 150)}…`, {
-        shortened: true,
-        now: new Date(now.getTime() + 5_000),
-      })
+      const shortenedClaim = await claimOrcaChatIntent(
+        stateDir,
+        `${secretPrompt.slice(0, 150)}\n[Orca: middle omitted]\nxx`,
+        {
+          shortened: true,
+          now: new Date(now.getTime() + 5_000),
+        },
+      )
       assert.equal(shortenedClaim?.account, 'agy:main')
       assert.equal(shortenedClaim?.aiTask, false)
       await removeOrcaChatIntent(w2.path)
@@ -215,7 +219,6 @@ describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
         },
       })
 
-      // Unrelated manual chat must NOT steal the pending intent (stays on pinned agy:main)
       const manualCode = await runAgyShim(
         ['acp'],
         { err: () => {} },
@@ -329,7 +332,7 @@ describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
                               kind: 'message',
                               role: 'user',
                               text,
-                              ...(text.includes('…') ? { shortened: true } : {}),
+                              ...(text.includes('[Orca:') ? { shortened: true } : {}),
                             },
                           ],
                         },
@@ -365,12 +368,13 @@ describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
       assert.deepEqual((await start('chat-again', 'do it')).last, task)
       assert.equal(await readOrcaChatBinding(stateDir, 'chat-again', 'agy'), 'agy:002')
 
+      const cut = '\n[Orca: middle omitted]\n'
       const same = 'w'.repeat(200)
       const [one, two] = [`${same}${'1'.repeat(400)}`, `${same}${'2'.repeat(400)}`]
       await writeOrcaChatIntent(stateDir, { account: 'agy:main', prompt: one, now })
       await writeOrcaChatIntent(stateDir, { account: 'agy:002', prompt: two, aiTask: true, now })
-      assert.deepEqual((await start('chat-two', `${two.slice(0, 300)}…22`)).last, task)
-      assert.deepEqual((await start('chat-one', `${one.slice(0, 300)}…11`)).last, {
+      assert.deepEqual((await start('chat-two', `${two.slice(0, 300)}${cut}22`)).last, task)
+      assert.deepEqual((await start('chat-one', `${one.slice(0, 300)}${cut}11`)).last, {
         account: 'agy:main',
         free: true,
       })
@@ -379,6 +383,38 @@ describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
       await writeOrcaChatIntent(stateDir, { account: 'agy:main', prompt: one, now })
       await writeOrcaChatIntent(stateDir, { account: 'agy:002', prompt: one, aiTask: true, now })
       assert.deepEqual((await start('chat-tied', one)).last, { account: 'agy:main', free: false })
+      // WHY: two launches of the same words: taking the other one's intent would leave that Chat without its own.
+      await writeOrcaChatIntent(stateDir, { account: 'agy:002', prompt: 'twice', aiTask: true, now })
+      await writeOrcaChatIntent(stateDir, { account: 'agy:002', prompt: 'twice', aiTask: true, now })
+      for (const chat of ['chat-twice-1', 'chat-twice-2'])
+        assert.deepEqual((await start(chat, 'twice')).last, task)
+
+      // WHY: a prompt that begins with another one's shortened text is not that prompt.
+      const long = `${'v'.repeat(300)}${'m'.repeat(900)}${'z'.repeat(200)}`
+      const shown = `${long.slice(0, 300)}${cut}${long.slice(-200)}`
+      await writeOrcaChatIntent(stateDir, { account: 'agy:002', prompt: long, aiTask: true, now })
+      await writeOrcaChatIntent(stateDir, { account: 'agy:main', prompt: `${shown} and more`, now })
+      assert.equal((await start('chat-cut', shown)).last?.free, false)
+
+      // WHY: what cannot be read may be an AI Task, and an Account made again under its name is another one.
+      await writeOrcaChatIntent(stateDir, { account: 'agy:002', prompt: 'later', aiTask: true, now })
+      await start('chat-later', 'later', { refuse: true })
+      const kept = await readOrcaChatChoice(stateDir, 'chat-later')
+      assert.ok(kept && kept !== 'unreadable' && kept.accountGen)
+      assert.equal(
+        await writeOrcaChatChoice(stateDir, 'chat-later', { aiTask: true }, { ifAbsent: true }),
+        false,
+      )
+      await writeOrcaChatChoice(stateDir, 'chat-later', { ...kept, accountGen: '1:1:1' })
+      const remade = await start('chat-later', 'later')
+      assert.deepEqual([remade.code, await readOrcaChatBinding(stateDir, 'chat-later', 'agy')], [1, null])
+      const folder = join(stateDir, 'orca-chat/choices')
+      for (const f of await readdir(folder)) await writeFile(join(folder, f), '{', { mode: 0o600 })
+      const broken = await start('chat-later', 'later')
+      assert.deepEqual([broken.code, broken.last], [1, undefined])
+      const out = await sideby(h, ['orca', 'rebind', 'chat-later', 'agy:002', '--yes', '--json'])
+      assert.equal(out.code, 0, out.err)
+      assert.deepEqual((await start('chat-later', 'later')).last, task)
       await writeOrcaChatChoice(stateDir, 'chat-named', { account: 'agy:002', aiTask: true })
       assert.deepEqual((await start('chat-named', one)).last, task)
 
@@ -386,6 +422,24 @@ describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
       await sideby(h, ['orca', 'target', 'auto', '--yes', '--json'])
       assert.equal((await start('chat-auto', 'hello')).last?.account, 'agy:main')
       assert.equal((await start('chat-auto-out', 'hello', { signedOut: true })).last?.account, 'agy:002')
+      for (const signedOut of [false, true]) {
+        const rt = await createRuntime({
+          env: h.env,
+          orcaShim: {
+            findOrcaBin: async () => join(h.bin, 'orca'),
+            runCommand: async () => ({
+              exitCode: 0,
+              stdout: JSON.stringify({
+                ok: true,
+                result: { accounts: [], selectedAccountId: null, chatAgySignedOut: signedOut },
+              }),
+            }),
+          },
+        })
+        const view = await rt.orcaStatus()
+        const picked = view.options.filter((x) => x.autoPicked).map((x) => x.ref)
+        assert.deepEqual(picked, [signedOut ? 'agy:002' : 'agy:main'])
+      }
     })
   })
 
@@ -442,7 +496,6 @@ describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
       assert.ok(launchCall.args.includes('chat'))
       assert.ok(calls.some((c) => c.file === '/usr/bin/open' && c.args.includes('com.stablyai.orca')))
 
-      // Terminal override opens via `orca terminal create`
       calls.length = 0
       const termRes = await startAiTask(rt, {
         text: 'check in terminal',
@@ -453,7 +506,6 @@ describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
       assert.equal('surface' in termRes ? termRes.surface : undefined, 'terminal')
       assert.ok(calls.some((c) => c.args[0] === 'terminal' && c.args[1] === 'create'))
 
-      // Fail-closed for non-main agy when shim is inactive
       const noShim = await seedAgyWithShim(h, { activeShim: false })
       const rtNoShim = await createRuntime({
         env: h.env,
@@ -739,7 +791,6 @@ describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
         assert.ok(promptText.includes(sid))
         assert.ok(promptText.includes(h.path(transcriptRel)))
 
-        // Terminal surface creates a `resume` task that `cmdAsk --run` executes with `--conversation <sid>`
         const termOpen = await openHistorySession(rt, { id: sid, surface: 'terminal' })
         assert.equal(termOpen.opened, true)
         assert.equal(termOpen.surface, 'terminal')

@@ -5,7 +5,6 @@ import type { Dirent } from 'node:fs'
 import { type FileHandle, readdir, stat } from 'node:fs/promises'
 import { openRegularFile } from '../../core/fs-safe.ts'
 
-/** The longest record line read; a longer one (a huge tool output, never a typed prompt) is skipped unread. */
 export const MAX_LINE_BYTES = 16 * 1024 * 1024
 
 const FILE_READ_BUF = 256 * 1024
@@ -32,10 +31,6 @@ async function openHistoryFile(path: string): Promise<FileHandle> {
   return opened.handle
 }
 
-/**
- * Every non-empty line of a file, streamed: a huge file never sits in memory at once, a line over `MAX_LINE_BYTES`
- * is dropped as it streams by, and stopping early closes the file.
- */
 export async function* fileLines(
   path: string,
   keepBuf?: (line: Buffer) => boolean,
@@ -168,7 +163,6 @@ export async function scanLines(
   }
 }
 
-/** A JSON object from one record line, or undefined for a line that is cut, still being written or not an object. */
 export function parseRecord(line: string): Record<string, unknown> | undefined {
   try {
     const v = JSON.parse(line) as unknown
@@ -180,7 +174,6 @@ export function parseRecord(line: string): Record<string, unknown> | undefined {
 
 export const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined)
 
-/** The `text` of every `{ type: <kind>, text }` block of a message's content; a string content is its own text. */
 export function blockText(content: unknown, kinds: readonly string[] = ['text']): string {
   if (typeof content === 'string') return content
   if (!Array.isArray(content)) return ''
@@ -194,14 +187,9 @@ export function blockText(content: unknown, kinds: readonly string[] = ['text'])
   return out.join('\n')
 }
 
-// Blocks a Host or a tool puts into a "user" turn that the person did not type.
 const INJECTED_TAG =
   /<\/?(system-reminder|environment_context|user_instructions|permissions[\w-]*|local-command-stdout|local-command-stderr|local-command-caveat|command-message|task-notification|ide_selection|ide_opened_file|turn_aborted|skill)\b[^>]*>/g
 
-/**
- * `text` without its injected blocks. Blocks may nest (a reminder quoting a reminder), so each one ends at the close
- * tag that balances its own open tag; a block left open runs to the end of the text, which is cut too.
- */
 export function stripInjected(text: string): string {
   if (!text.includes('<')) return text
   let out = ''
@@ -234,18 +222,12 @@ function afterCarriedContext(text: string): string {
   return end ? text.slice(end.index + end[0].length) : ''
 }
 
-// A whole turn that is injected when it starts with one of these.
 const INJECTED_START =
   /^\s*(#\s*AGENTS\.md instructions|<INSTRUCTIONS>|Caveat: The messages below|\[Request interrupted)/
 
-/**
- * What a person typed in a "user" turn: injected blocks cut out, a slash command shown as `/name args`, a shell
- * escape as `!cmd`. Empty when nothing typed is left.
- */
 export function typedText(full: string): string {
   const text = afterCarriedContext(full)
   if (INJECTED_START.test(text)) return ''
-  // Injected blocks go first: a reminder may quote a command or a shell escape the person never typed.
   const typed = stripInjected(text)
   if (!typed.includes('<')) return typed.trim()
   const name = /<command-name>([\s\S]*?)<\/command-name>/.exec(typed)?.[1]?.trim()
@@ -255,32 +237,25 @@ export function typedText(full: string): string {
   }
   const bash = /<bash-input>([\s\S]*?)<\/bash-input>/.exec(typed)?.[1]?.trim()
   if (bash) return `!${bash}`
-  // Codex wraps a pasted image as <image name=[Image #1] path="..."> ... </image>; the tags are not typed.
   return typed
     .replace(/<bash-std(out|err)>[\s\S]*?<\/bash-std\1>/g, '')
     .replace(/<\/?image\b[^>]*>/g, '')
     .trim()
 }
 
-/** The most text of one Session that is kept for search, in characters; the rest is counted but not kept. */
 export const SESSION_TEXT_MAX = 4 * 1024 * 1024
 
-/** The first `max` UTF-16 units of `t`, one fewer when the cut would leave half of a surrogate pair. */
 export function cutText(t: string, max: number): string {
   if (t.length <= max) return t
   const end = max > 0 && /[\uD800-\uDBFF]/.test(t[max - 1]!) ? max - 1 : max
   return t.slice(0, end)
 }
 
-/** Collects a Session's prompts and replies while a reader parses it, keeping at most `SESSION_TEXT_MAX` of text. */
 export class SessionText {
   readonly prompts: string[] = []
   readonly replies: string[] = []
-  /** Prompts plus replies, kept or not. */
   count = 0
-  /** The first prompt, kept whole for the title. */
   first: string | undefined
-  /** True once some text was left out for the limit. */
   cut = false
   #left: number
 
@@ -307,10 +282,6 @@ export class SessionText {
   }
 }
 
-/**
- * Every string, number and boolean inside a JSON value, one per line: the text of a tool's input or output, without
- * the `type` names of content blocks.
- */
 export function jsonText(v: unknown): string {
   const out: string[] = []
   const walk = (x: unknown, depth: number): void => {
@@ -319,17 +290,14 @@ export function jsonText(v: unknown): string {
     else if (Array.isArray(x)) {
       if (depth < 32) for (const y of x) walk(y, depth + 1)
     } else if (x && typeof x === 'object' && depth < 32)
-      // A content block's `type` (`{ type: 'text', text }`) names the block, it is not text of the tool.
       for (const [k, y] of Object.entries(x)) if (!(k === 'type' && 'text' in x)) walk(y, depth + 1)
   }
   walk(v, 0)
   return out.join('\n')
 }
 
-/** The longest Session Title sideby shows; the Host's own titles are cut the same way. */
 export const TITLE_MAX = 120
 
-/** A one-line title from a prompt: its first non-empty line, spaces collapsed, cut at `TITLE_MAX` characters. */
 export function titleFromText(text: string): string {
   const line = text.split('\n').find((l) => l.trim()) ?? ''
   const one = line.replace(/\s+/g, ' ').trim()
@@ -337,7 +305,6 @@ export function titleFromText(text: string): string {
   return chars.length > TITLE_MAX ? `${chars.slice(0, TITLE_MAX - 1).join('')}…` : one
 }
 
-/** ISO time of a value a Host wrote as an ISO string or epoch milliseconds/seconds; undefined when it is neither. */
 export function isoTime(v: unknown): string | undefined {
   if (typeof v === 'number' && Number.isFinite(v)) return new Date(v < 1e12 ? v * 1000 : v).toISOString()
   if (typeof v === 'string' && v) {
@@ -357,7 +324,6 @@ async function sigOf(p: string): Promise<{ sig: string; mtimeMs: number } | unde
   }
 }
 
-/** A record file as a `HistoryFile`, signed by size, mtime and inode; undefined when it vanished meanwhile. */
 export async function historyFile(
   path: string,
   extra: { parent?: string; also?: string } = {},
@@ -375,7 +341,6 @@ export async function historyFile(
   }
 }
 
-/** The entries of a folder; empty when it does not exist, other errors thrown. */
 export async function dirEntries(dir: string): Promise<Dirent[]> {
   try {
     return await readdir(dir, { withFileTypes: true })

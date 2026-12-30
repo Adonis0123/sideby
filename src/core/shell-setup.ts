@@ -1,6 +1,4 @@
-// `sideby shell-init setup` (spec §3.13, ADR-0036): adds the one line that loads sideby's short commands to the
-// user's shell rc file, after a preview, the way mise, Starship and zoxide ask users to add theirs; `--undo` takes out
-// exactly what it added.
+// ADR-0036: `--undo` removes only this exact block, so changing its text strands the ones already written.
 import { readFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import type { Env } from '../types.ts'
@@ -11,30 +9,21 @@ import { SHELLS, type Shell } from './shell-init.ts'
 const START = '# >>> sideby shell-init >>>'
 const END = '# <<< sideby shell-init <<<'
 
-/** The block setup appends; `--undo` removes only this exact text. */
 export const setupBlock = (shell: Shell) =>
   `${START}\n# Short commands such as cc and cc008. Remove with: sideby shell-init setup --undo\neval "$(sideby shell-init ${shell})"\n${END}\n`
 
-/** The user's shell, from `$SHELL`; zsh when it is neither zsh nor bash (the macOS default). */
 export function userShell(env: Env): Shell {
   const name = basename(env.SHELL ?? '')
   return (SHELLS as readonly string[]).includes(name) ? (name as Shell) : 'zsh'
 }
 
-/** The rc file an interactive shell reads: `$ZDOTDIR/.zshrc` (else `~/.zshrc`), or `~/.bashrc`. */
 export const rcFile = (shell: Shell, home: string, env: Env) =>
   shell === 'zsh' ? join(env.ZDOTDIR || home, '.zshrc') : join(home, '.bashrc')
 
 export interface ShellSetupStatus {
   shell: Shell
-  /** The rc file, as found (a link is not followed here). */
   rc: string
-  /**
-   * Whether new terminals load the short commands: the rc file names `sideby shell-init`, or the config has a
-   * `shellInitFile` for this shell (the user sources it themselves).
-   */
   loaded: boolean
-  /** Set when sideby's own block is in the rc file, so `--undo` can take it out. */
   added: boolean
 }
 
@@ -58,11 +47,6 @@ export type ShellSetupResult =
   | { status: 'added' | 'removed'; shell: Shell; rc: string; target: string }
   | { status: 'unchanged'; shell: Shell; rc: string; reason: 'already-loaded' | 'not-added' }
 
-/**
- * Appends the block to the rc file (`undo`: removes it). A link is written at its real target, never replaced; a
- * missing file is created (mode 644); every other line stays as it was; nothing is written when the file changed
- * while sideby read it. Refuses a path that exists but is not a regular file.
- */
 export async function applyShellSetup(
   shell: Shell,
   home: string,

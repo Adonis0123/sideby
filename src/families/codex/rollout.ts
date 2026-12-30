@@ -66,11 +66,10 @@ async function walkRolloutPaths(dir: string, out: string[] = []): Promise<string
   return out
 }
 
-/** Every rollout file under `<dir>/sessions`, newest mtime first. */
 export async function listRollouts(dir: string): Promise<RolloutFile[]> {
   const paths = await walkRolloutPaths(join(dir, 'sessions'))
   if (!paths.length) return []
-  // WHY: stat rollout files with bounded concurrency while keeping every directory in scope for resumed older sessions.
+  // WHY: every date folder stays in scope, because a resumed session keeps writing to its old file.
   const rows = await mapLimit(paths, 64, async (path): Promise<RolloutFile | null> => {
     try {
       const st = await stat(path)
@@ -89,7 +88,6 @@ interface FileLimitsBest {
 }
 
 interface FileLimits {
-  /** The file's newest well-formed `rate_limits` (the later line on a tie), or null. */
   best: FileLimitsBest | null
 }
 
@@ -121,10 +119,8 @@ async function fileLimits(file: string): Promise<FileLimits> {
   return out
 }
 
-/** Parsed `rate_limits` per Account directory; a rollout is read again only after it changed. */
 export const codexQuotaMemo = new FileMemo<FileLimits>({ name: 'codex-quota', version: 3, shard: true })
 
-/** Newest well-formed `rate_limits` across the newest rollout files, by event timestamp. */
 export async function readCodexQuota(dir: string): Promise<QuotaResult> {
   const files = (await listRollouts(dir)).slice(0, MAX_QUOTA_FILES)
   if (files.length === 0)
@@ -142,7 +138,6 @@ export async function readCodexQuota(dir: string): Promise<QuotaResult> {
   )
   memo.done()
   for (let i = 0; i < files.length; i++) {
-    // Same pick as reading every line in this order: the newest event wins, a later one on a tie.
     const fb = results[i]!.best
     if (fb && (!best || fb.at >= best.at)) best = { ...fb, file: files[i]!.path }
   }
@@ -178,7 +173,6 @@ function parseTotals(t: unknown): Totals | null {
   }
 }
 
-/** Cumulative totals so far in the session, plus this turn's own usage when the event carries it. */
 function totals(payload: Obj): { total: Totals; turn: Totals | null } | null {
   const info = payload.info
   if (!isObj(info)) return null
@@ -200,17 +194,10 @@ const minus = (a: Totals, b: Totals): Totals => ({
   output: Math.max(0, a.output - b.output),
   cacheWrite: Math.max(0, a.cacheWrite - b.cacheWrite),
 })
-/** True when any counter went down: each one only grows within a segment. */
 const dropped = (now: Totals, prev: Totals) => FIELDS.some((k) => now[k] < prev[k])
 
-/**
- * What each event adds, by index. `total_token_usage` is cumulative per segment: every field, cached input
- * included, only grows until the Host starts a new segment, where they all start again from zero. A subagent's
- * file starts from its parent's running total. So the first event adds its total minus the starting baseline
- * (that total minus the first turn's own usage, zero for an ordinary session), an event where any field went
- * down starts a new segment and adds its whole total, and any other event adds its growth. Every field of every
- * increment is therefore zero or more, and any run of events sums to exactly what it added.
- */
+// WHY: totals are cumulative and start from zero again in a new segment; a subagent's file starts from its
+// parent's running total, so the first event counts only its own turn.
 export function fileDeltas(events: { total: Totals; turn: Totals | null }[]): Totals[] {
   if (events.length === 0) return []
   const first = events[0]!
@@ -225,7 +212,6 @@ export function fileDeltas(events: { total: Totals; turn: Totals | null }[]): To
   return out
 }
 
-/** Tokens one whole rollout file adds: the sum of its fileDeltas. */
 export function fileTokens(events: { total: Totals; turn: Totals | null }[]): Totals | null {
   if (events.length === 0) return null
   return fileDeltas(events).reduce(plus, ZERO)
@@ -371,14 +357,8 @@ async function fileUsage(file: string): Promise<PackedCodexUsage> {
   return packed
 }
 
-/** Parsed token totals per Account directory; a rollout is read again only after it changed. */
 export const codexUsageMemo = new FileMemo<PackedCodexUsage>({ name: 'codex-usage', version: 3, shard: true })
 
-/**
- * Token totals for events in the last `days` x 24 h, from rollout files modified in that window (mtime only
- * picks which files to read). Each event counts its fileDeltas increment, so a long session resumed today
- * adds only its recent turns. `daily` spreads the same increments over local days.
- */
 export async function readCodexUsage(dir: string, now: Date, days = USAGE_DAYS): Promise<UsageResult> {
   const end = now.getTime()
   const since = end - days * 24 * 60 * 60 * 1000

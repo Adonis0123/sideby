@@ -1,21 +1,3 @@
-// npm publish stores a readme on the registry document, separate from the files in the tarball.
-// @npmcli/package-json globs `{README,README.*}` and keeps the first name matching
-// `/\.m?a?r?k?d?o?w?n?$/i`. Both README.md and README.zh-CN.md match. glob's path-scurry
-// inserts each directory entry at the front of its child list, reversing readdir, so
-// README.zh-CN.md is first. npmjs.com renders that registry field. The packed README.md
-// stays English. Setting only `readmeFilename` does not help: an empty `readme` makes the
-// glob run again and overwrite the name.
-//
-// `prepublishOnly` fills `readme` from README.md and moves README.zh-CN.md aside so the
-// glob cannot see it. `postpublish` puts both back. `pnpm publish` snapshots the manifest
-// before `prepublishOnly` and packs that copy, then runs `npm publish --ignore-scripts` on
-// the tarball. Hiding README.zh-CN.md before that pack is what makes the tarball scan land
-// on README.md. A committed `.npmrc` cannot set pnpm's `embed-readme`: leak-check rejects
-// `.npmrc` as a credential-shaped file.
-//
-// `node scripts/pin-english-npm-readme.ts --publish` runs `npm publish --access public` and
-// restores even when npm throws (npm 11 exits before `postpublish` when the version is
-// already on the registry).
 import { spawnSync } from 'node:child_process'
 import {
   copyFileSync,
@@ -93,6 +75,8 @@ function pin(): void {
   mkdirSync(dir, { recursive: true })
   try {
     copyFileSync(pkgPath, join(dir, 'package.json'))
+    // WHY: npm shows the first README* its glob finds, README.zh-CN.md, so that file is moved away first;
+    // `readmeFilename` alone does not help, since an empty `readme` makes the glob run again.
     moveFile(localizedPath, join(dir, 'README.zh-CN.md'))
     const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as PackageManifest
     pkg.readmeFilename = 'README.md'
@@ -139,6 +123,7 @@ function publish(extra: readonly string[]): number {
       stdio: 'inherit',
     })
     return result.status ?? 1
+    // WHY: npm 11 exits before `postpublish` when the version is already on the registry.
   } finally {
     restore()
   }

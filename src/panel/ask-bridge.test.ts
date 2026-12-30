@@ -1,6 +1,3 @@
-// The Panel's `ask` option (ADR-0030): in a Portal that offers AI Tasks itself, the Panel hides its own "Let AI do
-// it" button and every AI Task entry posts the task to the Portal instead of opening the Panel's dialog. Also the
-// `ai-tasks.json` declaration the package ships, whose words must stay the Panel's.
 import assert from 'node:assert/strict'
 import { createServer, request } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -55,11 +52,8 @@ describe('Panel ask bridge', () => {
     const bridged = await page({ bridge: 'postMessage' })
     assert.ok(!askButton(plain.html).includes('hidden'))
     assert.equal(boot(plain.html).ask, null)
-    // Regression: a Panel with the option opened on its own (not in a frame) must keep its "Let AI do it" button, so
-    // the server cannot hide it; the page decides at load whether it sits in a frame.
     assert.ok(!askButton(bridged.html).includes('hidden'))
     assert.deepEqual(boot(bridged.html).ask, { bridge: 'postMessage' })
-    // The CSP is the same either way, minus the per-response nonce.
     const noNonce = (csp: string) => csp.replace(/'nonce-[^']+'/g, "'nonce'")
     assert.equal(noNonce(bridged.csp), noNonce(plain.csp))
     assert.match(bridged.csp, /frame-ancestors 'self'/)
@@ -79,7 +73,7 @@ describe('Panel ask bridge', () => {
 
   it('does not submit a fixed diagnosis when its delayed prompt check finishes after the dialog closes', async () => {
     const at = PAGE_SCRIPT.indexOf('  async function askOpen()')
-    const src = PAGE_SCRIPT.slice(at, PAGE_SCRIPT.indexOf('\n\n  // Sign in:', at))
+    const src = PAGE_SCRIPT.slice(at, PAGE_SCRIPT.indexOf('\n  async function signIn(', at))
     let release!: (value: { prompt: string }) => void
     const pending = new Promise<{ prompt: string }>((resolve) => {
       release = resolve

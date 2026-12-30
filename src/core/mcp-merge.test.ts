@@ -72,7 +72,6 @@ describe('toml-merge', () => {
       false,
     )
 
-    // Unsafe inline table and dotted keys fail closed without mutating
     const inlineTbl = mergeTomlMcpTable(
       main,
       'mcp_servers = { a = { url = "https://a.example" } }\n',
@@ -92,7 +91,6 @@ describe('toml-merge', () => {
     assert.equal(quotedDotted.changed, false)
     assert.ok(quotedDotted.unsafeReason)
 
-    // Endpoint change with existing bearer_token_env_var (even matching) or env_http_headers reports authConflict
     const mainNewUrl =
       '[mcp_servers.svc]\nurl = "https://new.example/mcp"\nbearer_token_env_var = "OLD_TOK"\n'
     const accOldAuth =
@@ -110,7 +108,6 @@ describe('toml-merge', () => {
     assert.equal(envHdrRes.changed, false)
     assert.deepEqual(envHdrRes.authConflicts, ['svc'])
 
-    // Bidirectional transport switch (stdio <-> HTTP) removes opposite-transport keys
     const toHttp = mergeTomlMcpTable(
       '[mcp_servers.tool]\nurl = "https://tool.example/mcp"\n',
       '[mcp_servers.tool]\ncommand = "npx"\nargs = ["-y", "tool"]\ntype = "stdio"\nstartup_timeout_sec = 30\n',
@@ -133,7 +130,6 @@ describe('toml-merge', () => {
     assert.doesNotMatch(toStdio.nextText, /type = "http"/)
     assert.match(toStdio.nextText, /startup_timeout_sec = 30/)
 
-    // Codex Keychain risk check (standard table, inline table, and dotted key)
     const risky = '[mcp_servers.cloud_oauth]\nurl = "https://mcp.example.com/mcp"\n'
     assert.equal(hasCodexSharedKeychainMcpRisk(risky), true)
     assert.equal(hasCodexSharedKeychainMcpRisk(`mcp_oauth_credentials_store = "file"\n${risky}`), false)
@@ -167,7 +163,6 @@ describe('toml-merge', () => {
     )
     assert.equal(hasCodexSharedKeychainMcpRisk('[mcp_servers.kimi-cu]\ncommand = "kimi-cu"\n'), false)
 
-    // Round 3 F1..F4: Cookie header conflict, escaped table header, enabled_tools/env_http_headers copy, `#` inside string
     const cookieRes = mergeTomlMcpTable(
       '[mcp_servers.c]\nurl = "https://new.example/mcp"\n',
       '[mcp_servers.c]\nurl = "https://old.example/mcp"\nhttp_headers = { Cookie = "sid=1" }\n',
@@ -201,7 +196,6 @@ describe('toml-merge', () => {
     assert.equal(hashStr.changed, true)
     assert.match(hashStr.nextText, /service#new/)
 
-    // Main-account explicit disable propagates to matching enabled subaccount entry (e.g. retiring native cloud_oauth)
     const disableProp = mergeTomlMcpTable(
       '[mcp_servers.cloud_oauth]\nurl = "https://mcp.example.com/mcp"\nenabled = false\n',
       '[mcp_servers.cloud_oauth]\nurl = "https://mcp.example.com/mcp"\nenabled = true\n',
@@ -254,7 +248,6 @@ describe('family-aware MCP merge in sideby doctor', () => {
       assert.match(raw, /"__proto__":\s*\{/)
       assert.equal((await stat(h.path('.claude-work/.claude.json'))).mode & 0o777, 0o600)
 
-      // Endpoint change with existing Authorization header (even matching main) must fail with auth-conflict
       await h.write(
         '.claude.json',
         JSON.stringify({
@@ -277,7 +270,6 @@ describe('family-aware MCP merge in sideby doctor', () => {
       const cf = conflictRep.accounts[0]!.findings.find((x) => x.code === 'json-key.auth-conflict')
       assert.ok(cf && !cf.fixable)
 
-      // Endpoint change with Cookie header must also report auth-conflict
       await h.write(
         '.claude.json',
         JSON.stringify({ mcpServers: { api: { type: 'http', url: 'https://new.example/mcp' } } }),
@@ -293,7 +285,6 @@ describe('family-aware MCP merge in sideby doctor', () => {
       const cookieRep = await rt.doctor({ target: 'claude:work' })
       assert.ok(cookieRep.accounts[0]!.findings.find((x) => x.code === 'json-key.auth-conflict'))
 
-      // Bidirectional transport switch removes stale opposite-transport keys
       await h.write(
         '.claude.json',
         JSON.stringify({ mcpServers: { sw: { type: 'http', url: 'https://sw.example/mcp' } } }),
@@ -346,13 +337,11 @@ describe('family-aware MCP merge in sideby doctor', () => {
       const finding = rep.accounts[0]!.findings.find((f) => f.item === 'config.toml')!
       assert.ok(finding.fixable && finding.fix)
 
-      // Simulate concurrent save before fix runs -> fix must detect hash mismatch and keep new content
       await writeFile(accPath, '[models]\ndefault = "concurrent-save"\n\n[compat.claude]\nhooks = false\n')
       const res = await finding.fix()
       assert.equal(res.ok, false)
       assert.match(await readFile(accPath, 'utf8'), /concurrent-save/)
 
-      // Re-running doctor --fix succeeds cleanly while keeping concurrent-save model and real file
       await rt.doctor({ target: 'grok:001', fix: true })
       assert.equal((await lstat(accPath)).isSymbolicLink(), false)
       const text = await readFile(accPath, 'utf8')
@@ -384,7 +373,6 @@ describe('family-aware MCP merge in sideby doctor', () => {
       assert.equal((await lstat(h.path('.codex-002/config.toml'))).isSymbolicLink(), true)
       await rm(h.path('.codex-002/config.toml'))
 
-      // Physical Codex subaccount gets fixable mcp_oauth_credentials_store = "file" via doctor --fix
       await h.mkdir('.codex-phys')
       await h.write('.codex-phys/proxy.env', 'OPENAI_API_KEY=sk-test\n', 0o600)
       await h.write(
@@ -405,7 +393,6 @@ describe('family-aware MCP merge in sideby doctor', () => {
         false,
       )
 
-      // FIFO guard: open writer end in non-blocking mode so plain readFile would hang forever
       await h.mkdir('.codex-fifo')
       await h.write('.codex-fifo/proxy.env', 'OPENAI_API_KEY=sk-test\n', 0o600)
       const fifo = h.path('.codex-fifo/config.toml')

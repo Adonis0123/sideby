@@ -24,7 +24,6 @@ test('the task command takes only a sixteen-hex task id and runs this Node and C
       askRunCommand('0123456789abcdef', stateDir, null),
       `sideby ask --run '0123456789abcdef' --state-dir '${stateDir}'`,
     )
-    // Pasted by hand, a state folder a shell cannot take is left out rather than quoted.
     assert.equal(
       askRunCommand('0123456789abcdef', 'relative/state', null),
       "sideby ask --run '0123456789abcdef'",
@@ -50,7 +49,6 @@ test('the task command takes only a sixteen-hex task id and runs this Node and C
       assert.match(own.entry, /\/src\/cli\/main\.ts$/)
       const run = askRunCommand('0123456789abcdef', stateDir)
       assert.equal(run, `'${own.node}' '${own.entry}' ask --run '0123456789abcdef' --state-dir '${stateDir}'`)
-      // A quote in a path stays POSIX-quoted, and the launcher still accepts the command.
       const quoted = askRunCommand('0123456789abcdef', "/opt/o'brien/state", {
         node: "/opt/o'brien/node",
         entry: launcher.entry,
@@ -130,7 +128,6 @@ end tell`,
       file: '/usr/bin/osascript',
       args: [
         '-e',
-        // Always its own new window: the current window may be the updater, and a fresh start may open none.
         `tell application id "com.googlecode.iterm2"
 activate
 set taskWindow to (create window with default profile)
@@ -141,7 +138,6 @@ end tell`,
   })
   await inCase('Windows Terminal opens a tab that runs the task in this WSL distribution', async () => {
     const wt = `/${USERS}/me/AppData/Local/Microsoft/WindowsApps/wt.exe`
-    // wt.exe splits its command line at `;`, so the hold after a failure is written without one.
     const tabHeld = `${command} || (echo && echo sideby: press Return to close && read _)`
     assert.deepEqual(launchArgs('windows-terminal', { cwd, command, executable: wt, wslDistro: 'Ubuntu' }), {
       file: wt,
@@ -167,7 +163,6 @@ end tell`,
       '--cd',
       cwd,
     ])
-    // A zsh or bash login shell runs it interactively, like a new tab would, so its rc file puts sideby on PATH.
     assert.deepEqual(
       launchArgs('windows-terminal', { cwd, command, executable: wt, shell: '/usr/bin/zsh' }).args.slice(-3),
       ['/usr/bin/zsh', '-lic', tabHeld],
@@ -179,7 +174,6 @@ end tell`,
       ),
       ['/bin/sh', '-lc'],
     )
-    // A `;` or `"` would be split or unquoted on the way through wt.exe and wsl.exe; refuse instead of guessing.
     for (const bad of ['/tmp/a;b', '/tmp/"a"'])
       assert.throws(() => launchArgs('windows-terminal', { cwd: bad, command, executable: wt }))
   })
@@ -226,7 +220,6 @@ test('a hostile working directory or command stays one argument, and AppleScript
         const script = result.args[1]!
         assert.ok(!script.includes('touch'))
         assert.ok(!script.includes(' cd '))
-        // A control character would not compile in AppleScript; the script has none but its own newlines.
         assert.ok(
           ![...script].some((c) => {
             const code = c.charCodeAt(0)
@@ -235,12 +228,10 @@ test('a hostile working directory or command stays one argument, and AppleScript
         )
         const literal = script.match(/(?:do script|write text) ("(?:\\.|[^"\\])*")/)?.[1]
         assert.ok(literal)
-        // Only \\ and \" are AppleScript escapes, so JSON reads this literal back the same way.
         assert.equal(JSON.parse(literal), hostile)
         if (id === 'terminal') assert.match(script, /if not .*running then launch/)
         else {
           assert.match(script, /create window with default profile/)
-          // Never the current window: it can be iTerm2's updater or settings window.
           assert.doesNotMatch(script, /current window/)
         }
       }
@@ -349,7 +340,6 @@ test("opens Orca's terminal in the right worktree and brings Orca to the front, 
         '--focus',
         '--json',
       ])
-      // No WSL project in Orca: say what to do instead of opening a Windows shell.
       const none = await openTerminal('orca', { ...opts, wslDistro: 'Arch' }, exec)
       assert.ok(!none.ok && none.reason === 'failed' && /Orca/.test(none.detail))
     },

@@ -606,7 +606,6 @@ it('an Account only shown is used and not remembered, no effort stays none, and 
   })
 })
 
-/** A side chat kept on disk, with one answered question. */
 async function kept(h: FakeHome) {
   await claude(h)
   const rt = await createRuntime({ env: h.env })

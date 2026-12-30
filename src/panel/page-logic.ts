@@ -1,14 +1,10 @@
-// Pure helpers for the Panel page. page-script.ts embeds them with Function.prototype.toString(), so the
-// browser runs exactly the code these tests cover. Each function must be self-contained: no imports, no
-// references to module scope or to each other except through parameters, and only type annotations as
-// TypeScript (they are stripped by Node and by the build, leaving plain JavaScript).
-
+// WHY: page-script.ts embeds these functions with toString(), so none may use an import, module scope or each
+// other except through parameters.
 import { networkDiagnoseTaskFacts } from 'network-portal'
 import type { HandoffSettings } from '../core/config.ts'
 
 export { networkDiagnoseTaskFacts }
 
-/** The parts of a PanelAccount the helpers read. */
 export interface LogicAccount {
   family: string
   name: string
@@ -28,17 +24,13 @@ export interface LogicAccount {
     windows?: { label: string; name?: string; windowMinutes: number; usedPercent: number; resetsAt: string }[]
     observedAt?: string
     plan?: string
-    /** The Account the reading came from, when it is another Account of the same login (spec §3.21). */
     from?: string
   }
-  /** The other Accounts of its Same Login (spec §3.21). */
   sameLogin?: string[]
-  /** Its Expired Login (ADR-0071). */
   loginProblem?: { kind: string; since?: string; signedInAt?: string }
   usage?: LogicUsage
 }
 
-/** The parts of an Account's usage the helpers read. */
 export interface LogicUsage {
   status: string
   sessions?: number
@@ -51,7 +43,6 @@ export interface LogicUsage {
   lastActivityAt?: string
 }
 
-/** A short countdown such as `2h 05m`, `3d 4h` or `12m` (`2小时05分` in Chinese); fixed shape so it does not jump. */
 export function formatDuration(ms: number, lang: string): string {
   const zh = lang === 'zh'
   if (!Number.isFinite(ms) || ms < 60000) return zh ? '不到1分钟' : '<1m'
@@ -65,18 +56,10 @@ export function formatDuration(ms: number, lang: string): string {
   return zh ? `${m}分钟` : `${m}m`
 }
 
-/**
- * When a quota window resets, in words (spec §3.31): under 24 hours a countdown (`in 4h 20m`, `4小时20分后`); else
- * the next local calendar day (`tomorrow 4:59 PM`, `明天 16:59`), up to 6 days the weekday (`Wed 4:59 PM`, `周三
- * 16:59`), later the date (`Nov 11, 4:59 PM`, `11月11日 16:59`) with the year when it is not this year. One rule for
- * the menu bar, the Panel and the CLI. `timeZone` is for tests; the local zone otherwise. Times are composed by hand
- * from numbers, so ICU's spacing (a narrow no-break space before PM) never shows.
- */
 export function resetWhen(resetsAt: string, now: number, lang: string, timeZone?: string): string {
   const zh = lang === 'zh'
   const at = Date.parse(resetsAt)
   if (!Number.isFinite(at)) return '?'
-  // Decided on the exact difference, so 23 h 59 m 30 s is still a countdown, not tomorrow's date.
   if (at - now < 86_400_000) {
     const minutes = Math.min(1439, Math.max(1, Math.ceil((at - now) / 60000)))
     const h = Math.floor(minutes / 60)
@@ -118,10 +101,6 @@ export function resetWhen(resetsAt: string, now: number, lang: string, timeZone?
   return `${month} ${r.d}${r.y !== n.y ? `, ${r.y}` : ''}, ${time}`
 }
 
-/**
- * A reset time in full for hover text, such as `Wed, Nov 4, 4:59 PM` or `11月4日周三 16:59`, with the year when it is
- * not this year. `timeZone` is for tests.
- */
 export function resetDate(resetsAt: string, now: number, lang: string, timeZone?: string): string {
   const zh = lang === 'zh'
   const at = Date.parse(resetsAt)
@@ -152,10 +131,6 @@ export function resetDate(resetsAt: string, now: number, lang: string, timeZone?
   return `${wd}, ${month} ${d}${y !== thisYear ? `, ${y}` : ''}, ${h % 12 || 12}:${mm} ${h < 12 ? 'AM' : 'PM'}`
 }
 
-/**
- * A Long Window: longer than one day (weekly, a billing period), from `windowMinutes` or else a label such as `7d`.
- * The page's copy of `isLongWindow` in core/quota-levels.ts; a test keeps the two equal.
- */
 export function longWindow(w: { label?: string; windowMinutes?: number }): boolean {
   let minutes = Number(w.windowMinutes)
   if (!(Number.isFinite(minutes) && minutes > 0)) {
@@ -166,10 +141,6 @@ export function longWindow(w: { label?: string; windowMinutes?: number }): boole
   return minutes > 1440
 }
 
-/**
- * One Quota window as the page draws it: percent used (0 after a reset passed) and its warning level. `warn` and
- * `fail` are a Short Window's levels; `long`, when given, a Long Window's (spec §3.26: a weekly window warns later).
- */
 export function windowState(
   w: { usedPercent: number; resetsAt: string; label?: string; windowMinutes?: number },
   now: number,
@@ -186,7 +157,6 @@ export function windowState(
   return { pct, passed, level }
 }
 
-/** WHY: a model group with both 5-hour and weekly limits renders every window in its column, shortest first (spec §3.26). */
 export function columnWindows<W extends { label?: string; name?: string; windowMinutes?: number }>(
   list: readonly W[],
   col: string,
@@ -201,25 +171,15 @@ export function columnWindows<W extends { label?: string; name?: string; windowM
   return list.filter((w) => (w.name || w.label || '') === col).sort((x, y) => mins(x) - mins(y))
 }
 
-/**
- * The window that binds first among those sharing one column (a model group with a 5-hour and a weekly limit, as
- * Antigravity CLI reports): the most used as the page draws it, the first on a tie. Undefined for none.
- */
 export function bindingWindow<
   W extends { usedPercent: number; resetsAt: string; label?: string; windowMinutes?: number },
 >(list: W[], now: number, warn: number, fail: number, long?: { warn: number; fail: number }): W | undefined {
-  // Closest to its own red level: a weekly 87% of 95 binds before a 5-hour 80% of 85.
   const share = (w: W) => windowState(w, now, warn, fail).pct / (long && longWindow(w) ? long.fail : fail)
   let best: W | undefined
   for (const w of list) if (!best || share(w) > share(best)) best = w
   return best
 }
 
-/**
- * A window whose reset time has passed: the numbers on record are from before the reset and nothing newer came
- * in. `since` is when they were last seen (the Quota's observation time, or the reset itself when that is
- * unknown). Null while the window is live, so the page shows a countdown instead.
- */
 export function passedWindow(
   w: { resetsAt: string },
   observedAt: string | undefined,
@@ -231,11 +191,9 @@ export function passedWindow(
   return { since: Number.isFinite(seen) ? new Date(seen).toISOString() : w.resetsAt }
 }
 
-/** The fullest live Quota window in percent, or -1 when the Account has no Quota data. */
 export function quotaPressure(a: LogicAccount, now: number): number {
   const q = a.quota
   if (q?.status !== 'ok' || !q.windows) return -1
-  // A named window covers only some models and never counts (spec §3.26).
   const windows = q.windows.filter((w) => !w.name)
   let max = -1
   for (const w of windows) {
@@ -246,18 +204,11 @@ export function quotaPressure(a: LogicAccount, now: number): number {
   return windows.length && max < 0 ? 0 : max
 }
 
-/**
- * Why an Account needs a look, most serious first: `error`, `health-fail`, `signed-out`, `login-expired` (ADR-0071),
- * `not-installed`,
- * `quota-high` (a live window at or over the warning level), `health-warn`. Empty when all is well. A Quota read from
- * another Account of the same login (`quota.from`, spec §3.21) is that Account's warning, so it counts once per group.
- */
 export function attentionReasons(
   a: LogicAccount,
   health: { fail: number; warn: number } | null,
   now: number,
   warn: number,
-  /** A Long Window's warning level (spec §3.26); without it every window uses `warn`. */
   longWarn: number = warn,
 ): string[] {
   const out: string[] = []
@@ -281,11 +232,6 @@ export function attentionReasons(
   return out
 }
 
-/**
- * How serious an Account's `quota-high` is: `fail` once a live window reaches its red level (`fail`, or `longFail` for
- * a Long Window: the bar turns red), else `warn`, so a running-low label takes the same color as the bar it speaks
- * about.
- */
 export function quotaHighLevel(
   a: LogicAccount,
   now: number,
@@ -303,13 +249,7 @@ export function quotaHighLevel(
   return 'warn'
 }
 
-/**
- * The one status badge an account row shows after its name (spec §3.27), most important first: `health-fail`
- * (needs fixing; an Expired Login, `login-expired`, before it), `quota-high` (running low), the other attention labels (`signed-out`, `not-installed`,
- * `health-warn`), then `next` (recommended) and last `api`. Null when none applies. `reasons` are attentionReasons'.
- */
 export function rowBadge(reasons: string[], opts: { next?: boolean; api?: boolean }): string | null {
-  // An Expired Login comes first: the account cannot start, so its quota or health says little (ADR-0071).
   for (const r of [
     'login-expired',
     'health-fail',
@@ -324,19 +264,10 @@ export function rowBadge(reasons: string[], opts: { next?: boolean; api?: boolea
   return null
 }
 
-/**
- * The Accounts whose sign-in expired (ADR-0071), API Accounts never, in the order given: what the Panel's summary
- * banner names. Its content changes only when this list does, so a refresh with the same answer redraws nothing.
- */
 export function expiredLogins<T extends LogicAccount>(accounts: readonly T[]): T[] {
   return accounts.filter((a) => a.kind !== 'api' && a.loginProblem?.kind === 'expired')
 }
 
-/**
- * The most serious reason an Account needs a look, as a message key and its values for the Panel to show where the
- * attention count is: `why.<reason>`; for `quota-high` the fullest live window at or over `warn`, with its label and
- * rounded percentage. Null when all is well.
- */
 export function attentionWhy(
   a: LogicAccount,
   health: { fail: number; warn: number } | null,
@@ -347,7 +278,6 @@ export function attentionWhy(
   const reason = attentionReasons(a, health, now, warn, longWarn)[0]
   if (!reason) return null
   if (reason !== 'quota-high') return { key: `why.${reason}`, vars: {} }
-  // The window furthest past its own warning level: a weekly window warns at `longWarn` (spec §3.26).
   let top: { label: string; pct: number; at: number } | null = null
   for (const w of a.quota?.windows ?? []) {
     if (w.name) continue
@@ -363,10 +293,6 @@ export function attentionWhy(
   }
 }
 
-/**
- * `items` in Display Order (spec §3.25): those whose key is in `order` first, in that order; the others after, in the
- * order they came. Names no longer there are simply not met.
- */
 export function inDisplayOrder<T>(
   items: readonly T[],
   key: (t: T) => string,
@@ -379,10 +305,6 @@ export function inDisplayOrder<T>(
     .map((x) => x.t)
 }
 
-/**
- * The categories of the History side list in the order the user dragged them to: the saved ones first, then the
- * others in the order `seen` gives (latest Session first). The empty category (Projects without one) stays last.
- */
 export function categoryOrder(seen: readonly string[], saved: readonly string[]): string[] {
   const has = new Set(seen)
   const out: string[] = []
@@ -391,12 +313,6 @@ export function categoryOrder(seen: readonly string[], saved: readonly string[])
   return out
 }
 
-/**
- * The Display Order after a drag (spec §3.25). `all` is every key of the list in the current Display Order, hidden
- * ones included; `shown` is what the screen showed, in its order, as units (one key, or a Same Login group that moves
- * as one). The unit at `from` moves to `to`; the shown keys then fill the places shown keys held in `all`, so keys a
- * filter hides keep their place among themselves.
- */
 export function reorder(
   all: readonly string[],
   shown: readonly (readonly string[])[],
@@ -416,10 +332,6 @@ export function reorder(
   return out
 }
 
-/**
- * Sorted copy: `pressure` (fullest Quota first), `name`, `recent` (last activity first), or `manual` (the Family's
- * Display Order `order`, names not in it after). The Main Account leads ties.
- */
 export function sortAccounts<T extends LogicAccount>(
   list: T[],
   mode: string,
@@ -452,10 +364,6 @@ export function sortAccounts<T extends LogicAccount>(
   return out
 }
 
-/**
- * Whether an Account is pinned (spec §3.25): its name is in `pinned`, or, for a Same Login, the name of any of its
- * directories, so the login is pinned as a whole.
- */
 export function pinnedIn(
   a: { name: string; sameLogin?: readonly string[] },
   pinned: readonly string[],
@@ -465,10 +373,6 @@ export function pinnedIn(
   )
 }
 
-/**
- * Whether an Account is Hidden (spec §3.25): its Family is in `hiddenFamilies`, or its name is in `hidden.<family>`,
- * or, for a Same Login, the name of any of its directories, so the login is hidden as a whole.
- */
 export function hiddenIn(
   a: { family: string; name: string; sameLogin?: readonly string[] },
   display: { hiddenFamilies?: readonly string[]; hidden?: Record<string, readonly string[]> },
@@ -480,10 +384,6 @@ export function hiddenIn(
   )
 }
 
-/**
- * Whether an Account is Disabled (ADR-0095): paused via `disabled.accounts.<family>` or via a disabled Family
- * without an explicit `keep.<family>` exception.
- */
 export function disabledIn(
   a: { family: string; name: string; kind?: string },
   disabled?: {
@@ -501,10 +401,6 @@ export function disabledIn(
   return false
 }
 
-/**
- * Pinned Accounts first (spec §3.25): the names in `pinned`, in that order, then the rest in the order they came.
- * A Same Login follows any of its pinned directories, so it stays together. Names no longer there are simply not met.
- */
 export function withPinned<T extends { name: string; sameLogin?: readonly string[] }>(
   list: readonly T[],
   pinned?: readonly string[],
@@ -515,10 +411,6 @@ export function withPinned<T extends { name: string; sameLogin?: readonly string
   return top.concat(list.filter((a) => !top.includes(a)))
 }
 
-/**
- * The sorted list with each Same Login together (spec §3.21): an Account, or the shown members of one login, in
- * order, at the place of its first member. A login with one shown member stays a plain Account.
- */
 export function loginClusters<T extends LogicAccount>(list: T[]): (T | T[])[] {
   const out: (T | T[])[] = []
   const placed = new Set<string>()
@@ -532,10 +424,6 @@ export function loginClusters<T extends LogicAccount>(list: T[]): (T | T[])[] {
   return out
 }
 
-/**
- * Whether every word of the query appears in the Account's name, ref, aliases (with their arguments), Family title,
- * model, plan, email or organization.
- */
 export function matchesQuery(a: LogicAccount, query: string, familyTitle: string): boolean {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean)
   if (!words.length) return true
@@ -555,20 +443,11 @@ export function matchesQuery(a: LogicAccount, query: string, familyTitle: string
   return words.every((w) => hay.includes(w))
 }
 
-/**
- * The Host arguments the alias `name` of this Account adds, or null when it adds none. Reads only own keys, so an
- * alias named like an Object method (`constructor`, `toString`) is not mistaken for one with arguments.
- */
 export function aliasArgsOf(a: LogicAccount, name: string): string[] | null {
   const args = a.aliasArgs && Object.hasOwn(a.aliasArgs, name) ? a.aliasArgs[name] : undefined
   return Array.isArray(args) && args.length ? args : null
 }
 
-/**
- * Where a new Account would live, derived from an existing one of the same Family (`…/.claude-work` gives
- * `…/.claude-<name>`, `…/.pi-work/agent` gives `…/.pi-<name>/agent`), or from a Main Account directory that is a
- * single dot folder (`…/.codex` gives `…/.codex-<name>`). Null when neither tells.
- */
 export function newAccountDir(
   accounts: LogicAccount[],
   family: string,
@@ -607,7 +486,6 @@ export function newAccountDir(
   return null
 }
 
-/** Share of input served from the prompt cache (0 to 1), or null without usage. */
 export function cacheHitRate(u: LogicAccount['usage']): number | null {
   if (u?.status !== 'ok') return null
   const read = Number(u.cacheReadTokens) || 0
@@ -615,7 +493,6 @@ export function cacheHitRate(u: LogicAccount['usage']): number | null {
   return total > 0 ? read / total : null
 }
 
-/** Tokens per day summed over Accounts, oldest first; days missing from an Account count as 0. */
 export function mergeDaily(lists: ({ date: string; totalTokens: number }[] | undefined)[]): {
   date: string
   totalTokens: number
@@ -631,10 +508,6 @@ export function mergeDaily(lists: ({ date: string; totalTokens: number }[] | und
     .map((date) => ({ date, totalTokens: sums[date] || 0 }))
 }
 
-/**
- * One usage for the directories of a Same Login (spec §3.21): their token counts and days added up, their newest
- * use. Directories without readable usage are left out; with none readable it is the first one's usage as it is.
- */
 export function mergeUsage(usages: (LogicUsage | undefined)[]): LogicUsage | undefined {
   const ok = usages.filter((u): u is LogicUsage => Boolean(u && u.status === 'ok'))
   if (ok.length < 2) return ok[0] || usages[0]
@@ -666,7 +539,6 @@ export function mergeUsage(usages: (LogicUsage | undefined)[]): LogicUsage | und
   }
 }
 
-/** The soonest Quota reset still ahead of `now`, with the window label and Account. */
 export function nextReset(
   accounts: LogicAccount[],
   now: number,
@@ -684,11 +556,6 @@ export function nextReset(
   return best
 }
 
-/**
- * Which tool the "Best to use now" card shows (spec §3.45): the one the family filter names, else the first in the
- * page's group `order` with a pick, else the first with an entry, so the card says why nothing can be picked. Quota
- * is never compared across tools. `others`: every other tool with an entry, in `order`, for the hover text.
- */
 export function pickNowChoice(
   pickNow: Record<string, { pick: string | null }> | undefined,
   order: string[],
@@ -700,11 +567,6 @@ export function pickNowChoice(
   return family ? { family, others: order.filter((f) => f !== family && has(f)) } : null
 }
 
-/**
- * A name to offer for a new Account of a Family, given its existing Account names (`main` included or not).
- * Numbered names (`001` … `007`) continue after the highest number with the same width (`008`); otherwise
- * `work`, then `work2`, `work3`, … whichever is free.
- */
 export function suggestName(names: string[]): string {
   const taken: Record<string, boolean> = {}
   for (const n of names) taken[n] = true
@@ -726,11 +588,6 @@ export function suggestName(names: string[]): string {
   for (let i = 2; ; i++) if (!taken[`work${i}`]) return `work${i}`
 }
 
-/**
- * A Finding's hint as the Panel shows it: for a fixable Finding, "run `sideby doctor --fix`" becomes the
- * Panel's own action (`action`, such as "use Fix all"), capitalized when it starts the hint. Hints of Findings
- * that are not fixable, and `--fix --force`, keep the command: Fix all would not do them.
- */
 export function panelHint(hint: string, fixable: boolean, action: string): string {
   if (!fixable || !hint) return hint
   return hint.replace(/run `sideby doctor --fix`/g, (_m: string, at: number) =>
@@ -738,31 +595,16 @@ export function panelHint(hint: string, fixable: boolean, action: string): strin
   )
 }
 
-/**
- * A Local Build the Panel can leave for npm itself (ADR-0024): the global `sideby` still runs it and the Panel may
- * write. Then switching to the release is the update, offered as a button instead of the `pnpm local --off` command.
- */
 export function canLeaveLocal(
   u: { localSwitch?: { running: string | null } } | null,
   readOnly: boolean,
 ): boolean {
   return !readOnly && !!u?.localSwitch && u.localSwitch.running === 'local'
 }
-/**
- * What a failed Local Build switch request means (ADR-0024): a lost connection (a background Panel restarting) or a
- * Portal's 5xx (it moved to the new code mid-request) may follow a switch that happened, so the state decides;
- * anything else is the server saying it did not switch.
- */
 export function switchFailure(e: { network?: boolean; status?: number }): 'wait' | 'check' | 'fail' {
   if (e.network) return 'wait'
   return (e.status ?? 0) >= 500 ? 'check' : 'fail'
 }
-/**
- * What a request that may swap the server's code (an Update, a Local Build switch; spec §3.23) has done. `failure` is
- * how the request failed (`switchFailure`), null for an answer. `landed` is what a fresh read of the state says
- * (the version runs, the switch is in place), null while the state cannot be read. `waitedOut`: the wait for the new
- * code is over. Without an answer only the state can confirm success; until the wait is over the page keeps reading.
- */
 export function codeSwapOutcome(s: {
   failure: 'wait' | 'check' | 'fail' | null
   landed: boolean | null
@@ -774,11 +616,6 @@ export function codeSwapOutcome(s: {
   if (!s.waitedOut) return 'waiting'
   return s.landed === false ? 'failed' : 'unknown'
 }
-/**
- * Whether a page whose server now runs another build reloads now (spec §3.23). It waits while the viewer is in the
- * middle of something, except in the update dialog or the version popover: they describe the old build, so a stale
- * version or error would stay on screen, and nothing is typed there. A running fix, check or update still waits.
- */
 export function reloadForBuild(s: {
   newBuild: boolean
   busy: boolean
@@ -788,20 +625,9 @@ export function reloadForBuild(s: {
   if (!s.newBuild || s.working) return false
   return !s.busy || s.updateView
 }
-/**
- * Runs a request that may swap the server's code (an Update, a Local Build switch; spec §3.23). A background Panel
- * restarting from the new code drops the answer, and a Portal moving to it may answer 5xx: without an answer only a
- * fresh read of the state that shows the change counts as success (`codeSwapOutcome`). Each wait starts when the
- * previous step ended, never before the request (an install can take longer than a wait): `windowMs` to confirm the
- * change, reading every `pollMs` and once more at the end, then `windowMs` for the new build, which `reload`s the
- * page. `done(answer)` returns false to stop after it; `stuck` when no new build came, `fail(error)` when the change
- * did not happen, `unknown` when the state never answered.
- */
 export async function runCodeSwap(io: {
   send: () => Promise<unknown>
-  /** Reads the state; true when this read answered. */
   readState: () => Promise<boolean>
-  /** What the state just read says: the change is in place (true), is not (false), or cannot tell (null). */
   landed: () => boolean | null
   newBuild: () => boolean
   reload: () => void
@@ -829,7 +655,6 @@ export async function runCodeSwap(io: {
   let until = io.now() + io.windowMs
   for (;;) {
     const landed = cut ? ((await io.readState()) ? io.landed() : null) : null
-    // The server runs another build: the change is in place, and this page reloads into it.
     if (io.newBuild()) return io.reload()
     const out = codeSwapOutcome({ failure, landed, waitedOut: io.now() > until })
     if (out === 'failed') return io.fail(error)
@@ -846,13 +671,6 @@ export async function runCodeSwap(io: {
     await io.readState()
   }
 }
-/**
- * The plain sentence the Panel shows for a Finding, or for a Fix result with `prefix` `fixres.`: the message of
- * `<prefix><code>`, `.<params.form>` added when the check names a variant and `.one`/`.other` by `params.n` when the
- * message has both, in `table` (the Panel's language) or else in English, with `{item}` and every param put in. Empty
- * when English has no message for it, or the Finding lacks a value the message needs (one saved by an older sideby):
- * the check's own text is shown then.
- */
 export function findingSentence(
   f: { code: string; item?: string; params?: Record<string, string | number> },
   table: Record<string, string>,
@@ -874,19 +692,10 @@ export function findingSentence(
   return missing ? '' : out
 }
 
-/**
- * Whether the Panel fixes Finding `f` with a button of its own: a sideby skill behind this version while the
- * Update plan says sideby may update it (`skillUpdatable`). Such Findings stay out of the prompt for an AI agent.
- */
 export function panelFixes(f: { code?: string }, skillUpdatable: boolean): boolean {
   return skillUpdatable && f.code === 'skill.outdated'
 }
 
-/**
- * The prompt "Copy for AI" puts on the clipboard, in English (ADR-0134): each Finding that has no automatic fix
- * (numbered, with its account, item, level, message and hint), `sideby doctor --fix` first when some Findings do have
- * one, and the language (`lang`) to talk to the user in. Empty when every Finding has an automatic fix.
- */
 export function fixPrompt(
   findings: readonly {
     account: string
@@ -916,12 +725,6 @@ export function fixPrompt(
   ].join('\n\n')
 }
 
-/**
- * The prefix a Family's short commands put before their Account's name, from the config aliases of its Accounts: an
- * alias that is a prefix plus its Account's name (`cc001` for `claude:001`) gives the prefix, and the most common one
- * wins (then the longer, then the first alphabetically). Aliases that do not end in their Account's name (`codex001`
- * for `codex:main`, `cc-ds` for `claude:011`) are ignored. Empty when no pattern shows.
- */
 export function aliasPrefix(accounts: LogicAccount[], family: string): string {
   const counts: Record<string, number> = {}
   for (const a of accounts) {
@@ -939,10 +742,6 @@ export function aliasPrefix(accounts: LogicAccount[], family: string): string {
   )
 }
 
-/**
- * A short command to offer for a new Subscription Account `name` of a Family: its alias prefix (`aliasPrefix`) plus
- * `name` (`cc008`). Empty when no pattern shows, or without a name. The caller still checks the result like any alias.
- */
 export function suggestAlias(accounts: LogicAccount[], family: string, name: string): string {
   if (!name) return ''
   const prefix = aliasPrefix(accounts, family)
@@ -952,13 +751,6 @@ export function suggestAlias(accounts: LogicAccount[], family: string, name: str
   return ''
 }
 
-/**
- * A short command to offer for a new API Account of a Family that calls `vendor` (its Vendor Slug, used as given): the
- * Family's alias prefix, a dash and the slug (`cc-ds`), so the name says what the Account calls rather than a number.
- * A prefix that already ends in a dash or underscore (`cc-` from `cc-001`) gets no second one. Empty without a slug,
- * or when the Family's short commands show no prefix: sideby never invents one. The caller still checks the result
- * like any alias (an invalid or taken slug fails there).
- */
 export function vendorAlias(accounts: LogicAccount[], family: string, vendor: string): string {
   const slug = String(vendor || '').trim()
   if (!slug) return ''
@@ -966,21 +758,11 @@ export function vendorAlias(accounts: LogicAccount[], family: string, vendor: st
   return prefix ? prefix + '-' + slug : ''
 }
 
-/**
- * An Account's short commands in the order the Panel lists them: those that only start it (`pi001`) first, then those
- * that add Host arguments (`pi-glm`, `pi-kimi`), each group in name order.
- */
 export function orderedAliases(a: LogicAccount): string[] {
   const all = (a.aliases || []).slice().sort((x, y) => (x < y ? -1 : x > y ? 1 : 0))
   return all.filter((x) => !aliasArgsOf(a, x)).concat(all.filter((x) => aliasArgsOf(a, x)))
 }
 
-/**
- * What names an Account in its row or card. An API Account with a short command that adds no arguments is named by
- * it (`cc-kimi`): the short command says which Vendor it calls, its name is only a number, and its ref stays in the
- * line under the title. Every other Account keeps its name. `aliases`: the short commands shown after the title, in
- * `orderedAliases` order.
- */
 export function accountTitle(a: LogicAccount): { title: string; byAlias: boolean; aliases: string[] } {
   const all = orderedAliases(a)
   const plain = a.kind === 'api' ? all.filter((x) => !aliasArgsOf(a, x))[0] : undefined
@@ -988,11 +770,6 @@ export function accountTitle(a: LogicAccount): { title: string; byAlias: boolean
   return { title: a.name, byAlias: false, aliases: all }
 }
 
-/**
- * Why `alias` cannot become the short command of `ref`, by the config rules: `pattern` (not a shell-safe name,
- * matched against the config's own pattern source), `reserved` (a shell keyword, builtin or `sideby`), `taken`
- * (the config already maps it to another Account). Empty when it is fine or empty.
- */
 export function aliasIssue(
   alias: string,
   pattern: string,
@@ -1008,21 +785,12 @@ export function aliasIssue(
   return ''
 }
 
-/**
- * An email with the local part hidden for screen sharing: its first character, three dots, then the domain
- * (`a•••@example.com`). Text without an `@` keeps only its first character.
- */
 export function maskEmail(email: string): string {
   const at = email.lastIndexOf('@')
   const first = Array.from(email)[0] || ''
   return at > 0 ? `${first}•••${email.slice(at)}` : first ? `${first}•••` : ''
 }
 
-/**
- * The header's "Updated …" age as a message key and count. The state reloads every 20 s, so the whole first minute
- * is "just now": a count of seconds would tick all the time and make an idle page look busy. After that, whole
- * minutes, hours and days, which only show when refreshes stopped (connection lost, page hidden, load failing).
- */
 export function updatedAge(ms: number): { key: string; n?: number } {
   const m = Number.isFinite(ms) ? Math.floor(ms / 60000) : 0
   if (m < 1) return { key: 'time.justNow' }
@@ -1032,7 +800,6 @@ export function updatedAge(ms: number): { key: string; n?: number } {
   return { key: 'time.dAgo', n: Math.floor(h / 24) }
 }
 
-/** What the Sessions page needs of a Live Session (spec §3.32); the full shape is `LiveSession` in core/live-sessions.ts. */
 export interface LogicSession {
   account: string
   accountLabel?: string
@@ -1048,10 +815,6 @@ export interface LogicSession {
   unread?: boolean
 }
 
-/**
- * The Sessions page order: a Session that needs the user first, then the most recent activity (`updatedAt`, else
- * `startedAt`), then the label, so two answers with the same Sessions keep the same order.
- */
 export function sortSessions<T extends LogicSession>(list: readonly T[]): T[] {
   const at = (s: T) => {
     const ts = Date.parse(s.updatedAt || s.startedAt || '')
@@ -1068,7 +831,6 @@ export function sortSessions<T extends LogicSession>(list: readonly T[]): T[] {
     )
 }
 
-/** What a running list needs of a Session to group it by Project (ADR-0154). */
 export interface GroupSession {
   account?: string
   sessionId: string
@@ -1083,11 +845,6 @@ export interface GroupSession {
   updatedAt?: string
 }
 
-/**
- * ADR-0154: one heading of a running list grouped by Project, and what it says while it is folded. `key` is
- * `project:<path>`, `bots` or `asleep`, by which a fold is remembered; `here` is the Project of the workspace in
- * front; `asleep` holds chats with nothing new, behind one line; `open` says whether it starts unfolded.
- */
 export interface ProjectGroup<T> {
   key: string
   kind: 'project' | 'bots' | 'asleep'
@@ -1106,13 +863,6 @@ export function groupRowId(s: GroupSession): string {
   return `${s.account || ''} ${s.sessionId}`
 }
 
-/**
- * WHY: ADR-0154. One grouping for the Orca plugin, the Panel and `sideby sessions --group project`. A Project has a
- * heading only while one of its Sessions is awake or has something new; chats asleep elsewhere share the last group,
- * and Orca bots, which work in no repository, one of their own. The Project in front comes first, then the ones with
- * the most that needs the user, the most new replies and the most at work. `shown` (group keys and row ids in screen
- * order) holds all that while the list is open: only a Session that needs the user moves up, inside its group.
- */
 export function projectGroups<T extends GroupSession>(
   list: readonly T[],
   opts: { here?: string; shown?: readonly string[] } = {},
@@ -1121,7 +871,6 @@ export function projectGroups<T extends GroupSession>(
   const stateOf = (s: T) =>
     s.status === 'needs-you' ? 'needs' : s.status === 'busy' ? 'busy' : s.unread ? 'fresh' : 'idle'
   const rank = { needs: 0, fresh: 1, busy: 2, idle: 3 }
-  // WHY: a chat read in the open list stays where it is, though it is asleep and holds nothing new now.
   const quiet = (s: T) => s.status === 'sleeping' && !s.unread && !at.has(groupRowId(s))
   const groups = new Map<string, ProjectGroup<T>>()
   const add = (s: T, kind: ProjectGroup<T>['kind'], key: string, name: string) => {
@@ -1169,7 +918,6 @@ export function projectGroups<T extends GroupSession>(
       b.fresh - a.fresh ||
       b.busy - a.busy,
   )
-  // WHY: a group with no other row lists its sleeping chats when it opens, so they count too.
   const few = out.reduce((n, g) => n + (g.kind === 'asleep' ? 0 : g.rows.length || g.asleep.length), 0) <= 12
   for (const g of out) {
     g.open = g.kind !== 'asleep' ? few || g.here || g.needs > 0 : out.length === 1
@@ -1188,22 +936,15 @@ export function projectGroups<T extends GroupSession>(
   return out
 }
 
-/** ADR-0159: how many a running list says it has. A chat asleep with nothing new does not run and waits for nobody. */
 export function runningCount(list: readonly GroupSession[]): number {
   return list.filter((s) => s.status !== 'sleeping' || s.unread).length
 }
 
-/** ADR-0159: one turn of a Session, so a Session that asks again counts as not visited. */
 export function turnKey(s: GroupSession): string {
   const asks = s.status === 'needs-you' ? 'asks ' : ''
   return `${groupRowId(s)} ${asks}${s.waitingFor?.at || s.lastReply?.at || ''}`
 }
 
-/**
- * ADR-0159: where "Next" goes: what needs the user, then new replies, an Orca bot's after the user's own Sessions.
- * `visited` holds the `turnKey` of what Next went to, oldest first: opening a Session answers nothing, so one that
- * still asks comes again only after everything else, and never blocks the rest.
- */
 export function nextUp<T extends GroupSession>(
   list: readonly T[],
   visited: readonly string[] = [],
@@ -1227,10 +968,6 @@ export function nextUp<T extends GroupSession>(
     )[0]
 }
 
-/**
- * ADR-0154: a group's name and what its heading says is inside, most pressing first; `n` alone fits where the words do not.
- * What is idle or asleep is said only when nothing else is.
- */
 export function groupWords(
   g: Omit<ProjectGroup<unknown>, 'rows'>,
   lang: string,
@@ -1266,20 +1003,12 @@ export function groupWords(
   return { name, marks: marks.filter((m) => m.n > 0) }
 }
 
-/**
- * WHY: ADR-0130. The line under a Session's title: what it asks, else how its last reply ends. Nothing while it works,
- * so a running turn does not redraw the page at every poll.
- */
+/** WHY: ADR-0130. Nothing while it works, so a running turn does not redraw the page at every poll. */
 export function sessionSaid(s: LogicSession): { text: string; at?: string; more?: number } | null {
   if (s.waitingFor) return s.waitingFor
   return s.status !== 'busy' && s.lastReply ? s.lastReply : null
 }
 
-/**
- * Everything a Sessions row shows except its age, as plain values: the page redraws a row only when this changes.
- * `reason` is in it, so a Session that keeps `needs-you` for another reason (a decision instead of its Host asking)
- * gets its button and its hint redrawn.
- */
 export function sessionRowShape(
   s: LogicSession & {
     family?: string
@@ -1313,12 +1042,6 @@ export function sessionRowShape(
   ]
 }
 
-/**
- * How a Session's Started From id is shown (spec §3.32): the message key of the whole chip text for a name the page
- * translates, else the name.
- * The reader already cleans the id; it is cleaned again here, so the page never shows more than 24 letters, digits
- * and `._-`, and the caller puts it in as text only. Null when there is nothing to show.
- */
 export function startedFromView(id: unknown): { key?: string; name: string; orca: boolean } | null {
   if (typeof id !== 'string') return null
   if (id === 'script') return { key: 'spage.fromScript', name: id, orca: false }
@@ -1331,16 +1054,11 @@ export function startedFromView(id: unknown): { key?: string; name: string; orca
   return name ? { name, orca: id === 'orca' } : null
 }
 
-/** How long ago a Session was last active, as a message key and count; null when it has no time at all. */
 export function sessionAge(s: LogicSession, now: number): { key: string; n?: number } | null {
   const ts = Date.parse(s.updatedAt || s.startedAt || '')
   return Number.isFinite(ts) ? updatedAge(Math.max(0, now - ts)) : null
 }
 
-/**
- * The three parts of a Session Label as the row shows them: the Account's short name (bold), the Host's title (the
- * working directory's name when the Host gave none) and the first 8 characters of the id (monospace).
- */
 export function sessionLabelParts(s: LogicSession): { account: string; title: string; id: string } {
   const dir = (s.cwd || '').replace(/\/+$/, '').split('/').pop() || ''
   return {
@@ -1350,7 +1068,6 @@ export function sessionLabelParts(s: LogicSession): { account: string; title: st
   }
 }
 
-/** What "Send to it" needs of a Message receipt (spec §3.32 step 2); the full shape is `MessageReceipt` in core/messages.ts. */
 export interface LogicMessage {
   status: string
   pasteText?: string
@@ -1358,14 +1075,6 @@ export interface LogicMessage {
   needsApproval?: boolean
 }
 
-/**
- * What the "Send to it" dialog shows after a send: `done` (the Host took it; `hint` is any note, shown as a yellow
- * hint), `approve` (it took it, but the target shows it only once the user approves it there; `reason` says how, ADR-0045),
- * `paste` (the user pastes `pasteText`; `reason` says why, `jump` offers the
- * target's Orca tab), `stored` (kept as a file only; `pasteText` for reference) or `unknown` (sideby could not tell if
- * it arrived, ADR-0065: `reason` says why, and `pasteText` is offered only with a caution, never as the next step).
- * A status this page does not know is shown as `unknown`, never as a request to paste. `key` is the headline's key.
- */
 export function sendResultView(
   m: LogicMessage,
   orca: boolean,
@@ -1404,30 +1113,22 @@ export function sendResultView(
   return { kind: 'unknown', key: 'send.unknown', pasteText, reason: note, hint: '', jump: false }
 }
 
-/** The chip a Sessions row shows for the latest Message to it, or null when there is none worth showing. */
 export function messageChip(
   status: string | undefined,
   needsApproval?: boolean,
 ): { key: string; tone: 'ok' | 'warn' | 'accent' } | null {
-  // Taken by the Host, but shown only once the user approves it in the target's terminal (ADR-0045).
   if (status === 'delivered' && needsApproval) return { key: 'send.chip.approve', tone: 'warn' }
   if (status === 'delivered') return { key: 'send.chip.delivered', tone: 'accent' }
   if (status === 'read') return { key: 'send.chip.read', tone: 'ok' }
   if (status === 'paste-needed') return { key: 'send.chip.paste', tone: 'warn' }
-  // Given to the channel, but never confirmed (ADR-0065).
   if (status === 'unknown') return { key: 'send.chip.unknown', tone: 'warn' }
   return null
 }
 
-/**
- * Whether a Session's latest Message asks the user to look: it waits for a paste, or it could not be confirmed. The
- * Sessions tab counts running Sessions for which this holds.
- */
 export function messageToCheck(status: string | undefined): boolean {
   return status === 'paste-needed' || status === 'unknown'
 }
 
-/** The latest Message to one Session, as `/api/sessions/messages` gives it (`PanelMessageStatus` in handler.ts). */
 export interface LogicMessageStatus {
   id: string
   status: string
@@ -1437,7 +1138,6 @@ export interface LogicMessageStatus {
   needsApproval?: boolean
 }
 
-/** A Session Label without its short id: `cc002 · knip cleanup · 61230c3d` → `cc002 · knip cleanup`. */
 export function shortSessionLabel(label: string | undefined): string {
   const parts = (label || '').split(' · ').filter(Boolean)
   if (parts.length > 1 && /^[0-9a-f]{8}$/i.test(parts[parts.length - 1]!)) parts.pop()
@@ -1446,13 +1146,6 @@ export function shortSessionLabel(label: string | undefined): string {
 
 export type MessageNewsKind = 'new' | 'approve' | 'read' | 'paste' | 'unknown'
 
-/**
- * What changed between two readings of the latest Messages, for the Panel's notices (spec §3.32): `new` (a Message
- * reached a Session), `approve` (it reached one that shows it only once the user approves it, ADR-0045), `read` (its
- * Session read it), `paste` (it waits for the user to paste it) or `unknown` (sideby could not confirm it arrived,
- * ADR-0065; announced once, as the status never changes by itself). The first reading (`before` null) only sets the
- * baseline, so opening the Panel announces nothing that was already there.
- */
 export function messageNews(
   before: Record<string, LogicMessageStatus> | null,
   after: Record<string, LogicMessageStatus>,
@@ -1460,7 +1153,6 @@ export function messageNews(
   if (!before) return []
   const out: { kind: MessageNewsKind; sessionId: string; id: string; to: string; from: string }[] = []
   for (const [sessionId, m] of Object.entries(after)) {
-    // A kept Message that is not delivered yet says nothing; it is announced once it arrives or needs a paste.
     if (m.status === 'stored') continue
     const was = before[sessionId]
     const same = was && was.id === m.id
@@ -1484,10 +1176,6 @@ export function messageNews(
   return out
 }
 
-/**
- * Whether "Send to it" must wait: any screenshot that failed (refused, or its upload broke) stops the send, so a
- * message never goes without a picture the user added. `names` lists them for the note; null lets it go.
- */
 export function sendBlock(
   files: readonly { name: string; status: string }[],
 ): { key: 'send.blocked'; names: string } | null {
@@ -1495,11 +1183,6 @@ export function sendBlock(
   return failed.length ? { key: 'send.blocked', names: failed.join(', ') } : null
 }
 
-/**
- * Why "Send to it" refuses a file before uploading it, as a message key, or null when it may go: images only (PNG,
- * JPEG, GIF, WebP), at most 20 MB each, at most 5. `kept` is how many the dialog already holds. The server checks all
- * three again; this only says it sooner.
- */
 export function sendFileProblem(
   file: { type?: string; size: number },
   kept: number,
@@ -1511,10 +1194,6 @@ export function sendFileProblem(
   return null
 }
 
-/**
- * A working directory short enough for one row: whole when it fits in `max` characters, else its root (`~` or the
- * first folder) and its last two folders around an ellipsis, else only the end. Empty when there is none.
- */
 export function shortCwd(cwd: string | undefined, max = 44): string {
   if (!cwd) return ''
   if (cwd.length <= max) return cwd
@@ -1524,20 +1203,12 @@ export function shortCwd(cwd: string | undefined, max = 44): string {
   return short.length <= max && parts.length > 4 ? short : `…${cwd.slice(-(max - 1))}`
 }
 
-/**
- * The Panel's language: a host `lang` of `en` or `zh` wins; `auto` uses the viewer's saved choice, then the browser
- * language (`zh*` gives Chinese, anything else English).
- */
 export function panelLang(host: string, saved: string, browser: string): string {
   if (host === 'en' || host === 'zh') return host
   if (saved === 'en' || saved === 'zh') return saved
   return /^zh/i.test(browser || '') ? 'zh' : 'en'
 }
 
-/**
- * The Account that makes the Panel's Auto Handoff hint worth showing (spec §3.17): Auto Handoff is off and a
- * subscription Account of a Family that can start a Handoff is at or above the threshold. The fullest wins.
- */
 export function handoffHintAccount(
   accounts: readonly LogicAccount[],
   settings: { auto: boolean; threshold: number },
@@ -1555,7 +1226,6 @@ export function handoffHintAccount(
   return best
 }
 
-/** The settings `/api/handoff/*` sends, as `sideby handoff --json` prints them. */
 export type HandoffSettingsView = HandoffSettings
 
 export interface HandoffForm {
@@ -1566,11 +1236,9 @@ export interface HandoffForm {
   wait: number
   countdown: number
   orders: Record<string, { policy: string; order: string[] }>
-  /** Left out: unchanged. */
   crossOrganization?: string[]
 }
 
-/** What the Panel's Auto Handoff form changed, as the `change` /api/handoff/configure takes; {} when nothing. */
 export function handoffChangeOf(s: HandoffSettingsView, f: HandoffForm): Record<string, unknown> {
   const c: Record<string, unknown> = {}
   if (f.auto !== s.auto) c.auto = f.auto
@@ -1593,11 +1261,6 @@ export function handoffChangeOf(s: HandoffSettingsView, f: HandoffForm): Record<
   return c
 }
 
-/**
- * What the Panel's Remote Control button says (spec §3.22): `on` when a group used by a subscription Account turns it
- * on, else `default` when one leaves it to Claude Code, else `off`; null without groups. Groups used only by API
- * Accounts do not count: those never sign in to claude.ai.
- */
 export function remoteControlSummary(
   groups: readonly { accounts: readonly string[]; state: string }[],
   apiRefs: readonly string[],
@@ -1609,10 +1272,6 @@ export function remoteControlSummary(
   return 'off'
 }
 
-/**
- * What the Panel's Advisor row says (spec §3.41): the one state every readable settings file has (`fable`, `opus`,
- * `sonnet`, `other` or `off`), `mixed` when they differ, `off` when none can be read; null without groups.
- */
 export function advisorSummary(groups: readonly { state: string }[]): string | null {
   if (!groups.length) return null
   const seen = [
@@ -1622,12 +1281,6 @@ export function advisorSummary(groups: readonly { state: string }[]): string | n
   return seen.length === 1 ? (seen[0] as string) : 'mixed'
 }
 
-/**
- * The choice the Advisor dialog waits to confirm after a click on `v` (spec §3.41): `v`, unless it is the model the
- * files already name (`current`) and choosing it changes nothing (`pending`, from `advisorPending`); then nothing waits.
- * A file that already names the model but still needs a change (its `env` turns experimental features off, or the
- * unlock is off) keeps the choice, so the dialog offers that change.
- */
 export function advisorPick(
   v: string,
   current: string | null,
@@ -1636,13 +1289,6 @@ export function advisorPick(
   return v === current && !pending.todo.length && !pending.unlocks ? null : v
 }
 
-/**
- * Where a menu or popover goes next to its anchor, all in viewport pixels. It opens below when its whole height fits
- * there, else above when it fits there, else on the side with more room, its height capped at that room so it scrolls
- * inside. Below `margin` from each edge and `gap` from the anchor. When neither side has even `min` pixels (a tiny
- * window, an anchor near an edge), it takes the whole height of the window instead, over the anchor. Horizontally it
- * lines up with the anchor's left edge (`start`) or right edge (`end`), kept inside the window.
- */
 export function menuPlacement(
   anchor: { top: number; bottom: number; left: number; right: number },
   size: { width: number; height: number },
@@ -1666,10 +1312,6 @@ export function menuPlacement(
   return { left, top: margin, maxHeight: above, above: true }
 }
 
-/**
- * The option a key moves to in a row of radio buttons (WAI-ARIA radio group): the arrows step and wrap around, Home
- * and End go to the ends. -1 for any other key, or an empty row.
- */
 export function radioStep(count: number, index: number, key: string): number {
   if (count < 1) return -1
   if (key === 'ArrowRight' || key === 'ArrowDown') return (index + 1) % count
@@ -1679,31 +1321,14 @@ export function radioStep(count: number, index: number, key: string): number {
   return -1
 }
 
-/**
- * Whether arrow-key use of a row of radio dots carries into the next render, which puts focus back on the dot in use.
- * `focus` is where focus is before the render: nowhere in particular (the page or the dialog, as when a busy render
- * disabled the dots), on a dot, or on another control. Once the user has moved to another control, keyboard use ends.
- */
 export function dotsKeepKeyboard(focus: 'none' | 'dot' | 'other'): boolean {
   return focus !== 'other'
 }
 
-/** The key a Same Login group keeps its folded state under: its members, in a fixed order. */
 export function loginKey(refs: readonly string[]): string {
   return `login:${[...refs].sort().join(',')}`
 }
 
-/**
- * `text` without key-shaped strings (spec §3.28), each replaced by `[key removed]`. First, anywhere in a word, URLs
- * and query strings included: a known key prefix (`sk-`, which covers `sk-ant-` and `sk-proj-`, `xai-`, `gsk_`,
- * `AIza`, `ghp_`, `github_pat_`) followed by 16 or more token characters, an AWS access key id (`AKIA` or `ASIA` and
- * 16 capitals or digits), and a JWT (three base64url parts joined by dots, the first starting `eyJ`). Then any run of
- * 32 or more letters, digits, `_`, `-` or `+` that mixes letters and digits, unless the whitespace-free word it sits
- * in is a URL or a file path (it has a `/`); a 40-character git SHA is such a run. Everything else, whitespace and
- * newlines included, stays as it was, except a URL with userinfo is reduced to scheme and host (credentials, path,
- * query and fragment removed). `removed` says whether anything was taken out, so the caller can point the user to the
- * key box.
- */
 export function stripSecrets(text: string): { text: string; removed: boolean } {
   const mark = '[key removed]'
   let removed = false
@@ -1715,8 +1340,7 @@ export function stripSecrets(text: string): { text: string; removed: boolean } {
         return mark
       },
     )
-    // URL userinfo is a credential too. Keep only its origin, and drop path/query/fragment with it; this also covers
-    // a proxy URL pasted into the fixed network diagnosis task before its prompt is previewed or written to disk.
+    // WHY: URL userinfo is a credential, and the path or query beside it may hold one: only the origin stays.
     w = w.replace(/\b[a-z][a-z\d+.-]*:\/\/\S+/gi, (value) => {
       const trailing = /[),.;!?]+$/.exec(value)?.[0] ?? ''
       try {
@@ -1728,7 +1352,6 @@ export function stripSecrets(text: string): { text: string; removed: boolean } {
         return value
       }
     })
-    // Proxy environment values also allow user:password@host without a scheme. Keep only the host and port.
     // WHY: both parts are bounded and a word without "@" is skipped, so a long run without spaces (200,000 CJK
     // characters took 27 s) costs time in proportion to its length.
     if (w.includes('@'))
@@ -1756,10 +1379,6 @@ export function stripSecrets(text: string): { text: string; removed: boolean } {
   return { text: out, removed }
 }
 
-/**
- * Network Guard facts for the `network` AI Task (spec §3.35), one plain line each, from the Panel state's `network`:
- * the switch, the allowed countries and the newest result per address. No address is ever in it, only countries.
- */
 export function networkTaskFacts(n: {
   guard: boolean
   allow: readonly string[]
@@ -1776,15 +1395,13 @@ export function networkTaskFacts(n: {
   accounts: readonly { ref: string; skip?: string }[]
 }): string[] {
   const out = [`guard: ${n.guard ? 'on' : 'off'}`, `allow: ${n.allow.join(', ') || 'none'}`]
-  // ADR-0099 amendment: how many exit addresses are allowed, never which: the facts go into a prompt.
+  // WHY: these facts go into a prompt, so only the number of allowed addresses, never an address.
   if (n.allowIp?.length) out.push(`exit IP limited to ${n.allowIp.length} address(es) (not shown)`)
   for (const t of n.targets) {
     let host = t.url
     try {
       host = new URL(t.url).hostname
-    } catch {
-      // keep the URL
-    }
+    } catch {}
     out.push(
       `${host}: ${t.status}${t.blockedByIp ? ' (exit IP not in the allowed list)' : ''}${t.loc ? `, country ${t.loc}` : ''}${t.checkedAt ? `, checked ${t.checkedAt}` : ''}${t.error ? `, ${t.error}` : ''} (${t.accounts.join(', ')})`,
     )
@@ -1793,7 +1410,6 @@ export function networkTaskFacts(n: {
   return out
 }
 
-/** The kinds of AI Task (spec §3.28); anything else is refused. */
 export const AI_TASK_KINDS = [
   'free',
   'fix',
@@ -1812,11 +1428,6 @@ export const AI_TASK_KINDS = [
 ] as const
 export type AiTaskKind = (typeof AI_TASK_KINDS)[number]
 
-/**
- * The message keys of the AI dialog for `task` (spec §3.28 "每个入口的提示"): its title, the text box placeholder and
- * the example chips. Each comes from the task's own key (`ask.title.<task>`, `ask.ph.<task>`, `ask.ex.<task>.1` to
- * `.3`) when `has` knows it, otherwise from `free`'s: `ask.title`, `ask.ph.free` and `freeChips`.
- */
 export function askCopy(
   task: string,
   has: (key: string) => boolean,
@@ -1829,11 +1440,6 @@ export function askCopy(
   return { title, placeholder, chips: chips.length ? chips : freeChips.slice() }
 }
 
-/**
- * The message key the AI dialog adds after its confirm line for an Account of `family` (ADR-0031, ADR-0070): with
- * config `ask.permissions: account` every AI Task starts with the Account's own arguments, so its checks may be off;
- * otherwise a Family whose checks stay on says so, and any other Family adds nothing.
- */
 export function askPermissionNote(
   state: { aiTaskPermissions?: string; families?: { id: string; aiTaskSafe?: boolean }[] } | null,
   family: string,
@@ -1843,21 +1449,10 @@ export function askPermissionNote(
   return (state.families || []).some((f) => f.id === family && f.aiTaskSafe) ? 'ask.safe' : null
 }
 
-/**
- * Whether the Panel hands its AI Tasks to the Portal around it (ADR-0030): createPanelHandler was given
- * `ask: { bridge: 'postMessage' }` and the page sits in a frame. A Panel opened on its own is its own parent; it keeps
- * its header "Let AI do it" button and its own dialog. The page decides this when it loads.
- */
 export function askBridged(boot: { ask?: { bridge?: string } | null }, win: { parent: unknown }): boolean {
   return boot.ask?.bridge === 'postMessage' && Boolean(win.parent) && win.parent !== win
 }
 
-/**
- * Hands an AI Task to the Portal around the Panel (ADR-0030) when `askBridged` says so: posts
- * `{ type: 'local-tools:ask', version: 1, preset, native: { task, text, context }, text }` to the parent with the
- * Panel's own origin as the target, and says it did, so the Panel opens no dialog of its own. Otherwise posts nothing
- * and returns false.
- */
 export function askBridge(
   boot: { ask?: { bridge?: string } | null },
   opts: { task?: string; text?: string; context?: object | null } | undefined,
@@ -1883,21 +1478,10 @@ export function askBridge(
   return true
 }
 
-/**
- * Whether "Open settings.json" hands the file to the Portal around the Panel (spec §3.30, ADR-0033 amendment):
- * createPanelHandler was given `open: { bridge: 'postMessage' }` and the page sits in a frame. A Panel opened on its
- * own is its own parent; its server opens the file.
- */
 export function openBridged(boot: { open?: { bridge?: string } | null }, win: { parent: unknown }): boolean {
   return boot.open?.bridge === 'postMessage' && Boolean(win.parent) && win.parent !== win
 }
 
-/**
- * Hands a file to the Portal around the Panel when `openBridged` says so: posts
- * `{ type: 'local-tools:open', version: 1, path }` (an absolute path, never the file's content) to the parent with the
- * Panel's own origin as the target, and says it did. Otherwise, or for a path that is not absolute, posts nothing and
- * returns false.
- */
 export function openBridge(
   boot: { open?: { bridge?: string } | null },
   path: unknown,
@@ -1912,12 +1496,6 @@ export function openBridge(
   return true
 }
 
-/**
- * Whether a `message` event asks the Panel to read its state again (ADR-0006, 2026-11-02 amendment): the Portal around
- * it changed something the Panel shows (its own Unattended switch, say) and posted
- * `{ type: 'local-tools:refresh', version: 1 }`. Only the frame's own parent at the Panel's own origin counts; a Panel
- * opened on its own has no parent to listen to. The message only triggers a read, never a change.
- */
 export function portalRefresh(
   event: { source: unknown; origin: string; data: unknown },
   win: { parent: unknown; location: { origin: string } },
@@ -1928,12 +1506,6 @@ export function portalRefresh(
   return Boolean(d && typeof d === 'object' && d.type === 'local-tools:refresh' && d.version === 1)
 }
 
-/**
- * The "Attached files" section of a Task Prompt (spec §3.28 "附件"), in English (ADR-0134): one line per file with its
- * absolute path and kind, plus how to look at a video. Empty without files. `heading` goes before the section title,
- * so a prompt with Markdown headings (`## `, a Task Spec from a Portal) gets one of its level. sideby's own Task
- * Prompts and the ones a Portal hands over (ADR-0030) share it, word for word.
- */
 export function attachedSection(files: readonly { path: string; kind: string }[], heading = ''): string {
   if (!files.length) return ''
   const lines = files.map((f) => '- ' + f.path + ' (' + (f.kind === 'video' ? 'video' : 'image') + ')')
@@ -1944,14 +1516,6 @@ export function attachedSection(files: readonly { path: string; kind: string }[]
   return heading + 'Attached files\n' + lines.join('\n')
 }
 
-/**
- * The Task Prompt of an AI Task (spec §3.28), in English (ADR-0134): what to do, the context given, the fixed rules,
- * pointers for the task and the invitation to contribute. `lang` decides only the language it asks to be talked to
- * in. For `free` the user's `text` is what to do; for the other tasks it follows the task's own sentence. `text` and
- * every context string go through `strip` (pass `stripSecrets`), so no key-shaped string reaches the prompt; the
- * caller still checks `text` itself to warn the user. Context carries only what the caller passes, never a credential
- * value.
- */
 export function taskPrompt(
   input: {
     task: string
@@ -1962,22 +1526,14 @@ export function taskPrompt(
       findings?: readonly { code?: string; account?: string; item?: string; message: string; hint?: string }[]
       quotaReason?: string
       version?: string
-      /** The custom terminal command saved now (`terminal` task). */
       terminalCustom?: string
-      /** The Theme in use, for `theme`. */
       theme?: string
-      /** Names of the supported terminals installed on this computer (`terminal` task). */
       terminals?: readonly string[]
-      /** Auto Handoff facts, one per line, as `handoffTaskFacts` gives them (`handoff` task). */
       handoff?: readonly string[]
-      /** Network Guard facts, one per line, as `networkTaskFacts` gives them (`network` task, spec §3.35). */
       network?: readonly string[]
-      /** Offline route/listener/cache facts for the fixed read-only `network-diagnose` task. */
       networkDiagnose?: readonly string[]
-      /** The error the last Update Check or Update showed (`update` task, spec §3.23). */
       updateError?: string
     }
-    /** Files saved for the task (spec §3.28 "附件"): absolute paths and their kind. */
     attachments?: readonly { path: string; kind: string }[]
     lang: string
   },
@@ -2151,10 +1707,6 @@ export function taskPrompt(
   return parts.join('\n\n')
 }
 
-/**
- * The accounts an AI Task can start (spec §3.28), in the order the dialog lists them: signed-in subscription
- * accounts first, then API accounts, each by ref. A subscription that is not signed in cannot start one.
- */
 export function aiTaskAccounts<A extends { ref: string; kind?: string; login?: string }>(
   accounts: readonly A[],
 ): A[] {
@@ -2164,24 +1716,17 @@ export function aiTaskAccounts<A extends { ref: string; kind?: string; login?: s
   return subs.concat(apis)
 }
 
-/**
- * Whether a quota cell offers "Ask AI why" (spec §3.28): it shows no data or an error the user cannot fix with a
- * button of its own. Quota that is off (it has its own switch), an API account and a Family without a public source
- * do not.
- */
 export function quotaAskable(reason: string | undefined): boolean {
   if (!reason) return false
   return ['not-enabled', 'api-account', 'no-source'].indexOf(reason) < 0
 }
 
-/** A file size for an attachment tile (spec §3.28 "附件"): KB below 1 MB, MB with one decimal from there. */
 export function fileSize(bytes: number): string {
   if (bytes < 1024 * 1024) return Math.max(1, Math.round(bytes / 1024)) + ' KB'
   const mb = bytes / (1024 * 1024)
   return (mb < 10 ? Math.round(mb * 10) / 10 : Math.round(mb)) + ' MB'
 }
 
-/** Findings as an AI Task's context carries them: only the fields a Task Prompt shows. */
 export function taskFindings(
   findings: readonly { code?: string; account?: string; item?: string; message: string; hint?: string }[],
 ): { code?: string; account?: string; item?: string; message: string; hint?: string }[] {
@@ -2197,10 +1742,6 @@ export function taskFindings(
   })
 }
 
-/**
- * The theme and language the Panel shows (spec §3.29). A Panel that can write takes them from config `panel`; a
- * read-only one from what this browser saved. `language` is empty for the browser's own language.
- */
 export function panelPrefs(
   config: { theme?: string; language?: string },
   local: { theme: string; lang: string },
@@ -2212,10 +1753,6 @@ export function panelPrefs(
   return { theme, language }
 }
 
-/**
- * What this browser's own choice adds to config `panel` the first time this version opens (spec §3.29): only keys
- * config does not have yet, and only a choice the person made, not a default. Null when nothing is to be written.
- */
 export function panelMigration(
   config: { theme?: string; language?: string },
   local: { theme: string; lang: string },
@@ -2228,10 +1765,7 @@ export function panelMigration(
   return patch.theme || patch.language ? patch : null
 }
 
-/**
- * A key press in the Panel's shortcut recorder as config `menubar.hotkey` writes it (`ctrl+opt+s`), or null while only
- * modifiers are held or the key is not a letter or digit. Reads `code`, not `key`: on a Mac ⌥S types "ß".
- */
+// WHY: reads `code`, not `key`: on a Mac Option+S types "ß".
 export function hotkeyFromKey(e: {
   code: string
   ctrlKey: boolean
@@ -2248,21 +1782,12 @@ export function hotkeyFromKey(e: {
   return [...mods, (m[1] || m[2])!.toLowerCase()].join('+')
 }
 
-/**
- * Whether a key press in the shortcut recorder is only a modifier being held (`wait`: the letter is still to come) or
- * a key the menu bar shortcut cannot use (`unsupported`: an arrow, F-key, Space and the like), so the recorder can say
- * so at once instead of looking stuck. A letter or digit is neither (see `hotkeyFromKey`).
- */
 export function hotkeyPressKind(code: string): 'key' | 'wait' | 'unsupported' {
   if (/^(?:Key[A-Z]|Digit[0-9])$/.test(code)) return 'key'
   if (/^(?:Meta|Control|Alt|Shift|OS|CapsLock|Fn)/.test(code) || code === '') return 'wait'
   return 'unsupported'
 }
 
-/**
- * The line under the start-at-login switch (spec §3.29) as a message key, whether it is on, whether the switch can
- * be moved, and the action beside it: `fix` turns it on again so it starts this sideby. Read-only: no switch, no action.
- */
 export function autostartNote(
   s: { supported: boolean; state: string; current: boolean; loaded?: boolean } | null,
   readOnly: boolean,
@@ -2271,7 +1796,6 @@ export function autostartNote(
   if (!s.supported) return { key: 'as.unsupported', on: false, toggle: false, action: null }
   if (s.state === 'foreign') return { key: 'as.foreign', on: false, toggle: false, action: null }
   const on = s.state === 'on' || s.state === 'stale'
-  // Not running comes after stale (that fix starts it too) and before another copy (the icon is what is missing).
   const fix =
     s.state === 'stale'
       ? 'as.stale'
@@ -2283,11 +1807,6 @@ export function autostartNote(
   return { key: fix || 'as.hint', on, toggle: !readOnly, action: fix && !readOnly ? 'fix' : null }
 }
 
-/**
- * The facts an Auto Handoff AI Task carries (spec §3.29), one per line, named as `sideby handoff status --json`
- * names them: the settings, the order per Family, and where each account's quota comes from. Account refs only,
- * never an email. `status` is the readiness, when the page has it.
- */
 export function handoffTaskFacts(
   settings: {
     auto: boolean
@@ -2338,29 +1857,16 @@ export function handoffTaskFacts(
   return out
 }
 
-/**
- * Whether a click on `target` inside a foldable row leaves the row as it is: a control, a tooltip, or anything in
- * the open details, whose lines (a Same Login row's directories among them) are there to use, not to close the row.
- */
 export function foldSkips(target: { closest(selector: string): unknown }): boolean {
   return Boolean(target.closest('button, a, input, select, textarea, .tip, .row-detail'))
 }
 
-/** The Panel's layout bands, widest first; page-styles.ts hangs its narrow-screen rules on them. */
 export type WidthTier = 'wide' | 'medium' | 'narrow' | 'phone'
 
 export function widthTier(width: number): WidthTier {
   return width <= 560 ? 'phone' : width <= 760 ? 'narrow' : width <= 1100 ? 'medium' : 'wide'
 }
 
-/**
- * Follows a viewport width that changes frame by frame (a window being dragged, a Portal's sidebar sliding open
- * around the Panel's frame) and calls `apply` with the new band as soon as the width crosses into one, so the layout
- * moves together with the sliding edge instead of after it. For `settleMs` after that (restarted while the width keeps
- * moving) it only notes further crossings, then applies the band the width came to rest in if that differs, so one
- * gesture changes the layout at most twice and never flickers on every frame. Returns the function to call with each
- * new width.
- */
 export function widthFollower<T>(
   shown: T,
   tierOf: (width: number) => T,
@@ -2391,17 +1897,10 @@ export function widthFollower<T>(
   }
 }
 
-// ---------- Session History (spec §3.33) ----------
-
-/**
- * Whether the end of a list is close enough to load its next page: within `margin` px of the bottom of what can be
- * seen, which is the viewport where the list's box grows with its rows (the page scrolls, not the box).
- */
 export function tailInView(tailTop: number, boxBottom: number, viewHeight: number, margin = 200): boolean {
   return tailTop < Math.min(boxBottom, viewHeight) + margin
 }
 
-/** When a History row was last active: "x min ago" within a week, then its date (key `time.on`). */
 export function historyWhen(
   iso: string | undefined,
   now: number,
@@ -2415,11 +1914,6 @@ export function historyWhen(
   return { key: 'time.on', date: d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) }
 }
 
-/**
- * When the words for `iso` (historyWhen, and the page's date, which shows the year only for another year) change
- * next, as a time after `now`: the next minute under an hour, the next hour under a day, the next day under a week
- * (the seventh is when they turn into a date), and after that the next New Year. Infinity for a time that is not a date.
- */
 export function historyWhenNext(iso: string | undefined, now: number): number {
   const ts = Date.parse(iso || '')
   if (!Number.isFinite(ts)) return Number.POSITIVE_INFINITY
@@ -2431,10 +1925,6 @@ export function historyWhenNext(iso: string | undefined, now: number): number {
   return new Date(new Date(now).getFullYear() + 1, 0, 1).getTime()
 }
 
-/**
- * A date formatter that keeps one Intl.DateTimeFormat per locale and options: `toLocaleDateString(locale, options)`
- * builds a new one on every call, which was most of the time a long list spent showing its dates.
- */
 export function dateFormatter(): (date: Date, locale: string, options: Intl.DateTimeFormatOptions) => string {
   const made = new Map<string, Intl.DateTimeFormat>()
   return (date, locale, options) => {
@@ -2448,7 +1938,6 @@ export function dateFormatter(): (date: Date, locale: string, options: Intl.Date
   }
 }
 
-/** Everything a History row shows and its buttons act on, so a row drawn from the same can be kept as it is. */
 export function historyRowSig(
   session: unknown,
   words: readonly string[],
@@ -2458,7 +1947,6 @@ export function historyRowSig(
   return JSON.stringify([lang, words, Boolean(noProject), session])
 }
 
-/** `text` cut into the parts that match one of `words` (any case) and the parts between, for highlighting. */
 export function highlightParts(text: string, words: readonly string[]): { text: string; hit: boolean }[] {
   const low = text.toLowerCase()
   const marks: [number, number][] = []
@@ -2482,10 +1970,6 @@ export function highlightParts(text: string, words: readonly string[]): { text: 
   return out
 }
 
-/**
- * What an empty History list says, and which way out it offers: a wider time range, searching tool output too.
- * Null while there are rows.
- */
 export function historyEmpty(v: {
   q: string
   since: string
@@ -2493,10 +1977,8 @@ export function historyEmpty(v: {
   total: number
   tools: boolean
   project: string
-  /** Accounts sideby found, and the Sessions stored for all of them, in any time. */
   accounts: number
   stored: number
-  /** The chosen AI is one sideby reads no past Sessions of. */
   unreadable?: boolean
 }): { key: string; widen: boolean; tools: boolean; accounts?: boolean; everywhere?: boolean } | null {
   if (v.total > 0) return null
@@ -2513,7 +1995,6 @@ export function historyEmpty(v: {
   return { key: widen ? 'hist.emptySince' : 'hist.emptyNone', widen, tools: false }
 }
 
-/** A Session's messages for reading, with each run of tool calls folded into one line naming the tools. */
 export function foldToolCalls<
   T extends { role: string; text: string; tool?: string; n: number; at?: string },
 >(messages: readonly T[]): (T | { role: 'tools'; tools: string[]; n: number; at?: string })[] {
@@ -2532,7 +2013,6 @@ export function foldToolCalls<
   return out
 }
 
-/** One block of a message read as Markdown, for the conversation viewer. Text stays text: the page builds nodes. */
 export type MdBlock =
   | { type: 'p'; text: string }
   | { type: 'h'; level: number; text: string }
@@ -2542,10 +2022,6 @@ export type MdBlock =
   | { type: 'table'; head: string[]; align: ('left' | 'center' | 'right' | '')[]; rows: string[][] }
   | { type: 'hr' }
 
-/**
- * Splits a message into Markdown blocks: headings, fenced code, quotes, lists, GitHub tables, rules and paragraphs.
- * An unclosed fence (a message cut short) runs to the end. Anything else is a paragraph, line breaks kept.
- */
 export function mdBlocks(text: string): MdBlock[] {
   const lines = text.replace(/\r\n?/g, '\n').split('\n')
   const out: MdBlock[] = []
@@ -2626,7 +2102,6 @@ export function mdBlocks(text: string): MdBlock[] {
       continue
     }
     const item = listItem(line)
-    // A list may start right under a paragraph line; a numbered one only from 1, as in CommonMark.
     if (item && (!para.length || !/\d/.test(item[1]!) || /^1\D/.test(item[1]!))) {
       flush()
       const ordered = /\d/.test(item[1]!)
@@ -2649,7 +2124,6 @@ export function mdBlocks(text: string): MdBlock[] {
   return out
 }
 
-/** Inline Markdown in one block: `code`, **bold**, *italic*, and [links](https://…) with a web address only. */
 export function mdInline(
   text: string,
 ): { t: 'text' | 'code' | 'b' | 'i' | 'a'; text: string; href?: string }[] {
@@ -2669,7 +2143,6 @@ export function mdInline(
   return out
 }
 
-/** The History filters a reload keeps. A tool-output search is left out: it reads every file again. */
 export type HistFilters = {
   q: string
   since: string
@@ -2681,7 +2154,6 @@ export type HistFilters = {
   scripts: boolean
 }
 
-/** The History filters saved before a reload, each dropped back to its default when it is missing or malformed. */
 export function histFilters(raw: unknown): HistFilters {
   const o = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
   const str = (v: unknown) => (typeof v === 'string' && v.length <= 1000 ? v : '')
@@ -2698,10 +2170,6 @@ export function histFilters(raw: unknown): HistFilters {
   }
 }
 
-/**
- * Saves one Auto Handoff change from the Handoff page (spec §3.17 "接力规则"): every change applies at once, and
- * the toast offers the undo the server read from the config as it was. Undoing offers no undo of its own.
- */
 export async function saveHandoffChange(
   post: (path: string, body: object) => Promise<{ undo?: Record<string, unknown> }>,
   change: Record<string, unknown>,
@@ -2711,10 +2179,6 @@ export async function saveHandoffChange(
   return { undo: opts.noUndo || !r.undo ? null : r.undo }
 }
 
-/**
- * What the Handoff page shows after confirming the plan that turns Auto Handoff on (ADR-0013): the plan again when
- * it changed since it was shown (unless nothing is left to do) or is blocked, the first step that failed, or done.
- */
 export function enableOutcome<
   P extends { alreadyOn?: boolean; blocked?: unknown },
   S extends { ok: boolean },
@@ -2729,12 +2193,6 @@ export function enableOutcome<
   return bad ? { kind: 'failed', step: bad, plan: r.plan } : { kind: 'done' }
 }
 
-// ---------- Unattended Mode (spec §3.37) ----------
-
-/**
- * A moment as the Unattended page says it, relative to now in this computer's time zone: today (`08:00`), tomorrow,
- * a weekday within the coming week (0 = Sunday, as `Date.getDay`), else a date. The page words it in its language.
- */
 export function uaWhen(
   atMs: number,
   nowMs: number,
@@ -2753,10 +2211,6 @@ export function uaWhen(
   return { hhmm, day, weekday: d.getDay(), month: d.getMonth() + 1, date: d.getDate() }
 }
 
-/**
- * The status card's sentence (like Android's Do Not Disturb): on (by a Slot or by hand), paused, or off; with the
- * Slot, when it ends or comes back, and when a Slot turns it on next. `noEnd`: the Schedule covers every hour.
- */
 export function uaStatusParts(s: {
   on: boolean
   reason: string
@@ -2785,10 +2239,6 @@ export function uaStatusParts(s: {
   }
 }
 
-/**
- * Effective Unattended state and Desktop Presence controls for the Panel (`ADR-0094`), kept separate from
- * `uaStatusParts` so the legacy status shape stays exact while the page shows asking/paused/unattended.
- */
 export function uaEffectiveParts(s: {
   on: boolean
   reason: string
@@ -2852,10 +2302,6 @@ export function uaEffectiveParts(s: {
   }
 }
 
-/**
- * What "Turn on now" offers (spec §3.37): until the current or next Slot ends (only when there is one within 72
- * hours), 4 hours, 12 hours, or a time the user picks. The first is chosen; without a Slot, 12 hours.
- */
 export function uaOnChoices(
   slotEnd: string | undefined,
   nowMs: number,
@@ -2871,10 +2317,6 @@ export function uaOnChoices(
   return { options, chosen: slotEnd ? 'slot' : '12h' }
 }
 
-/**
- * When a picked clock time (`HH:MM`) is: today when that is still ahead, else tomorrow, built from the day so a clock
- * change in between does not move the hour (the server reads `until` the same way). Null for anything else.
- */
 export function uaPickTime(hhmm: string, nowMs: number): { until: number; tomorrow: boolean } | null {
   const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(hhmm)
   if (!m) return null
@@ -2886,15 +2328,10 @@ export function uaPickTime(hhmm: string, nowMs: number): { until: number; tomorr
     : { until: new Date(y, mo, d + 1, Number(m[1]), Number(m[2])).getTime(), tomorrow: true }
 }
 
-/** What follows a Slot's end time: `next` (it ends the next day) or `whole` (start equals end: 24 hours). */
 export function uaSlotNight(slot: { start: string; end: string }): 'next' | 'whole' | '' {
   return slot.end === slot.start ? 'whole' : slot.end < slot.start ? 'next' : ''
 }
 
-/**
- * A Slot's days as runs of days in a row, Monday first (0 = Monday): `[[0, 4]]` for Monday to Friday, `[[4, 0]]` for
- * Friday to Monday; `all` when every day is in it.
- */
 export function uaDayRuns(days: readonly string[]): { all: boolean; runs: [number, number][] } {
   const days7 = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
   const on = days7.map((d) => days.includes(d))
@@ -2911,14 +2348,12 @@ export function uaDayRuns(days: readonly string[]): { all: boolean; runs: [numbe
   return { all: false, runs: runs.sort((a, b) => a[0] - b[0]) }
 }
 
-/** A day chip pressed: the days with it added or taken away, in week order; null when it would leave none. */
 export function uaToggleDay(days: readonly string[], day: string): string[] | null {
   const days7 = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
   const next = days.includes(day) ? days.filter((d) => d !== day) : [...days, day]
   return next.length ? days7.filter((d) => next.includes(d)) : null
 }
 
-/** Whether two Slots cover the same days and times (names aside). */
 export function uaSameSlot(
   a: { days: readonly string[]; start: string; end: string },
   b: { days: readonly string[]; start: string; end: string },
@@ -2931,10 +2366,6 @@ export function uaSameSlot(
   )
 }
 
-/**
- * Pending Decisions grouped by the Session that left them, the group with the newest one first and each group oldest
- * first; those kept outside a Session (`sideby unattended defer` in a terminal) form one group without a session.
- */
 export function uaGroupPending<D extends { id: string; at: string; sessionId?: string }>(
   list: readonly D[],
 ): { key: string; first: D; items: D[] }[] {
@@ -2949,11 +2380,6 @@ export function uaGroupPending<D extends { id: string; at: string; sessionId?: s
     .map(([key, items]) => ({ key, first: items[0]!, items }))
 }
 
-/**
- * Where a new toast goes among the shown ones: `replaces`, a keyed one with the same key and other text (the theme's
- * toast, say); `merges`, one with the same text, and the same key when the new one has a key, so two marks that each
- * carry an Undo stay two toasts with their own Undo.
- */
 export function toastMerge<T extends { text: string; key: string | null }>(
   shown: readonly T[],
   text: string,
@@ -2965,12 +2391,6 @@ export function toastMerge<T extends { text: string; key: string | null }>(
   }
 }
 
-/**
- * Rows grouped by their card (ADR-0126, `card`: same session, kept close together), each card where its first row is,
- * its rows in the order given. A row with no card is a card of its own. Only display: a card's Done acts on exactly
- * the rows it holds here. A card one of whose rows in `all` is in `gone` (marked done here, the list not read again
- * yet) is no longer known to be one: its rows show alone until the next read works the cards out again.
- */
 export function uaCards<D extends { id: string; card?: string }>(
   list: readonly D[],
   all: readonly { id: string; card?: string }[] = [],
@@ -2993,14 +2413,6 @@ export function uaCards<D extends { id: string; card?: string }>(
   return out
 }
 
-/**
- * Pending Decisions grouped by Project, then by the Session that left them, as the Unattended page and `sideby
- * unattended pending` show them (spec §3.37, ADR-0078). What nobody touched (`open`) comes first at every level: a
- * Project with an open one before the others, the newest open one first, then the rest by their newest one, and the
- * group without a Project (`project` '') last. Inside a Project a Session's open ones and its other ones are two
- * blocks, so every open block comes before every replied one, each set ordered the same way; inside a block the
- * replied ones before the done ones, each oldest first. Counts are per state.
- */
 export function uaGroupByProject<
   D extends {
     id: string
@@ -3024,7 +2436,6 @@ export function uaGroupByProject<
   const rank = (d: D) => (d.state === 'replied' ? 1 : d.state === 'done' ? 2 : 0)
   const time = (d: D) => Date.parse(d.at)
   const order = (a: D, b: D) => rank(a) - rank(b) || time(a) - time(b) || a.id.localeCompare(b.id)
-  // Those with an open one first, the newest open one first; then by the newest one.
   const lead = (items: readonly D[]): number[] => {
     const open = items.filter((d) => rank(d) === 0).map(time)
     return [open.length ? 0 : 1, -Math.max(...(open.length ? open : items.map(time)))]
@@ -3061,18 +2472,12 @@ export function uaGroupByProject<
     })
 }
 
-/**
- * A time typed into the Unattended page's 24-hour fields as `HH:MM`, or null when it is not one. Takes `7:30`,
- * `07:30`, `730`, `0730`, `7` (07:00), and the full-width colon a Chinese input method types; the field's `pattern`
- * accepts the same.
- */
 export function uaParseClock(text: string): string | null {
   const m = /^ *([01]?[0-9]|2[0-3])(?:[:：.]?([0-5][0-9]))? *$/.exec(text)
   if (!m) return null
   return `${m[1]!.padStart(2, '0')}:${m[2] ?? '00'}`
 }
 
-/** An arrow key in a time field: the hour or the minute one up or down, wrapping like the browser's own time field. */
 export function uaStepClock(text: string, part: 'h' | 'm', delta: number): string | null {
   const clock = /^ *([01]?[0-9]|2[0-3])(?:[:：.]?([0-5][0-9]))? *$/.exec(text)
   if (!clock) return null
@@ -3083,11 +2488,6 @@ export function uaStepClock(text: string, part: 'h' | 'm', delta: number): strin
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`
 }
 
-/**
- * Whether the Unattended page reads its Pending Decisions now: at once the first time; otherwise not before `nextAt`
- * (a failed read puts it a full refresh round away, so a count that changed meanwhile cannot make it try again at
- * once), then when the last read is `everyMs` old, failed, or the status counts a different number than the list.
- */
 export function uaShouldRead(o: {
   now: number
   at: number
@@ -3109,12 +2509,6 @@ export function uaShouldRead(o: {
   )
 }
 
-/**
- * How many Pending Decisions wait, as the Unattended tab counts them: the ones the latest status lists, less those
- * being marked done right now (`inflight`, each with the status it was made on). A status that lists its ids
- * subtracts only the ids it still has, so a status read after the server took a mark does not count it twice; one
- * without ids subtracts only the marks made on that same status.
- */
 export function uaWaitingCount(
   status: { pending: number; pendingIds?: readonly string[] } | null | undefined,
   inflight: readonly { id: string; on: unknown }[],
@@ -3131,12 +2525,6 @@ export type SortMenuEntry =
   | { kind: 'separator' }
   | { kind: 'action'; value: string; key: string }
 
-/**
- * The toolbar's sort menu (spec §3.25): a "Sort by" label, one radio choice per sort with the current one checked,
- * then, apart, the action that opens the arrange mode. The action is never a choice, so it can never hold the check.
- * "My order" says "Not set" while there is no order of one's own, as picking it then opens the arrange mode. A
- * read-only Panel has no action. Entries carry i18n keys, not words.
- */
 export function sortMenu(
   sorts: readonly string[],
   current: string,
@@ -3156,12 +2544,10 @@ export function sortMenu(
 export type LaunchArgsParseResult =
   { ok: true; args: string[] } | { ok: false; error: 'unclosed-quote' | 'trailing-escape' }
 
-/** Format default launch arguments so whitespace, quotes, backslashes, and empty tokens round-trip through {@link parseLaunchArgs}. */
 export function formatLaunchArgs(args: readonly string[] | undefined): string {
   return (args ?? []).map((a) => (a.length === 0 || /[\s"'\\]/.test(a) ? JSON.stringify(a) : a)).join(' ')
 }
 
-/** Parse shell-like default launch arguments into tokens, validating unclosed quotes and trailing escapes. */
 export function parseLaunchArgs(text: string): LaunchArgsParseResult {
   const out: string[] = []
   let cur = ''
@@ -3221,7 +2607,6 @@ export function parseLaunchArgs(text: string): LaunchArgsParseResult {
   return { ok: true, args: out }
 }
 
-/** ADR-0135: one skill as the Panel and Orca's sideby panel list it: a row of `sideby skills list --json`. */
 export interface SkillRow {
   name: string
   hint?: string
@@ -3231,7 +2616,6 @@ export interface SkillRow {
   moments?: readonly string[]
   installedAt?: string
   manual?: boolean
-  /** ADR-0143: only the user calls it, by its own SKILL.md or by the user's choice. */
   manualBy?: string
   families: Record<
     string,
@@ -3239,15 +2623,11 @@ export interface SkillRow {
   >
 }
 
-/**
- * ADR-0143: the AIs that do not see a skill only the user calls (`hide`), and those that see it all the same (`see`).
- */
 export function skillSight(s: SkillRow): { hide: string[]; see: string[] } {
   const of = (hides: boolean) => Object.keys(s.families).filter((id) => s.families[id]!.hides === hides)
   return { hide: of(true), see: of(false) }
 }
 
-/** ADR-0135: how often each skill was called; `known: false` before there is a Session History to look in. */
 export interface SkillCallCounts {
   known: boolean
   calls: Record<string, { count: number; last: number }>
@@ -3265,14 +2645,12 @@ export interface SkillItem<S extends SkillRow> {
 
 export interface SkillView<S extends SkillRow> {
   counts: Record<SkillFilter, number>
-  /** ADR-0143: the skills only the user calls, those the user chose first; empty while searching. They stay in `groups` too. */
   called: SkillItem<S>[]
   groups: { scene: string; items: SkillItem<S>[] }[]
   fresh: SkillItem<S>[]
   shown: number
 }
 
-/** ADR-0135: added in the last 30 days and never called, as far as Session History knows. */
 export function skillUntried(
   s: Pick<SkillRow, 'name' | 'installedAt'>,
   used: SkillCallCounts | null,
@@ -3282,11 +2660,6 @@ export function skillUntried(
   return now - Date.parse(s.installedAt) < 30 * 86_400_000
 }
 
-/**
- * ADR-0135: everything a list of skills shows: counts for the filters, groups by scene (usable first, then the ones
- * called last, then the newest), or with search words one list, best match first. `order` is what was known of use when
- * the list opened: rows keep their places when newer counts (`used`) arrive.
- */
 export function skillView<S extends SkillRow>(
   list: readonly S[],
   o: {
@@ -3331,7 +2704,6 @@ export function skillView<S extends SkillRow>(
     .sort((a, b) => text(b.s.installedAt ?? '', a.s.installedAt ?? '') || text(a.s.name, b.s.name))
   const words = (o.words ?? []).map((w) => w.toLowerCase()).filter(Boolean)
   if (words.length) {
-    // WHY: people type the call as they know it, `/name` or `$name`.
     const bare = words.map((w) => w.replace(/^[/$](?=.)/, ''))
     const rank = (i: SkillItem<S>) => {
       const name = i.s.name.toLowerCase()
@@ -3360,7 +2732,6 @@ export function skillView<S extends SkillRow>(
   }
   const own = (i: SkillItem<S>) => Number(i.s.manualBy !== 'user')
   const called = shown.filter((i) => i.manual).sort((a, b) => own(a) - own(b))
-  // WHY: the order of the whole list, not of what a filter leaves, so a filter never reorders the groups.
   const size = new Map<string, number>()
   for (const i of items) size.set(i.s.scene ?? '', (size.get(i.s.scene ?? '') ?? 0) + 1)
   const groups = [...byScene]
@@ -3375,29 +2746,21 @@ export function skillView<S extends SkillRow>(
 export interface FoundSkill {
   name: string
   hint?: string
-  /** Where `hint` is from; the skill's own description is searched as one. */
   hintFrom?: string
   description?: string
   note?: string
   scene?: string
-  /** ADR-0139: the names of the scenes and steps the hint file puts it in. */
   tags?: readonly string[]
   installedAt?: string
   installedFrom?: string
 }
 
-/**
- * ADR-0139, spec §3.61: the skills every word fits, best first by the whole query: the name itself, how it starts, words
- * in it, its initials, letters inside its words, then a scene or step, the short text, the skill's own description; last
- * a part written as one word. Where nothing fits, names with one slip. Equal ones keep the list's order.
- */
 export function findSkills<S extends FoundSkill>(list: readonly S[], query: string): S[] {
   const plain = (text: string) =>
     text
       .toLowerCase()
       .replace(/[\s_:-]+/g, ' ')
       .trim()
-  // WHY: people type the call as they know it, `/name`, `$name` or `/skill:name`.
   const words = plain(query.replace(/(^|\s)(?:\/skill:|[/$])/gi, '$1'))
     .split(' ')
     .filter((w) => /[\p{L}\p{N}]/u.test(w))
@@ -3443,7 +2806,6 @@ export function findSkills<S extends FoundSkill>(list: readonly S[], query: stri
     const swapped = x[0] === y[1] && x[1] === y[0] && x.slice(2) === y.slice(2)
     return x.slice(1) === y || x === y.slice(1) || x.slice(1) === y.slice(1) || swapped
   }
-  // WHY: a slip is looked for only where nothing fits, so it never stands above a skill that does.
   const near = (w: string, part: string) =>
     part.startsWith(w) || (w.length > 4 && [-1, 0, 1].some((n) => slip(w, part.slice(0, w.length + n))))
   return list.filter((s) =>
@@ -3455,7 +2817,6 @@ export function findSkills<S extends FoundSkill>(list: readonly S[], query: stri
   )
 }
 
-/** ADR-0135: the skills added last, newest first: by the days the hint file gives, or without any, folders of 30 days. */
 export function newSkills<S extends FoundSkill>(list: readonly S[], now: number): S[] {
   const given = list.filter((s) => s.installedFrom === 'file')
   const since = new Date(now - 30 * 86_400_000).toISOString()
@@ -3465,7 +2826,6 @@ export function newSkills<S extends FoundSkill>(list: readonly S[], now: number)
   )
 }
 
-/** ADR-0136: the skills one waiting row offers: by use; one tied to its moment wins a tie and fills a free place. */
 export function rowSkills<
   C extends { name: string; count?: number; rank?: number; moments?: readonly string[] },
 >(skills: readonly C[] | undefined, moment: string | undefined, max = 3): C[] {
@@ -3476,8 +2836,6 @@ export function rowSkills<
     .slice(0, max)
 }
 
-// WHY: ADR-0150. A streamed piece of a side answer says where it starts; a start past what is held means pieces were
-// lost and the chat has to be read again.
 export function applySideProgress(
   held: string,
   at: number,

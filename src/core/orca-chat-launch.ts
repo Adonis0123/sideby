@@ -322,14 +322,15 @@ async function tryClaimIntentFile(file: string, nowMs: number): Promise<OrcaChat
 
 /**
  * WHY: atomically claims a one-shot prompt-hash launch intent in `agy-shim` so concurrent manual `+ New Chat`
- * clicks cannot steal the account selected by `sideby ask` or `sideby history open` (ADR-0098). Where waiting launches
- * with different answers fit the prompt equally well, none is taken: the answer then names no Account (ADR-0166).
+ * clicks cannot steal the account selected by `sideby ask` or `sideby history open` (ADR-0098). `keep` runs before the
+ * intent is taken, so nothing is lost when it cannot be saved. Where several launches fit the prompt equally well none is
+ * taken (`shared`), or another Chat would find its own gone (ADR-0166).
  */
 export async function claimOrcaChatIntent(
   stateDir: string,
   promptText: string,
-  opts: { shortened?: boolean; now?: Date } = {},
-): Promise<OrcaChatChoice | null> {
+  opts: { shortened?: boolean; now?: Date; keep?: (choice: OrcaChatChoice) => Promise<boolean> } = {},
+): Promise<(OrcaChatChoice & { shared?: true }) | null> {
   const normalized = normalizeIntentPrompt(promptText)
   if (!normalized) return null
   const dir = await ownedFolder(stateDir, [ORCA_CHAT_DIR, INTENTS_DIR], {
@@ -347,19 +348,32 @@ export async function claimOrcaChatIntent(
   }
   const exactHash = sha256(normalized)
   let fits = waiting.filter((w) => w.intent.promptHash === exactHash)
-  // WHY: Orca shortens a long prompt in its middle, so the longest beginning that still fits tells the tasks apart.
-  const seen = opts.shortened ? prefixHashes(normalized) : []
+  // WHY: Orca cuts the middle out of a long prompt, so only what stands before its mark is the prompt's own beginning,
+  // and the longest beginning that still fits tells the tasks apart.
+  const seen = opts.shortened ? prefixHashes(uncutBeginning(normalized)) : []
   for (let i = seen.length - 1; i >= 0 && !fits.length; i--)
     fits = waiting.filter((w) => w.intent.prefixes[i] === seen[i])
-  fits.sort((x, y) => x.intent.createdAt.localeCompare(y.intent.createdAt))
-  const first = fits[0]?.intent
-  if (fits.some((w) => w.intent.account !== first?.account || w.intent.aiTask !== first?.aiTask))
-    return { aiTask: fits.some((w) => w.intent.aiTask) }
-  for (const { file } of fits) {
-    const claimed = await tryClaimIntentFile(file, nowMs)
-    if (claimed) return { account: claimed.account, aiTask: claimed.aiTask }
+  const first = fits[0]
+  if (!first) return null
+  if (fits.length > 1) {
+    const same = fits.every((w) => w.intent.account === first.intent.account)
+    return {
+      ...(same ? { account: first.intent.account } : {}),
+      aiTask: fits.some((w) => w.intent.aiTask),
+      shared: true,
+    }
   }
-  return null
+  const { account, aiTask } = first.intent
+  if (opts.keep && !(await opts.keep({ account, aiTask }))) return null
+  const taken = await tryClaimIntentFile(first.file, nowMs)
+  return taken || opts.keep ? { account, aiTask } : null
+}
+
+const CUT_MARK = '[Orca: middle omitted]'
+
+function uncutBeginning(shown: string): string {
+  const at = shown.indexOf(CUT_MARK)
+  return at < 0 ? shown.slice(0, INTENT_PREFIX_LEN) : shown.slice(0, at).trimEnd()
 }
 
 export async function resolveOrcaWorktree(

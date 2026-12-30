@@ -85,7 +85,6 @@ describe('Panel CLI parity', () => {
       assert.equal(data.kind, 'account')
       assert.equal(data.changed, true)
       let config = JSON.parse(await readFile(h.path('.config/sideby/config.json'), 'utf8'))
-      // The Same Login of main and work is hidden whole.
       assert.deepEqual(new Set(config.display.hidden.claude), new Set(['main', 'work']))
       assert.equal(
         checkSchema('hide', (await sideby(h, ['hide', 'claude:main', '--json'])).out).changed,
@@ -136,7 +135,6 @@ describe('Panel CLI parity', () => {
       assert.equal(empty.code, 0)
       const initial = checkSchema('order', empty.out)
       assert.deepEqual(initial.display, {})
-      // Desktop app groups (Grok Bot) depend on the apps this machine has installed; check the tools only.
       const tools = (initial.families as { family: string; accounts: unknown[] }[]).filter((f) =>
         ['claude', 'codex', 'grok', 'pi'].includes(f.family),
       )

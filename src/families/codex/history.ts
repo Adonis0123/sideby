@@ -1,7 +1,3 @@
-// Codex's Session History (spec §3.33): one `sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl` per Session (tried with
-// Codex CLI 0.163.0 on 2026-10-20). The first line, `session_meta`, gives the id, working directory, branch and how the
-// Session was started; only those fields are read from it, never its account ids or instructions. Titles live apart,
-// in `session_index.jsonl` (`thread_name`).
 import { statSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -28,7 +24,6 @@ const TYPE_KEY = Buffer.from('"type":"')
 const T_SESSION_META = Buffer.from('session_meta"')
 const T_TURN_CONTEXT = Buffer.from('turn_context"')
 const T_RESPONSE_ITEM = Buffer.from('response_item"')
-// Tool output and reasoning items, never read: their (often huge) lines are not parsed.
 const S_FUNC_OUT = Buffer.from('function_call_output"')
 const S_CUSTOM_OUT = Buffer.from('custom_tool_call_output"')
 const S_SHELL_OUT = Buffer.from('local_shell_call_output"')
@@ -91,10 +86,6 @@ function codexDirSig(dir: string): string | undefined {
   }
 }
 
-/**
- * A person started the Session in Codex itself (the TUI, the desktop app or an editor), not `codex exec`, an
- * automation or another agent driving Codex's app server.
- */
 export function codexInteractive(meta: Record<string, unknown>): boolean {
   const source = meta.source
   if (source !== 'cli' && source !== 'vscode') return false
@@ -141,8 +132,7 @@ async function listRolloutPaths(dir: string): Promise<string[]> {
 
 type Item = { type?: unknown; role?: unknown; content?: unknown; name?: unknown; channel?: unknown }
 
-// A reply the model wrote for the person (`phase` commentary or final_answer). A message on another `channel` than
-// `final` (a reasoning channel) is not one, so it never reaches the History Index.
+// WHY: any other channel carries reasoning, which must not reach the History Index.
 const isReply = (m: { channel?: unknown }): boolean => m.channel === undefined || m.channel === 'final'
 
 export const codexHistory: HistoryReader = {
@@ -150,7 +140,6 @@ export const codexHistory: HistoryReader = {
 
   async list(account) {
     const paths = await listRolloutPaths(join(account.dir, 'sessions'))
-    // WHY: stat rollout files with bounded concurrency instead of serializing thousands of stats.
     const files = await mapLimit(paths, 32, (p) => historyFile(p))
     return files.filter((f): f is HistoryFile => f !== undefined)
   },

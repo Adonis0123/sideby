@@ -46,12 +46,10 @@ const READERS: Record<string, HookReader> = {
   grok: grokHookReader,
 }
 
-/** Families whose hooks this entry understands; only they can start a Handoff. */
 export const HOOK_FAMILIES: readonly string[] = Object.keys(READERS)
 
 const EVENTS = new Set<string>(['SessionStart', 'PostToolUse', 'Stop', 'StopFailure', 'IdleWatch'])
 
-/** How often `IdleWatch` reads the Quota, and how long it watches at most: under its five-hour hook timeout. */
 export const WATCH_EVERY_MS = 15_000
 export const WATCH_FOR_MS = (4 * 60 + 55) * 60_000
 
@@ -74,7 +72,6 @@ async function readWindows(plan: PlanFile | null, reader: HookReader, input: Hoo
   return reader.windows ? reader.windows(input, env, now) : null
 }
 
-/** The session's Brief was written after `since` and ends finished (`BRIEF_DONE`, ADR-0032). */
 async function briefFinished(path: string, since: number): Promise<boolean> {
   try {
     if ((await stat(path)).mtimeMs <= since) return false
@@ -84,7 +81,6 @@ async function briefFinished(path: string, since: number): Promise<boolean> {
   }
 }
 
-/** What one hook call decided: output for the Host, and files to write. Separate from I/O for the tests. */
 export async function decide(opts: {
   family: string
   event: HandoffHookEvent
@@ -96,7 +92,7 @@ export async function decide(opts: {
   const runId = env[HANDOFF_ENV.run]
   const dir = env[HANDOFF_ENV.dir]
   const reader = READERS[family]
-  // Not a run sideby started for a Handoff, or another Family's hook (Grok also runs Claude's settings hooks).
+  // WHY: the Family must match: Grok also runs the hooks in Claude's settings.
   if (!runId || !dir || env[HANDOFF_ENV.family] !== family || !reader) return {}
   // `IdleWatch` has its own entry; a `PostToolUse` inside a subagent or teammate (`agent_id`) would speak to that agent,
   // not the main conversation, so it says nothing and marks nothing sent (ADR-0056).
@@ -125,8 +121,6 @@ export async function decide(opts: {
     await writeJsonFile(readyFile, { runId, at: now.toISOString(), ...session, ...r })
   }
 
-  // The session learns it may move the task on when the user asks; without this it tells the user to start the
-  // other account by hand.
   if (event === 'SessionStart') {
     const ref = env.SIDEBY_ACCOUNT
     if (!ref || !usable) return {}
@@ -148,7 +142,6 @@ export async function decide(opts: {
     st = next
     await save(next)
   }
-  // Once per run, shown to the user (not the model): sideby will wait for the reset, and how to move on now.
   const waitOutput = async () => {
     if (!waiting || pressure === null || pressure < threshold || st.waitNoticeSentAt) return undefined
     await keep({ ...st, waitNoticeSentAt: now.toISOString() })
@@ -166,12 +159,12 @@ export async function decide(opts: {
     if (!reader.limitHit?.(input, pressure, threshold)) return {}
     const window = windows ? fullestWindow(windows) : undefined
     await ready({ trigger: 'limit', ...(window ? { window } : {}) })
-    // The Host keeps only `terminalSequence` of a StopFailure hook's output.
+    // WHY: the Host keeps only `terminalSequence` of a StopFailure hook's output.
     return waiting ? { output: { terminalSequence: notifySequence(waitNotice(ref, waiting)) } } : {}
   }
 
   if (event === 'Stop') {
-    // Grok also fires Stop when the session ends; only a finished turn counts.
+    // WHY: Grok also fires Stop when the session ends; only a finished turn counts.
     const reason = field(input, 'reason')
     if (reason && reason !== 'end_turn') return {}
     // A turn a Progress Reminder started while the session waits on background work (spec §3.42, ADR-0076): handled so
@@ -183,7 +176,6 @@ export async function decide(opts: {
         sessionId,
         field(input, 'prompt_id', 'promptId'),
       ))
-    // A finished turn means a Host kept at its limit has continued: a later `handoff ready` waits for the turn again.
     const waitingFile = join(dir, FILES.waiting)
     const held = await readJsonFile<WaitingFile>(waitingFile)
     if (held && held.runId === runId && stoppedBy(held.trigger)) await rm(waitingFile, { force: true })
@@ -211,10 +203,9 @@ export async function decide(opts: {
     if (st.thresholdSentAt) {
       if (await briefFinished(usable.brief, Date.parse(st.thresholdSentAt)))
         await ready({ trigger: 'threshold', brief: usable.brief, briefSource: 'agent', ...window })
-      // A reminder's turn always has `stop_hook_active` (a hook woke it), but nobody asked it for the Brief yet: hold
-      // it once like an ordinary turn instead of handing over without the agent's Brief.
       else if (
         !st.stopBlocked &&
+        // WHY: a reminder's turn always has `stop_hook_active`, though nobody asked it for the Brief yet.
         (reminder || (input.stop_hook_active !== true && input.stopHookActive !== true))
       ) {
         await keep({ ...st, stopBlocked: true })
@@ -222,7 +213,6 @@ export async function decide(opts: {
       } else await ready({ trigger: 'threshold', ...window })
       return {}
     }
-    // A turn without tool calls: the level is first reached here.
     const crossed = windows ? crossedWindow(windows, levels, st) : undefined
     if (crossed && usable.decision === 'pick') {
       if (usable.agentBrief === false) {
@@ -230,7 +220,6 @@ export async function decide(opts: {
         return {}
       }
       await keep({ ...st, thresholdSentAt: now.toISOString(), thresholdWindow: crossed, stopBlocked: true })
-      // A reminder's turn ends while background work runs: the message IdleWatch would have sent.
       const text = reminder
         ? idleThresholdMessage(usable.brief, crossed)
         : thresholdMessage(usable.brief, crossed)
@@ -239,7 +228,6 @@ export async function decide(opts: {
     return {}
   }
 
-  // PostToolUse
   if (!usable || windows === null || pressure === null) return {}
   const first = firstMark(st, windows)
   if (first) await keep(first)
@@ -265,13 +253,11 @@ export interface IdleWatchOptions {
   family: string
   input: HookInput
   env: Env
-  /** Replaced in tests; the defaults are the clock, a real wait, and whether the parent is gone (`ppid` 1). */
   clock?: () => Date
   sleep?: (ms: number) => Promise<void>
   parentGone?: () => boolean
   everyMs?: number
   forMs?: number
-  /** This watch's id in `watch-<run>.json`; random by default. */
   id?: string
 }
 
@@ -287,7 +273,6 @@ export async function idleWatch(o: IdleWatchOptions): Promise<{ exit: 0 | 2; mes
   const runId = env[HANDOFF_ENV.run]
   const dir = env[HANDOFF_ENV.dir]
   const reader = READERS[family]
-  // Only Claude Code can wake an idle session from a hook.
   if (family !== 'claude' || !runId || !dir || env[HANDOFF_ENV.family] !== family || !reader?.windows)
     return { exit: 0 }
   const clock = o.clock ?? (() => new Date())
@@ -296,14 +281,13 @@ export async function idleWatch(o: IdleWatchOptions): Promise<{ exit: 0 | 2; mes
   const id = o.id ?? randomBytes(8).toString('hex')
   const watchFile = join(dir, FILES.watch(runId))
   const runFile = join(dir, FILES.run(runId))
-  // Written first, so a watch left by an earlier Stop ends even when this one has nothing to watch.
+  // WHY: before any early return, so an earlier Stop's watch ends even when this one has nothing to watch.
   await writeJsonFile(watchFile, { id })
   const tasks = input.background_tasks ?? input.backgroundTasks
   if (!Array.isArray(tasks) || tasks.length === 0) return { exit: 0 }
 
   const start = clock().getTime()
   for (;;) {
-    // The Stop that started this watch judged the Quota itself; the first reading comes one interval later.
     await sleep(o.everyMs ?? WATCH_EVERY_MS)
     const now = clock()
     if (now.getTime() - start >= (o.forMs ?? WATCH_FOR_MS) || parentGone()) return { exit: 0 }
@@ -317,7 +301,7 @@ export async function idleWatch(o: IdleWatchOptions): Promise<{ exit: 0 | 2; mes
     const windows = await readWindows(plan, reader, input, env, now)
     const crossed = windows ? crossedWindow(windows, plan, state) : undefined
     if (!crossed) continue
-    // Read again just before marking, so a turn that handled the threshold meanwhile is neither repeated nor undone.
+    // WHY: read again right before marking: a turn may have handled the threshold meanwhile.
     const fresh = (await readJsonFile<RunState>(runFile)) ?? {}
     if (fresh.thresholdSentAt) return { exit: 0 }
     await writeJsonFile(runFile, { ...fresh, thresholdSentAt: now.toISOString(), thresholdWindow: crossed })
@@ -335,7 +319,6 @@ export async function runHandoffHook(
   stderr: NodeJS.WritableStream = process.stderr,
   watch: Partial<IdleWatchOptions> = {},
 ): Promise<number> {
-  // `sideby run` asks this first, so an older sideby on PATH without the hook entry is caught before any hook runs.
   if (argv[0] === '--check') {
     stdout.write('ok\n')
     return 0
@@ -352,7 +335,6 @@ export async function runHandoffHook(
     if (input === null || typeof input !== 'object' || Array.isArray(input)) return 0
     if (event === 'IdleWatch') {
       const w = await idleWatch({ ...watch, family, input: input as HookInput, env })
-      // Exit 2 wakes the session (asyncRewake), which shows stderr to the model.
       if (w.exit === 2 && w.message) {
         stderr.write(`${w.message}\n`)
         return 2
@@ -367,8 +349,6 @@ export async function runHandoffHook(
       now: new Date(),
     })
     if (r.output) stdout.write(`${JSON.stringify(r.output)}\n`)
-  } catch {
-    // never fail the Host
-  }
+  } catch {}
   return 0
 }

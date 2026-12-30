@@ -1,5 +1,3 @@
-// Codex `rate_limits` in rollout `token_count` events: the windows the Quota reader and the handoff hook share.
-// The hook runs on every tool call, so this module imports only Node built-ins (spec §3.17).
 import { open } from 'node:fs/promises'
 import { isPlainObject } from '../../core/leaf-util.ts'
 import type { QuotaWindow } from '../../types.ts'
@@ -21,7 +19,6 @@ function quotaWindow(raw: unknown): QuotaWindow | null {
   if (!isObj(raw)) return null
   const { used_percent: used, window_minutes: minutes, resets_at: resets } = raw
   if (!isNum(used) || !isNum(minutes) || minutes <= 0) return null
-  // Seconds since the epoch; a millisecond value would land tens of thousands of years ahead.
   if (!isNum(resets) || resets <= 0 || resets >= MAX_RESETS_AT_SECONDS) return null
   return {
     label: windowLabel(minutes),
@@ -31,7 +28,6 @@ function quotaWindow(raw: unknown): QuotaWindow | null {
   }
 }
 
-/** The windows of one `token_count` payload, or null when its `rate_limits` is missing or malformed. */
 export function rateLimits(payload: Obj): { windows: QuotaWindow[]; plan?: string } | null {
   const rl = payload.rate_limits
   if (!isObj(rl)) return null
@@ -47,13 +43,8 @@ export function rateLimits(payload: Obj): { windows: QuotaWindow[]; plan?: strin
   return { windows, ...(typeof rl.plan_type === 'string' ? { plan: rl.plan_type } : {}) }
 }
 
-/** How much of a rollout's end the hook reads: `token_count` events come at least once per turn. */
 const TAIL_BYTES = 256 * 1024
 
-/**
- * The windows of the last well-formed `rate_limits` in the rollout's last 256 KB, or null. A line cut by the read
- * window or still being written is skipped. Codex writes `rate_limits` after caching them, so they may lag.
- */
 export async function lastRateLimits(file: string): Promise<QuotaWindow[] | null> {
   let text: string
   try {

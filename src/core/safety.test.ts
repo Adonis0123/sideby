@@ -1,4 +1,3 @@
-// Regression tests for the Codex acceptance review (2026-10-05): every finding has a test here or next to it.
 import assert from 'node:assert/strict'
 import { chmod, lstat, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'

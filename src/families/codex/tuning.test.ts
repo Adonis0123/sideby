@@ -36,7 +36,6 @@ const tokenCount = (i: number, input: number) => ({
   },
 })
 
-/** Context grows to 230K, Codex compacts, and it grows again. */
 function rollout(): string {
   const rows: object[] = [{ timestamp: at(0), type: 'turn_context', payload: { model: 'gpt-fake-1' } }]
   rows.push(tokenCount(1, 100_000), tokenCount(2, 230_000))
@@ -79,7 +78,6 @@ describe('codex tuning', () => {
       const a = await put(h)
       const first = await readCodexTuning(a, ctx(h))
       assert.equal(first.status === 'ok' && first.models[0]?.compactions.total, 1)
-      // Eight days later the same unchanged file has nothing left in the window (its events are 5 hours old).
       const later = await readCodexTuning(a, { ...ctx(h), now: new Date(NOW.getTime() + 8 * 86_400_000) })
       assert.equal(later.status, 'unavailable')
     })

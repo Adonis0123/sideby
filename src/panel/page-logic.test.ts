@@ -27,7 +27,6 @@ import {
 import { PAGE_SCRIPT } from './page-script.ts'
 import { pageStyles } from './page-styles.ts'
 
-// Fake key prefixes, joined at run time so the source never holds a key-shaped string (leak-check).
 const SK = 'sk' + '-'
 const XAI = 'xai' + '-'
 
@@ -71,14 +70,12 @@ describe('page logic', () => {
           'fail',
           'without long levels, one line',
         )
-        // The window closest to its own red level binds: 7d 90% of 95 before 5h 80% of 85.
         assert.equal(bindingWindow([w('5h', 300, 80), w('7d', 10080, 90)], NOW, 60, 85, long)?.label, '7d')
         assert.equal(bindingWindow([w('5h', 300, 82), w('7d', 10080, 90)], NOW, 60, 85, long)?.label, '5h')
       },
       'shows the limit that binds first when one model group has several': () => {
         const w = (label: string, u: number, h = 1) => ({ label, usedPercent: u, resetsAt: at(h) })
         assert.equal(bindingWindow([w('7d', 56), w('5h', 100)], NOW, 60, 85)?.label, '5h')
-        // A limit whose reset passed counts as empty, so the other one binds.
         assert.equal(bindingWindow([w('7d', 40), w('5h', 100, -1)], NOW, 60, 85)?.label, '7d')
         assert.equal(bindingWindow([w('5h', 30), w('7d', 30)], NOW, 60, 85)?.label, '5h')
         assert.equal(bindingWindow([], NOW, 60, 85), undefined)
@@ -149,7 +146,6 @@ describe('Auto Handoff helpers', () => {
 
 describe('stripSecrets', () => {
   const random40 = 'q8Zr3kLm0vXy7TbN2wPc9HdJ4sGf1aEu6iOo5nRt'
-  // Joined at run time so this file never holds a key-shaped string (leak-check).
   const akia = ['AK', 'IA', 'ABCDEFGHIJ012345'].join('')
   const asia = ['AS', 'IA', 'Z9Y8X7W6V5U4T3S2'].join('')
   const jwt = ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxIn0', 'a'.repeat(43)].join('.')
@@ -329,7 +325,6 @@ describe('settings in config, start at login and Auto Handoff facts (spec §3.29
           assert.ok(!p.includes('abcdefghijklmnopqrstu'), 'key-shaped context is removed')
         }
         assert.ok(AI_TASK_KINDS.includes('handoff'))
-        // Network check (spec §3.35): the AI asks which countries, never picks the current one, and previews first.
         for (const lang of ['en', 'zh']) {
           const facts = networkTaskFacts({
             guard: false,
@@ -350,7 +345,6 @@ describe('settings in config, start at login and Auto Handoff facts (spec §3.29
           assert.match(p, /api\.anthropic\.com: not-checked \(claude:work\)/)
           assert.match(p, /claude:deepseek: not checked here \(third-party\)/)
         }
-        // The fixed diagnostic task stays read-only and separate from network settings.
         for (const lang of ['en', 'zh']) {
           const facts = networkDiagnoseTaskFacts({
             checkedAt: '2026-11-23T01:00:00Z',
@@ -423,7 +417,6 @@ describe('settings in config, start at login and Auto Handoff facts (spec §3.29
           assert.doesNotMatch(p, /user|password|private|token|secret|fragment|unrelated|9\.9\.9/)
           assert.doesNotMatch(p, /Attached files|unrelated-diagnostic/)
         }
-        // An update that failed: the AI starts from `sideby update --json` with the Panel's error, and checks the proxy.
         for (const lang of ['en', 'zh']) {
           const p = taskPrompt(
             {
@@ -470,7 +463,6 @@ describe('send to a session (spec §3.32 step 2)', () => {
         const bypass = sendResultView({ status: 'delivered', note: ' It must approve it first. ' }, false)
         assert.equal(bypass.hint, 'It must approve it first.')
         assert.equal(sendResultView({ status: 'read' }, false).key, 'send.read')
-        // Held for approval in the target terminal (ADR-0045): its own headline, the note as the reason.
         assert.deepEqual(
           sendResultView(
             {
@@ -528,13 +520,11 @@ describe('send to a session (spec §3.32 step 2)', () => {
       hint: '',
       jump: false,
     })
-    // A status this page does not know is not taken as "stored" with its paste request.
     assert.equal(sendResultView({ status: 'later-status', pasteText: 'Read /m.md' }, true).kind, 'unknown')
     assert.deepEqual(messageChip('unknown'), { key: 'send.chip.unknown', tone: 'warn' })
     assert.equal(messageToCheck('unknown'), true)
     assert.equal(messageToCheck('paste-needed'), true)
     for (const st of ['delivered', 'read', 'stored', undefined]) assert.equal(messageToCheck(st), false)
-    // Announced once: polling the same answer again says nothing more.
     const to = 'cc002 · knip cleanup · 61230c3d'
     const before = { s1: { id: 'a1', status: 'stored', to } }
     const after = { s1: { id: 'a1', status: 'unknown', to } }
@@ -596,7 +586,6 @@ describe('sortMenu', () => {
         assert.ok(MESSAGES[lang][k], `${lang} ${k}`)
       }
     }
-    // WHY: inline JSON with quotes, backslashes, whitespace, and empty strings round-trips losslessly; broken input is rejected (ADR-0097 F11).
     const sampleArgs = ['--settings={"a":"b\\\\c"}', '--flag', 'hello world', '']
     const formatted = formatLaunchArgs(sampleArgs)
     assert.deepEqual(parseLaunchArgs(formatted), { ok: true, args: sampleArgs })
@@ -635,7 +624,6 @@ describe('page wiring', () => {
       () => {
         assert.doesNotMatch(PAGE_SCRIPT, /pinButton|row-pin/)
         for (const name of ['row', 'loginRow', 'card']) assert.doesNotMatch(body(name), /pin/i)
-        // The slot before the name (spec §3.27, 2026-10-18): a button that pins or unpins; read-only, the mark only.
         assert.match(body('nameLine'), /pinSlot\(a\),\s*h\(\s*'span',\s*\{\s*class: 'name'/)
         assert.match(body('pinSlot'), /if \(BOOT\.readOnly\) return pinMark\(a\)/)
         assert.match(body('pinSlot'), /t\(on \? 'pin\.unpin' : 'pin\.pin'\)/)
@@ -645,7 +633,6 @@ describe('page wiring', () => {
         assert.match(body('pinItem'), /togglePin\(a\)/)
         assert.match(body('accountMenu'), /\[\s*pinItem\(a\)/)
         assert.match(body('loginMenu'), /accountMenu\(ms\[0\], anchor, ms\.slice\(1\)\)/)
-        // A Same Login row lists the shared actions once; each other directory is one item that opens its own actions.
         assert.match(
           body('accountMenu'),
           /sub:\s*\[\s*up,\s*'-',\s*\{ header: [\s\S]*\.\.\.dirItems\(m\),\s*\.\.\.dirTools\(m\)/,
@@ -781,7 +768,6 @@ describe('page wiring', () => {
         assert.match(fn('row'), /\(anchor\) => accountMenu\(a, anchor\),?\s*\)/)
         assert.match(fn('loginRow'), /\(anchor\) => loginMenu\(ms, anchor\),?\s*\)/)
         assert.match(fn('card'), /\(anchor\) => accountMenu\(a, anchor\),?\s*\)/)
-        // Placed like the "…" menu, to the left of the point near the right edge; Escape returns focus.
         assert.match(
           fn('openContextMenu'),
           /menu\.align = x \+ menu\.el\.offsetWidth \+ 8 > window\.innerWidth \? 'end' : 'start'/,
@@ -841,7 +827,6 @@ describe('page wiring', () => {
     [
       'marks a Same Login with its link but keeps its own badge, and leaves health to the label after the name',
       () => {
-        // The fake peers only name the directories: statusBadge must not see them, or isNext() would mark every card.
         assert.match(fn('card'), /nameLine\(a, null, \{ linked: peers \}\)/)
         assert.match(fn('nameLine'), /loginMark\(o\.linked \|\| members\)[\s\S]*statusBadge\(a, members\)/)
         assert.match(
@@ -874,42 +859,35 @@ describe('page wiring', () => {
           assert.ok(at >= 0, name)
           return PAGE_SCRIPT.slice(at, PAGE_SCRIPT.indexOf('\n  function ', at + 10))
         }
-        // Settings: the general box, a plugin and the terminal choice (the last one only where it can be saved).
         assert.match(body('aiLink'), /t\('ai\.title'\)[\s\S]*openAsk\(\)/)
         assert.match(body('settingsGroups'), /task: 'plugin'/)
         assert.match(
           body('settingsGroups'),
           /if \(!BOOT\.readOnly\) general\.push\((?:fm\('terminal', )?link\(t\('term\.title'\)/,
         )
-        // Auto Handoff: Let AI tune it, with the handoff facts (spec §3.29).
         assert.match(
           body('askHandoff'),
           /task: 'handoff',[\s\S]*context: \{[\s\S]*handoff: handoffTaskFacts\(/,
         )
         assert.match(body('renderHandoffPage'), /onclick: askHandoff/)
         assert.match(body('renderHandoff'), /onclick: askHandoff/)
-        // Health check: Let AI fix it with those findings; the read-only Panel keeps Copy for AI.
         assert.match(body('renderCheckup'), /prompt && BOOT\.readOnly\s*\?[\s\S]*fix\.copyAi/)
         assert.match(
           body('renderCheckup'),
           /prompt && !BOOT\.readOnly\s*\?[\s\S]*task: 'fix',\s*context: \{ findings: taskFindings\(forAi\(findings\)\)/,
         )
-        // Quota cell, new-account dialog (Let AI set it up, Other tool…).
         assert.match(body('askWhy'), /quotaAskable\(q\.reason\)/)
         assert.match(body('askWhy'), /task: 'quota'/)
         assert.match(body('renderCreate'), /task: 'host'/)
         assert.match(body('renderCreate'), /task: 'account'/)
-        // Sign in opens the terminal and copies the command when it cannot; read-only copies at once.
         assert.match(asyncBody('signIn'), /if \(BOOT\.readOnly\) \{\s+copyText\(cmd\)\s+return\s+\}/)
         assert.match(asyncBody('signIn'), /api\('\/api\/login'/)
         assert.match(asyncBody('signIn'), /await copyText\(cmd, cmd\)/)
-        // The dialog copies the prompt when no account can run it or the Panel is read-only.
         assert.match(
           body('renderAsk'),
           /const canOpen = !BOOT\.readOnly && !ak\.loading && !ak\.error && ak\.account/,
         )
         assert.match(asyncBody('askCopyPrompt'), /api\('\/api\/ask\/prompt'/)
-        // The key never stays in the page state: it is read from the field when saving.
         assert.match(asyncBody('keySave'), /const value = ky\.els\.value\.value/)
         assert.doesNotMatch(asyncBody('keySave'), /ky\.value =/)
         assert.match(body('renderKey'), /type: 'password'/)

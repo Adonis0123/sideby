@@ -10,12 +10,10 @@ import { grokSignInEntry } from './login-key.ts'
 import { grokQuotaFetch } from './quota.ts'
 import { readGrokLogQuota } from './quota-log.ts'
 
-// Grok's sandbox rejects these paths when they are symlinks; doctor quotes the Host's own words.
 const HOOKS_DIR_MESSAGE = 'Grok hooks directory has wrong type (expected real directory)'
 const REAL_FILE_MESSAGE = 'Grok hooks-paths registry has wrong type (expected real file)'
 const AUTH_MESSAGE = 'the policy lock file under ~/.grok-00x is not accessible'
 
-/** `model = "..."` before the first `[table]` of config.toml. */
 async function readModel(account: Account): Promise<string | undefined> {
   let text: string
   try {
@@ -26,10 +24,6 @@ async function readModel(account: Account): Promise<string | undefined> {
   return topLevelTomlString(text, 'model')
 }
 
-/**
- * The `email` of the x.ai sign-in entry in auth.json (keyed by the auth server, such as `https://auth.x.ai::<id>`),
- * picked by `grokSignInEntry`. Only that field is read; tokens and every other field are dropped.
- */
 export function grokIdentity(account: Account) {
   return identityFromJsonFile(join(account.dir, 'auth.json'), (data) =>
     identityOf(grokSignInEntry(data)?.email),
@@ -47,7 +41,6 @@ export const grokFamily: FamilyDef = {
   hijackVars: ['XAI_API_KEY', 'GROK_MODELS_BASE_URL'],
   apiVars: ['GROK_MODELS_BASE_URL', 'XAI_API_KEY'],
   secretVar: 'XAI_API_KEY',
-  // `-p` is one non-interactive prompt (Grok Build 1.0.60 --help, 2026-10-17).
   probe: {
     args: ['-p', 'Reply with OK'],
     model: { flags: ['-m', '--model'], args: (m) => ['--model', m, '-p', 'Reply with OK'] },
@@ -90,12 +83,10 @@ export const grokFamily: FamilyDef = {
   },
   model: readModel,
   identity: grokIdentity,
-  // Quota (spec §3.26, ADR-0025): Grok's own billing lines in its log, and its CLI asked at most every 15 minutes.
   readQuota: (account) => readGrokLogQuota(account.dir),
   fetchQuota: grokQuotaFetch,
   resumedSession: resumeFlagSession,
   handoff: grokHandoff,
-  // One directory per session, grouped by working directory: sessions/<encoded cwd>/<id>/.
   sessionWrittenAt: (account, id) => groupedEntryWrittenAt(join(account.dir, 'sessions'), id, 'dir'),
 }
 

@@ -18,24 +18,14 @@ import {
 export const INBOUND_KEY = 'crossSessionInbound'
 const inbound = settingsKey(INBOUND_KEY, 'cross-session-inbound')
 
-/**
- * `accept`, `hold`, `refuse`: the key holds that value; `default`: no key, so Claude Code's default decides (a session
- * in bypass permission mode holds Messages); `other`: a value sideby does not know; `missing`: no `settings.json`;
- * `blocked`: see `reason`.
- */
 export type InboundState = 'accept' | 'hold' | 'refuse' | 'default' | 'other' | 'missing' | 'blocked'
 
 export interface InboundGroup {
-  /** The real settings file (canonical); for `missing`, where it would be. */
   file: string
-  /** Refs of the Accounts whose `settings.json` is `file`, in discovery order. */
   accounts: string[]
   state: InboundState
-  /** For `blocked`, `missing`, `refuse` and `other`: why, as a code the Panel words in its language. */
   why?: SettingsProblem | 'refuse' | 'other'
-  /** For `blocked`, `missing`, `refuse` and `other`: why, and what to do. */
   reason?: string
-  /** sideby set it here and can put the earlier value back. */
   undo: boolean
 }
 
@@ -55,7 +45,6 @@ export function inboundStateOf(v: unknown): InboundState {
   return v === 'accept' || v === 'hold' || v === 'refuse' ? v : 'other'
 }
 
-/** Every Claude Account's setting, grouped by the file it lives in. Reads only the one key; writes nothing. */
 export async function inboundGroups(accounts: readonly Account[], ctx: ReadContext): Promise<InboundGroup[]> {
   const out: InboundGroup[] = []
   for (const g of await readSettingsGroups(accounts)) {
@@ -77,16 +66,11 @@ export async function inboundGroups(accounts: readonly Account[], ctx: ReadConte
   return out
 }
 
-/** The setting of one Account (`default` when it cannot be read: Claude Code then uses its default as well). */
 export async function inboundOf(account: Account, ctx: ReadContext): Promise<InboundState> {
   const [g] = await inboundGroups([account], ctx)
   return g?.state ?? 'default'
 }
 
-/**
- * The settings files whose sessions hold a Message for approval (ADR-0045): set to `hold`, or not set while one of
- * its Accounts starts in bypass permission mode (doctor's `messages.inbound-held`). Reads what doctor reads.
- */
 export async function waitingFiles(
   groups: readonly InboundGroup[],
   accounts: readonly Account[],
@@ -105,15 +89,11 @@ export async function waitingFiles(
   return out
 }
 
-/**
- * The groups `accept` would change: not set, or `hold`. A `refuse` or a value sideby does not know is left alone.
- * Self-contained, so the Panel page runs this same function (page-script.ts).
- */
+// WHY: self-contained: the Panel page runs this function's own source.
 export function groupsToAccept<G extends { state: string }>(groups: readonly G[]): G[] {
   return groups.filter((g) => g.state === 'default' || g.state === 'hold')
 }
 
-/** The groups `accept` leaves alone and why: refused, unknown, blocked or without a settings file. */
 export function inboundLeftAlone(groups: readonly InboundGroup[]): InboundGroup[] {
   return groups.filter((g) => g.state !== 'accept' && g.state !== 'default' && g.state !== 'hold')
 }
@@ -121,15 +101,10 @@ export function inboundLeftAlone(groups: readonly InboundGroup[]): InboundGroup[
 const leftAloneLines = (groups: readonly InboundGroup[]) =>
   inboundLeftAlone(groups).map((g) => `${g.accounts.join(', ')}: ${g.reason}`)
 
-/** Groups sideby can put back: it wrote there and the key still holds what it wrote. */
 export function inboundGroupsToUndo(groups: readonly InboundGroup[]): InboundGroup[] {
   return groups.filter((g) => g.undo)
 }
 
-/**
- * What `accept` or `undo` says when `groups` leave it nothing to do. Pure: the preview path uses it, so a run without
- * `--yes` never writes, even when a file changes after this read. A run that changes nothing is not `ok` (exit 1).
- */
 export function inboundNothingToDo(
   action: 'accept' | 'undo',
   groups: readonly InboundGroup[],
@@ -147,7 +122,6 @@ export function inboundNothingToDo(
   }
 }
 
-/** Sets `crossSessionInbound` to `accept` in every group `groupsToAccept` names, remembering each old value. */
 export async function acceptInbound(accounts: readonly Account[], ctx: ReadContext): Promise<InboundChange> {
   const groups = await inboundGroups(accounts, ctx)
   const todo = groupsToAccept(groups)
@@ -177,7 +151,6 @@ export async function acceptInbound(accounts: readonly Account[], ctx: ReadConte
   }
 }
 
-/** Puts back what each file had before `acceptInbound`, only while the key still holds what sideby wrote. */
 export async function undoInbound(accounts: readonly Account[], ctx: ReadContext): Promise<InboundChange> {
   const groups = await inboundGroups(accounts, ctx)
   const todo = inboundGroupsToUndo(groups)
@@ -193,13 +166,6 @@ export async function undoInbound(accounts: readonly Account[], ctx: ReadContext
   }
 }
 
-/**
- * Doctor's warning (spec §3.32 step 2): the Account starts its sessions in bypass permission mode (one of `starts`,
- * its short commands' and config arguments, or `permissions.defaultMode` in its settings) while
- * `crossSessionInbound` is not `accept`, so a Message from another session waits for approval and is dropped after
- * about five minutes. Not fixable by `doctor --fix`: the file may be shared with other Accounts, so the fix is the
- * previewed `sideby messages inbound accept`. Reads only `crossSessionInbound` and `permissions.defaultMode`.
- */
 export async function inboundFindings(
   account: Account,
   starts: readonly (readonly string[])[],

@@ -13,7 +13,6 @@ export const GROK_BILLING_MSG = 'billing: fetched credits config'
 const WEEKLY = 'USAGE_PERIOD_TYPE_WEEKLY'
 const WEEK_MINUTES = 7 * 24 * 60
 const CHUNK = 64 * 1024
-/** How far back the CLI and the Panel look (Grok halves the file at 5 MB) and how far the handoff hook does. */
 export const LOG_READ_BYTES = 8 * 1024 * 1024
 export const HOOK_LOG_READ_BYTES = 512 * 1024
 
@@ -31,10 +30,6 @@ const num = (v: unknown): number | undefined => {
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined)
 
-/**
- * A Quota reading from Grok's billing answer: `{ config, subscription_tier }` from `_x.ai/billing`, or the log line's
- * `ctx` (`{ config, subscriptionTier }`). Null when it holds no usable window.
- */
 export function grokQuota(answer: unknown, observedAt: string, source: string): GrokQuota | null {
   const top = record(answer)
   const config = record(top.config)
@@ -85,9 +80,7 @@ export function grokUsageQuota(answer: unknown, observedAt: string, source: stri
   return { status: 'ok', windows: [window], observedAt, source, ...(plan ? { plan } : {}) }
 }
 
-/** The Quota of one log line, or null for every line that is not Grok's billing line. */
 function billingLine(line: string, source: string): GrokQuota | null {
-  // A cheap check first: most lines are never parsed.
   if (!line.includes(GROK_BILLING_MSG)) return null
   let data: Record<string, unknown>
   try {
@@ -105,7 +98,6 @@ function billingLine(line: string, source: string): GrokQuota | null {
   )
 }
 
-/** The newest billing line in the last `maxBytes` of `file`, read backwards a chunk at a time; null when none. */
 export async function lastGrokBilling(
   file: string,
   maxBytes: number,
@@ -120,7 +112,6 @@ export async function lastGrokBilling(
   try {
     const size = (await fh.stat()).size
     let pos = size
-    // The start of the earliest line read so far, which may continue in the chunk before it.
     let head: Buffer = Buffer.alloc(0)
     while (pos > 0 && size - pos < maxBytes) {
       const len = Math.min(CHUNK, pos)
@@ -145,10 +136,8 @@ export async function lastGrokBilling(
   }
 }
 
-/** The log's reading per Account directory; the file is read again only after it changed. */
 export const grokQuotaMemo = new FileMemo<GrokQuota | null>()
 
-/** Grok's local Quota for one Account directory: its newest billing line. */
 export async function readGrokLogQuota(accountDir: string): Promise<QuotaResult> {
   const file = grokLogFile(accountDir)
   const none: QuotaResult = {

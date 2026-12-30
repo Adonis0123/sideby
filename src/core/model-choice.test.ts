@@ -63,7 +63,6 @@ describe('accountModel', () => {
           const main = await accountModel(rt, await rt.resolve('claude:main'))
           assert.deepEqual(main.model, { value: 'sonnet', from: 'host' })
           assert.deepEqual(main.effort, { value: 'xhigh', from: 'sideby' })
-          // The per-model level wins over the top-level one in the same file.
           assert.deepEqual(main.host, { model: 'sonnet', effort: 'low' })
           const one = await accountModel(rt, await rt.resolve('claude:001'))
           assert.deepEqual(one.model, { value: 'claude-opus-5-5', from: 'last' })
@@ -149,7 +148,6 @@ describe('setAccountModel', () => {
         '--',
         'hi',
       ])
-      // Only sideby's config changed; no Host directory did.
       assert.deepEqual(diffSnapshots(before, await snapshot(h.home)), ['.config/sideby/config.json'])
       const rt2 = await createRuntime({ env: h.env, builtins })
       const launch = await rt2.prepareLaunch('claude:001', [], 'run')

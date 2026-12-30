@@ -1,5 +1,3 @@
-// What the Panel's Auto Handoff page shows (spec §3.17 "页面与一键开启"): where each account's work would go next and
-// the last hand-overs. Reads only; from the chain files it takes the accounts, times and triggers, never a Brief.
 import { readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { HOOK_FAMILIES } from '../handoff/hook.ts'
@@ -15,7 +13,6 @@ const RECENT = 5
 export interface RecentHandoff {
   from: string
   to: string
-  /** When the next account started. */
   at: string
   trigger: HandoffTrigger | null
   briefSource: 'agent' | 'sideby' | 'user' | null
@@ -23,12 +20,10 @@ export interface RecentHandoff {
 
 export interface HandoffOverview {
   settings: HandoffSettings
-  /** Where each subscription account of a Family that can start a hand-over would send its work; empty while off. */
   takeover: { ref: string; family: string; starts: ('quota' | 'limit')[]; decision: HandoffDecision }[]
   recent: RecentHandoff[]
 }
 
-/** The latest hand-overs, newest first: a hop that ended with a trigger and was followed by another hop. */
 export async function readRecentHandoffs(stateDir: string, limit = RECENT): Promise<RecentHandoff[]> {
   const root = join(stateDir, 'handoffs')
   const names = await readdir(root).catch(() => [] as string[])
@@ -39,7 +34,6 @@ export async function readRecentHandoffs(stateDir: string, limit = RECENT): Prom
   )
     .sort((a, b) => b.t - a.t)
     .slice(0, SCAN_CHAINS)
-  // WHY: read the newest chain files in parallel instead of sequentially awaiting up to 40 JSON reads.
   const chains = await Promise.all(dirs.map(({ n }) => readJsonFile<ChainFile>(join(root, n, FILES.chain))))
   const out: RecentHandoff[] = []
   for (const chain of chains) {
@@ -65,7 +59,6 @@ export async function readRecentHandoffs(stateDir: string, limit = RECENT): Prom
   return out.sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, limit)
 }
 
-/** `always`: also while Auto Handoff is off, to show what turning it on would do (the Handoff Rules). */
 export async function handoffOverview(
   rt: Runtime,
   opts: { always?: boolean } = {},
@@ -83,7 +76,6 @@ export async function handoffOverview(
     (a) => starters.has(a.family) && a.kind === 'subscription' && !isAccountDisabled(a, dis),
   )
   const batch = RUNTIME_HANDOFF_BATCH.get(rt)
-  // WHY: compute the shared account/quota/login candidate snapshot once for all starter accounts instead of O(N^2) handoffDecision calls.
   if (batch && subs.length > 1) {
     const decisions = await batch(subs)
     const takeover = subs.map((a, i) => ({

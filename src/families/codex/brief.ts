@@ -1,10 +1,7 @@
-// A Brief from a Codex rollout (`sessions/**/rollout-*.jsonl`), for when the session could not write one, for
-// example under a read-only sandbox. Codex's hook input carries the rollout path.
 import { readFile } from 'node:fs/promises'
 import type { Account } from '../../types.ts'
 import { DigestBuilder, formatDigest } from '../shared/brief.ts'
 
-/** Context Codex injects as user messages (AGENTS.md, environment), not something the user asked. */
 const INJECTED = /^\s*(<|# AGENTS\.md)/
 const PATCH_FILE = /^\*\*\* (?:Update|Add) File: (.+)$/gm
 

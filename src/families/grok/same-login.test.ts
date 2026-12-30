@@ -11,7 +11,6 @@ import { grokLoginKey } from './login-key.ts'
 
 const MAIN = fileURLToPath(new URL('../../cli/main.ts', import.meta.url))
 
-// Fake ids only; the shapes Grok Build writes.
 const USER = '00000000-0000-4000-8000-0000000000aa'
 const TEAM = '00000000-0000-4000-8000-0000000000bb'
 const EMAIL = 'grok@example.com'

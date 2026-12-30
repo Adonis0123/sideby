@@ -1,6 +1,3 @@
-// pi's Live Sessions (spec §3.32): a running `pi` belongs to the Account its `PI_CODING_AGENT_DIR` names (the Main
-// Account when it has none). pi does not say which session a process runs, so the Account's newest session file
-// (`sessions/<cwd>/<time>_<id>.jsonl`, its first line a `session` header) is taken and marked `guessed`.
 import type { Dirent } from 'node:fs'
 import { readdir, stat } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
@@ -21,13 +18,10 @@ function parsePiSessionInfo(line: string): { matched: true; name: string | undef
     const rec = JSON.parse(line) as { type?: unknown; name?: unknown }
     if (rec.type === 'session_info')
       return { matched: true, name: typeof rec.name === 'string' ? rec.name.trim() || undefined : undefined }
-  } catch {
-    // partial line
-  }
+  } catch {}
   return { matched: false }
 }
 
-/** Latest pi `session_info` name across the whole file (tail fast path, full byte-filtered scan fallback, memoized by file sig). */
 async function piSessionName(
   file: string,
   st: { ino: number; size: number; mtimeMs: number },
@@ -74,7 +68,6 @@ async function newestSession(
   try {
     entries = await readdir(join(dir, 'sessions'), { recursive: true, withFileTypes: true })
   } catch (err) {
-    // Only a missing directory means "no sessions yet"; another error is the Account's to report.
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined
     throw err
   }
@@ -86,7 +79,6 @@ async function newestSession(
       const { mtimeMs } = await stat(path)
       if (!best || mtimeMs > best.mtimeMs) best = { path, mtimeMs }
     } catch (err) {
-      // Removed while scanning is fine; anything else is said.
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT')
         problems.push(
           `${ref}: could not read ${path} (${(err as NodeJS.ErrnoException).code}); check that the file is readable`,

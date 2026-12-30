@@ -1,6 +1,3 @@
-// How Codex takes part in a Handoff (spec §3.17): hooks through `-c hooks.<event>=…` (the session-flags layer is a
-// hook source; verified 2026-10-09), each Account trusting them once in `/hooks`. No hook fires on a failed turn,
-// so Codex starts a Handoff only before its limit.
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { FamilyHandoff } from '../../types.ts'
@@ -14,7 +11,6 @@ import {
 import { topLevelTomlString } from '../shared/toml.ts'
 import { codexBrief } from './brief.ts'
 
-/** From `codex --help`. `-c` is a config override in Codex, not a continue flag, so it is kept. */
 export const CODEX_ARGS: ArgRules = {
   valued: [
     '-c',
@@ -40,7 +36,6 @@ export const CODEX_ARGS: ArgRules = {
   drop: ['--last', '--all', '--include-non-interactive', '-i', '--image'],
 }
 
-/** Subcommands that are not an interactive session; `resume` and `fork` are. */
 const NOT_INTERACTIVE = new Set([
   'exec',
   'e',
@@ -70,7 +65,6 @@ const NOT_INTERACTIVE = new Set([
   'agents',
 ])
 
-/** The first argument that is not an option or an option's value. */
 function firstPositional(args: readonly string[]): string | undefined {
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!
@@ -81,7 +75,6 @@ function firstPositional(args: readonly string[]): string | undefined {
   return undefined
 }
 
-/** `-s`/`--sandbox`, else `-c sandbox_mode=…`, else `sandbox_mode` in the Account's config.toml (profiles not read). */
 async function sandboxMode(args: readonly string[], dir: string): Promise<string | undefined> {
   const flag = optionValue(args, ['-s', '--sandbox'])
   if (flag) return flag
@@ -120,7 +113,6 @@ export const codexHandoff: FamilyHandoff = {
         receive: false,
         reason: '`--remote` talks to a remote app server: another local account cannot take over its session',
       }
-    // Under a read-only sandbox the session cannot write its Brief; sideby puts one together instead.
     const sandbox = await sandboxMode(args, account.dir)
     // WHY: Codex 0.178 refuses `resume` with an `--add-dir` the thread does not already have ("Cannot confirm --add-dir
     // in the current workspace before resuming"), so a resumed session gets no chain folder and only full access can

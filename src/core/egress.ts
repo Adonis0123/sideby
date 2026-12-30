@@ -1,8 +1,3 @@
-// The Egress check behind Network Guard (spec §3.35, ADR-0053). The check itself (trace request, verdict, cache,
-// retries, block messages) and the shared settings file live in network-portal/egress, which other guards of sessions
-// sideby does not start use too (ADR-0099); this module re-exports it and adds what only sideby needs. A leaf module:
-// `network-hook` runs it on every prompt and tool call, so it imports only Node built-ins, network-portal/egress (a leaf
-// with no runtime dependencies) and core/paths.ts.
 import { lstat, mkdir, readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import {
@@ -19,19 +14,14 @@ export * from 'network-portal/egress'
 
 type Env = Record<string, string | undefined>
 
-/** What `network-hook` reads from the session's environment; set by sideby at Launch. */
 export const NETWORK_ENV = {
   url: 'SIDEBY_NETWORK_URL',
-  /** The countries at Launch. ADR-0099 amendment: the hook no longer falls back to it; kept for an older sideby's hook. */
+  /** ADR-0099: read only by the hook of an older sideby. */
   allow: 'SIDEBY_NETWORK_ALLOW',
-  /** `<state>/network`, sideby's own folder (`Held` decisions); the cache is the shared one (ADR-0099). */
   dir: 'SIDEBY_NETWORK_DIR',
 } as const
 
-/**
- * Config `network` as an older sideby kept it (ADR-0099), read by hand (no schema) so `network-hook` can move it too:
- * only valid country codes, each once, and on only with one. Undefined without such a section or a readable file.
- */
+/** ADR-0099: config `network` of an older sideby, read without the schema since `network-hook` must stay a leaf. */
 async function oldNetworkSetting(
   configFile: string,
 ): Promise<{ guard: boolean; allow: string[] } | undefined> {
@@ -63,16 +53,12 @@ const present = async (file: string) => {
   }
 }
 
-/** ADR-0099: the mark that config `network` was moved once: `<state>/network/config-migrated`, holding the time. */
 export const migratedMarkPath = (env: Env): string =>
   join(resolvePaths(env).stateDir, 'network', 'config-migrated')
 
 /**
- * ADR-0099: moves config `network` into the shared settings file once. Without the mark, and when the file does not
- * exist and config has a `network` section, writes the file from it (atomically, 600), then the mark; a file that
- * already exists is kept and only the mark is written. With the mark nothing is read, so a deleted file means off and
- * the old section (kept for an older sideby) never comes back. Returns the moved setting, also when the file could not
- * be written (the caller uses it for this run, and the next run tries again, without a mark); otherwise undefined.
+ * ADR-0099: once the mark is there nothing is read, so a deleted file means off and the old section never comes back.
+ * When the file cannot be written, the setting still counts for this run and the missing mark makes the next one retry.
  */
 export async function migrateNetworkConfig(
   configFile: string,
@@ -112,9 +98,8 @@ export async function migrateNetworkConfig(
 }
 
 /**
- * Network Guard's settings as sideby reads them (ADR-0099): the shared file. `migrate` (a Launch check, a write) first
- * moves config `network` there once; without it nothing is written, and a section not moved yet reads as it would be
- * moved, so `sideby network`, the Panel, a preview and `network-hook` see the same settings and write no file.
+ * ADR-0099: without `migrate` nothing is written, and a section not moved yet reads as it would be moved, so a preview
+ * and `network-hook` see the same settings as a Launch.
  */
 export async function readNetworkGuard(env: Env, opts: { migrate?: boolean } = {}): Promise<GuardConfig> {
   const file = guardConfigPath(env)
@@ -128,10 +113,6 @@ export async function readNetworkGuard(env: Env, opts: { migrate?: boolean } = {
     : { state: 'off', allow: [], allowIp: [] }
 }
 
-/**
- * What the user reads when the shared settings file cannot be used (ADR-0099): a newer format blocks as "cannot tell"
- * and asks for a newer sideby; a file that cannot be read says what to fix. Before a Launch it adds how to skip once.
- */
 export function configProblemMessage(
   g: Extract<GuardConfig, { state: 'newer' | 'unreadable' }>,
   file: string,

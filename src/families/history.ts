@@ -1,5 +1,3 @@
-// Session History readers (spec §3.33): the built-in Families' readers are internal (ADR-0042); a plugin Family gives
-// its own through FamilyDef.history (ADR-0044), and what it returns is checked and cut to the built-in limits here.
 import { type Dirent, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import type {
@@ -20,28 +18,17 @@ import { isSideRun } from './side-run.ts'
 
 export type { HistoryFile, HistoryMessage, ParsedSession, TitleSource } from '../types.ts'
 
-/**
- * A message as a reader gives it inside sideby: a user message may say who made it, when the Host records that
- * (Claude Code's `origin.kind`: `human`, `task-notification`, `peer`, …). Never shown, and not part of the plugin
- * contract (`HistoryMessage`).
- */
 export interface ReadMessage extends HistoryMessage {
   origin?: string
 }
 
-/** A Session History reader: a built-in Family's, or a plugin Family's `history` with its Family id. */
 export interface HistoryReader extends Omit<FamilyHistory, 'resumeArgs' | 'toolText' | 'messages'> {
   family: string
   /** WHY: `start` is a byte of the record, to read only its newest messages; a plugin Family's reader ignores it. */
   messages(path: string, start?: number): AsyncIterable<ReadMessage>
   /** WHY: optional callback scanner avoids per-line async generator Promises when loading large transcripts. */
   scanMessages?(path: string, onMsg: (m: ReadMessage) => boolean | void): Promise<void>
-  /**
-   * The text of the Session's tool calls (their input) and tool results, for searching tool output. Never the
-   * record's other fields (ids, instructions, settings), so a search cannot match or show them.
-   */
   toolText(path: string): AsyncIterable<string>
-  /** Host arguments that resume a Session; built-in Families use `hostResumeArgs`. */
   resumeArgs?(sessionId: string): string[]
 }
 
@@ -65,10 +52,6 @@ async function* nothing(): AsyncGenerator<string> {}
 
 const strings = (v: unknown) => Array.isArray(v) && v.every((x) => typeof x === 'string')
 
-/**
- * A plugin reader's Session as the built-in readers give one: the wrong shape is an error naming the Family, and its
- * text and title are cut to the same limits (a plugin cannot fill the History Index or the Panel without bound).
- */
 export function checkParsed(family: string, p: ParsedSession | undefined): ParsedSession | undefined {
   if (p === undefined || p === null) return undefined
   const bad = (what: string) =>
@@ -114,7 +97,6 @@ export function checkParsed(family: string, p: ParsedSession | undefined): Parse
   }
 }
 
-/** The Session History reader of a Family: a built-in one's, else the `history` a plugin Family declares. */
 export function historyReader(
   familyId: string,
   families?: ReadonlyMap<string, FamilyDef>,
@@ -139,10 +121,6 @@ export function historyReader(
   return r
 }
 
-/**
- * One Account's Session records, listed once: `find` gives where Session `id`'s record is, or undefined. The id is
- * matched against the names listed and never put into a path.
- */
 export interface SessionRecords {
   find(id: string): string | undefined
 }
@@ -157,7 +135,6 @@ function entriesSync(dir: string): Dirent[] {
 
 const UUID_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-/** Claude's `projects/<folder>/<id>.jsonl` (the first folder that has one). */
 async function claudeRecords(account: Account): Promise<SessionRecords> {
   const root = join(account.dir, 'projects')
   const byId = new Map<string, string>()
@@ -174,7 +151,6 @@ async function claudeRecords(account: Account): Promise<SessionRecords> {
   return { find: (id) => byId.get(id) }
 }
 
-/** Codex's `sessions/<date folders>/rollout-…-<id>.jsonl`. */
 async function codexRecords(account: Account): Promise<SessionRecords> {
   const root = join(account.dir, 'sessions')
   const byUuid = new Map<string, string>()
@@ -205,17 +181,14 @@ async function codexRecords(account: Account): Promise<SessionRecords> {
   }
 }
 
-/** Where each built-in Family keeps its Session records in an Account (the files `list` finds). */
 const RECORD_LISTS: Readonly<Record<string, (account: Account) => Promise<SessionRecords>>> = {
   claude: claudeRecords,
   codex: codexRecords,
 }
 
-/** Whether sideby can find one Session's record by its id in a Family's Accounts (`sessionRecords`). */
 export const findsSessionRecords = (familyId: string): boolean =>
   Object.hasOwn(RECORD_LISTS, familyId) && READERS.has(familyId)
 
-/** The Session records of `account`, read-only; undefined when its Family is another one or keeps none sideby finds. */
 export async function sessionRecords(
   familyId: string,
   account: Account,

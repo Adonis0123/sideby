@@ -1,5 +1,3 @@
-// Handoff (spec §3.13): which Account of one Family to move on to when the current one runs low. Pure:
-// the Runtime gathers login states and Quota, this ranks them. sideby recommends; a person starts it.
 import type { Account, LoginProblem, LoginState, QuotaResult, QuotaWindow } from '../types.ts'
 import {
   DEFAULT_TAKEOVER_LIMITS,
@@ -22,12 +20,10 @@ export interface HandoffCandidate {
   isMain: boolean
   kind: Account['kind']
   login: LoginState | 'not-needed'
-  /** Its Expired Login (ADR-0071): such an Account is never picked. */
   loginProblem?: LoginProblem
   quota: QuotaResult
   /** The model this start would run there, when the start's Host arguments name one: its own window counts too (ADR-0145). */
   model?: string
-  /** The other Accounts of its Same Login (spec §3.21). */
   sameLogin?: readonly string[]
   /** Its own Live Sessions now (ADR-0083); the ranking sums them over its Same Login. Left out: none. */
   liveSessions?: number
@@ -39,25 +35,16 @@ export interface HandoffCandidate {
  */
 export interface PickRecord {
   ref: string
-  /** ISO timestamp of the pick. */
   at: string
   liveAtPick: number
 }
 
-/** How long a Pick Record counts at most: the time a new Session takes to show up as a Live Session. */
 export const PICK_RECORD_MS = 120_000
-/** A counted Long Window that resets within this many hours puts a `ready` Account first (ADR-0083). Fixed. */
 export const EXPIRING_HOURS = 24
-/**
- * Points every open window must still have under its own Takeover Limit for the expiring tier: with less, a new
- * Session soon reaches the limit and hands over again, so the Account ranks by Room per Session instead. Fixed.
- */
 export const EXPIRING_MIN_ROOM = 10
 
-/** Why an Account that could otherwise be picked is left out, and the command that fixes it (ADR-0071). */
 export interface HandoffSkip {
   reason: 'login-expired'
-  /** The command that signs it in again: `sideby login <ref>`. */
   command: string
 }
 
@@ -65,35 +52,13 @@ export interface HandoffEntry {
   ref: string
   kind: Account['kind']
   state: HandoffState
-  /** Quota Pressure in percent; null when the Account has no Quota. */
   pressure: number | null
-  /**
-   * Limit Use: the percent of its own Takeover Limit that the closest window has used (a weekly window at 87% under
-   * 95 is 91.6), null when the Account has no Quota. Ready Accounts rank by the room it leaves per Live Session
-   * (`liveSessions`), Last Resorts by it, lowest first.
-   */
   limitUse: number | null
-  /** That window: its label (`5h`, `7d`), used percent and own Takeover Limit; absent when no window is open. */
   window?: { label: string; usedPercent: number; limit: number }
-  /**
-   * Every counted window (no model `name`) that has not reset, so a caller can show what the pick has left (spec
-   * §3.45); absent when none is open.
-   */
   windows?: { label: string; usedPercent: number; resetsAt: string }[]
-  /**
-   * For `full`: when the last window at or over its own Takeover Limit resets, so the Account is usable again. In a
-   * plan for a start the user asks for (`lastResort`), an Account with a window used up is usable again once those
-   * windows reset, and one with none used up is under the Takeover Limits again at this time.
-   */
   resetsAt?: string
-  /** When the Quota was recorded; it is only as fresh as the Account's last session. */
   observedAt?: string
-  /** The Account the Quota was read from, when it is another Account of the same login (spec §3.21). */
   quotaFrom?: string
-  /**
-   * The current Account, when this one is signed in as the same login (spec §3.21): it shares that Quota, so it is
-   * never picked.
-   */
   sameLoginAs?: string
   /** For `full`: the model whose own window alone makes it so; another model could start there (ADR-0145). */
   modelFull?: string
@@ -102,7 +67,6 @@ export interface HandoffEntry {
    * the ones where every model has room, and can still be picked (ADR-0145).
    */
   modelSpent?: string
-  /** Set when the Account is never picked for a reason its state does not show: its login expired (ADR-0071). */
   skip?: HandoffSkip
   /**
    * The Live Sessions of its Same Login group, its unexpired Pick Records included (ADR-0083). A `ready` Account
@@ -118,25 +82,11 @@ export interface HandoffEntry {
 
 export interface HandoffPlan {
   family: string
-  /** The Account this process runs in (`SIDEBY_ACCOUNT`), when it belongs to the Family. */
   from?: string
-  /** The recommended Account, or null when none can be used now. */
   pick: string | null
-  /** Every Account, best first; the ones that cannot be picked come last. */
   accounts: HandoffEntry[]
-  /**
-   * Whether any Account has Quota data. Without any, the pick is only a guess (often the Account that just ran
-   * out), so `sideby next` does not start it and the Panel shows no recommendation.
-   */
   hasQuota: boolean
-  /**
-   * Set when the pick is a Last Resort (spec §3.13): no Subscription Account was below its Takeover Limits (`limit` for
-   * Short Windows, `longLimit` for Long ones), so the pick is the signed-in one with the lowest Limit Use that has no
-   * window used up. Only starts a person asks for (`sideby next`, Pick Commands, the Panel) allow one; Auto Handoff
-   * never does.
-   */
   tight?: { limit: number; longLimit: number }
-  /** Set when nothing can be picked and some Accounts are full: the first to come back. */
   earliestReset?: { ref: string; at: string }
   /**
    * Why a `ready` pick goes first (ADR-0083): `expiring`, its weekly room resets within 24 hours; `room`, it has the
@@ -146,13 +96,8 @@ export interface HandoffPlan {
 }
 
 const ORDER: Record<HandoffState, number> = { ready: 0, unknown: 1, api: 2, full: 3, 'logged-out': 4 }
-/** A full Account without a readable reset time sorts after every one that has one. */
 const resetTime = (e: HandoffEntry) => (e.resetsAt ? Date.parse(e.resetsAt) : Number.POSITIVE_INFINITY)
 
-/**
- * The latest reset among the counted windows at or above their `level` that have not reset yet: when the Account is
- * under it again.
- */
 function lastReset(
   quota: QuotaResult,
   now: Date,
@@ -174,7 +119,6 @@ function lastReset(
   return last
 }
 
-/** The name of a model window at or past its own limit that has not reset (ADR-0145). */
 const spentModel = (quota: QuotaResult, now: Date, limits: TakeoverLimits): string | undefined =>
   quota.status === 'ok'
     ? quota.windows.find(
@@ -182,11 +126,9 @@ const spentModel = (quota: QuotaResult, now: Date, limits: TakeoverLimits): stri
       )?.name
     : undefined
 
-/** A full Subscription Account a Last Resort may start: no window used up (pressure under 100). */
 const lastResortOk = (e: HandoffEntry) =>
   e.state === 'full' && !blocked(e) && e.pressure !== null && e.pressure < 100
 
-/** An entry that can never be picked whatever its state: the current Account's Same Login, or an Expired Login. */
 export const blocked = (e: HandoffEntry): boolean => Boolean(e.sameLoginAs || e.skip)
 
 function entry(
@@ -251,7 +193,6 @@ function stateOfQuota(
   quotaGroup?: string,
 ): HandoffEntry {
   if (pressure === null) return { ...base, state: 'unknown' }
-  // Full once any window reaches its own Takeover Limit: 85 for a Short Window, 95 for a Long one by default.
   const level = (w: QuotaWindow) => limitOf(w, limits)
   const open = openWindows(c.quota, now, quotaGroup)
   if (!open?.some((w) => w.usedPercent >= level(w))) {
@@ -266,28 +207,19 @@ function stateOfQuota(
         : {}),
     }
   }
-  // Usable again only when every full window has reset: the latest of their reset times. For a Last Resort a window
-  // used up is what stops an Account, so its reset is when it can start again.
   const last = lastReset(c.quota, now, lastResort && pressure >= 100 ? () => 100 : level, quotaGroup)
   return { ...base, state: 'full', ...(last === undefined ? {} : { resetsAt: new Date(last).toISOString() }) }
 }
 
-/** Whether a reset time falls within `EXPIRING_HOURS` from now; an unreadable one never does. */
 function expiresSoon(resetsAt: string, now: Date): boolean {
   const t = Date.parse(resetsAt)
   return Number.isFinite(t) && t - now.getTime() <= EXPIRING_HOURS * 3_600_000
 }
 
-/** An Account and the other Accounts of its Same Login. */
 const groupOf = (c: HandoffCandidate | undefined, ref: string): string[] => [ref, ...(c?.sameLogin ?? [])]
 
-/**
- * Live Sessions per Account, also of Accounts that are not candidates (a Same Login partner the Panel is still
- * reading); without it, each candidate's own `liveSessions`.
- */
 export type LiveCounts = ReadonlyMap<string, number>
 
-/** The Live Sessions of each candidate's Same Login group, without Pick Records: what tells that a pick has arrived. */
 function groupLiveSessions(
   candidates: readonly HandoffCandidate[],
   counts?: LiveCounts,
@@ -296,19 +228,12 @@ function groupLiveSessions(
   return new Map(candidates.map((c) => [c.ref, groupOf(c, c.ref).reduce((n, r) => n + (own.get(r) ?? 0), 0)]))
 }
 
-/**
- * Whether a record's time still counts: younger than `PICK_RECORD_MS`. A time a little after `now` counts too: a pick
- * that waited for the lock reads its clock after a peer that wrote one, and the Panel ranks with a time read earlier.
- */
+// WHY: a time a little after `now` counts too: a peer may write its record after this caller read the clock.
 export const pickRecordFresh = (at: string, now: Date): boolean => {
   const age = now.getTime() - Date.parse(at)
   return age > -PICK_RECORD_MS && age < PICK_RECORD_MS
 }
 
-/**
- * The Pick Records that still count (ADR-0083): fresh, and the login's Live Sessions have not risen above
- * `liveAtPick`. A record of an Account that is not a candidate is kept as it is.
- */
 export function activePicks(
   records: readonly PickRecord[],
   candidates: readonly HandoffCandidate[],
@@ -323,11 +248,8 @@ export function activePicks(
   })
 }
 
-/**
- * The load of each candidate's login (ADR-0083): the Live Sessions of its Same Login group plus its Pick Records that
- * still count. A new Pick Record keeps its pick's load as `liveAtPick`, so of two picks of one login that have not
- * arrived yet, the first Session to show up ends only the first record.
- */
+// ADR-0083: Pick Records count too, and a new one keeps this load as `liveAtPick`: of two picks of one login
+// that have not arrived yet, the first Session to show up then ends only the first record.
 export function loginLoad(
   candidates: readonly HandoffCandidate[],
   picks: readonly PickRecord[],
@@ -345,10 +267,8 @@ export function loginLoad(
   )
 }
 
-/** Room per Session (ADR-0083): the room under the Takeover Limits shared by the login's Live Sessions and one more. */
 export const roomPerSession = (e: HandoffEntry): number => (100 - (e.limitUse ?? 0)) / (e.liveSessions + 1)
 
-// WHY: reuse one Intl.Collator instead of constructing a fresh collator on every sort comparator call.
 const compareNumericNames = new Intl.Collator(undefined, { numeric: true }).compare
 
 export function planHandoff(
@@ -383,7 +303,6 @@ export function planHandoff(
   const limits = opts.limits ?? DEFAULT_TAKEOVER_LIMITS
   const current = opts.from ? candidates.find((c) => c.ref === opts.from) : undefined
   const byRef = new Map(candidates.map((c) => [c.ref, c]))
-  // A Live Session counts for the whole login, and so does a Pick Record that has not arrived yet.
   const loads = loginLoad(candidates, opts.picks ?? [], now, opts.live)
   const load = (c: HandoffCandidate) => loads.get(c.ref) ?? 0
   const tie = (a: HandoffEntry, b: HandoffEntry) => {
@@ -391,8 +310,6 @@ export function planHandoff(
     const y = byRef.get(b.ref)!
     return Number(y.isMain) - Number(x.isMain) || compareNumericNames(x.name, y.name)
   }
-  // With `lastResort`, a full Account with no window used up ranks after `unknown` and before `api`, lowest Limit Use
-  // first.
   const rank = (e: HandoffEntry) => (opts.lastResort && lastResortOk(e) ? 1.5 : ORDER[e.state])
   const lastResort = (e: HandoffEntry) => Boolean(opts.lastResort) && lastResortOk(e)
   const onlyModelStops = (withModel: HandoffEntry, without: HandoffEntry) =>
@@ -414,8 +331,6 @@ export function planHandoff(
     })
     .sort(
       (a, b) =>
-        // A Same Login partner of the current Account or an Expired Login can never be picked, so it goes with the
-        // others that cannot.
         Number(blocked(a)) - Number(blocked(b)) ||
         rank(a) - rank(b) ||
         Number(Boolean(a.modelSpent)) - Number(Boolean(b.modelSpent)) ||

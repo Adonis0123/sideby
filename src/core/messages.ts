@@ -1,6 +1,4 @@
-// Messages between Sessions (spec §3.32 step 2, ADR-0040): text and screenshots one Session sends another. A Message
-// is kept as a file in sideby's state directory before any delivery, so it is never lost; it is then delivered
-// through the Host's own channel where it has one, or handed to the user to paste.
+// WHY: ADR-0040. A Message is kept as a file before any delivery, so it is never lost.
 import { randomBytes } from 'node:crypto'
 import { type FileHandle, lstat, readdir } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -39,23 +37,15 @@ import { selectSession } from './session-select.ts'
 export type MessageStatus = 'stored' | 'delivered' | 'read' | 'paste-needed' | 'unknown'
 
 export interface MessageReceipt {
-  /** Short id, also written into the delivered text so it can be found in the target's record. */
   id: string
-  /** The target Session's Session Label. */
   to: string
   toSessionId: string
-  /** The Account ref that holds the target Session. */
   toAccount: string
-  /** Sender's Session Label when sideby could tell which Session sent it. */
   from?: string
   status: MessageStatus
-  /** Where the Message file is. */
   file: string
-  /** Copied screenshots next to the Message file. */
   attachments: string[]
-  /** One line the user pastes into the target when status is paste-needed (else the same line, for reference). */
   pasteText: string
-  /** Plain-language note: why paste is needed, or that the target must approve it (bypass mode). */
   note?: string
   /** Delivered, but the target shows it only once the user approves it in its terminal (ADR-0045). */
   needsApproval?: boolean
@@ -66,25 +56,16 @@ export interface MessageReceipt {
 
 export interface SendOptions {
   text: string
-  /** Paths of images to attach (copied into the Message's folder). */
   images?: readonly string[]
-  /** Sender Session id when known (the CLI detects it from its parent Host process). */
   fromSessionId?: string
-  /** The user sends it (the Panel): no sender Session is looked for, so it carries no Reply line. */
   fromUser?: boolean
 }
 
-/** What sending touches on the machine; tests replace each part. */
 export interface MessageDeps {
-  /** The programs Live Sessions are read with (`ps`, `lsof`). */
   procs?: LiveSessionDeps
-  /** Folders a Claude message socket's `cc-socks` may sit in; `socketRoots(rt.env)` when left out. */
   tempRoots?: readonly string[]
-  /** The user a socket must belong to; the current user when left out. */
   uid?: number
-  /** The process whose parents are searched for the sending Session; this process when left out. */
   selfPid?: number
-  /** How a line reaches a socket; `verify` runs after connecting and before writing. */
   write?: (
     path: string,
     line: string,
@@ -92,34 +73,23 @@ export interface MessageDeps {
     verify: () => Promise<string | null>,
   ) => Promise<void>
   timeoutMs?: number
-  /** Grace period before SIGKILL after timeout in tests (ADR-0088). */
   killGraceMs?: number
-  /** How `codex <args>` runs for Codex delivery; resolves to its exit code. */
   runCodex?: (args: readonly string[], env: NodeJS.ProcessEnv, timeoutMs: number) => Promise<number>
-  /** How `orca orchestration send` runs for agy Orca Chat delivery in tests (ADR-0088). */
   runOrcaSend?: OrcaSendRunner
-  /** How `orca agent list --json` runs for agy delivery verification in tests (ADR-0088). */
   orcaAgents?: OrcaAgentListRunner
-  /** Live Orca terminal handles for sender verification in tests (ADR-0088). */
   orcaHandles?: () => Promise<Set<string>>
-  /** The wait between delivery tries; a real timer when left out. */
   sleep?: (ms: number) => Promise<void>
 }
 
-/** How many times a delivery whose channel failed in a way that may pass is tried, the first time included. */
 export const DELIVERY_TRIES = 3
-/** The wait before the second try; each next one waits twice as long, at most `DELIVERY_RETRY_MAX_MS`. */
 export const DELIVERY_RETRY_FIRST_MS = 2_000
 export const DELIVERY_RETRY_MAX_MS = 60_000
 
-/** The wait before try `n` (2-based: the first try does not wait). */
 export const deliveryRetryDelay = (n: number): number =>
   Math.min(DELIVERY_RETRY_MAX_MS, DELIVERY_RETRY_FIRST_MS * 2 ** Math.max(0, n - 2))
 
-/** The largest screenshot sideby copies. */
 export const MAX_IMAGE_BYTES = 20 * 1024 * 1024
 
-/** What the receipt file next to a Message holds: the receipt and where to look for the read receipt. */
 interface Stored extends MessageReceipt {
   transcript?: string
 }
@@ -134,7 +104,6 @@ const IMAGE_TYPES: [string, (b: Buffer) => boolean][] = [
   ],
 ]
 
-/** The image type of a file's first bytes (`png`, `jpg`, `gif`, `webp`), or null. */
 export function imageType(head: Buffer): string | null {
   return IMAGE_TYPES.find(([, is]) => is(head))?.[0] ?? null
 }
@@ -151,10 +120,7 @@ interface OpenImage {
   fh: FileHandle
 }
 
-/**
- * Opens each image (a regular file, not a link) and checks its type and size before anything is written. The handles
- * stay open, so what is copied later is the file that was checked; the caller closes them.
- */
+// WHY: the handles stay open, so what is copied later is the file that was checked; the caller closes them.
 async function openImages(paths: readonly string[]): Promise<OpenImage[]> {
   const out: OpenImage[] = []
   try {
@@ -183,10 +149,6 @@ async function openImages(paths: readonly string[]): Promise<OpenImage[]> {
   return out
 }
 
-/**
- * Reads an opened image from its start, never more than the limit allows, and tells its type again from the bytes
- * read: a file that grew or changed since it was checked is refused.
- */
 async function readImage(img: OpenImage): Promise<{ bytes: Buffer; type: string }> {
   const chunks: Buffer[] = []
   let size = 0
@@ -208,7 +170,6 @@ async function readImage(img: OpenImage): Promise<{ bytes: Buffer; type: string 
 
 const messagesDir = (stateDir: string) => join(stateDir, 'messages')
 
-/** A folder name for a session id: the id itself when it is plain, else its hex; never `.`, `..` or a separator. */
 export const safeName = (id: string): string =>
   /^[A-Za-z0-9_-][\w.-]*$/.test(id) && id.length <= 128 ? id : Buffer.from(id).toString('hex').slice(0, 128)
 
@@ -221,11 +182,6 @@ function unsafeFolder(path: string): UserError {
   )
 }
 
-/**
- * Checks `<state>/messages/<sub…>` one folder at a time: each must be a real folder (not a link) of the current
- * user that group and others cannot write. A missing one is made (mode 700) when `create` is set, else the answer is
- * null. Only a folder sideby made here gets its mode set. Every Message path goes through this first.
- */
 export async function messageFolder(
   stateDir: string,
   sub: readonly string[],
@@ -240,7 +196,6 @@ export async function messageFolder(
   }
 }
 
-/** The Live Session whose Host process is a parent of `pid` (the Session `sideby send` runs inside), if any. */
 export function senderSession(
   pid: number,
   procs: readonly ProcessInfo[],
@@ -275,7 +230,6 @@ function isAncestorPid(
   return false
 }
 
-/** Whether a shared Codex daemon is an ancestor of `pid` nearer than any listed session's Host (ADR-0127). */
 export function underCodexDaemonPid(
   pid: number,
   procs: readonly ProcessInfo[],
@@ -374,13 +328,8 @@ export function pasteLine(id: string, file: string, screenshots: number): string
   return `Read the message sideby kept for you at ${file} (sideby message ${id})${screenshots ? ' and the screenshots it lists' : ''}. ${ANSWER_IN_USERS_LANGUAGE}`
 }
 
-/** The line that tells the receiving AI how to answer a sender sideby identified: `sideby send <its full id>`. */
 export const replyLine = (senderSessionId: string): string => `Reply: sideby send ${senderSessionId} "<text>"`
 
-/**
- * The text a Claude session receives: who sent it, the text, one line per screenshot so it can read them, then the
- * Reply line when the sender is a Session sideby identified.
- */
 export function deliveredText(
   id: string,
   from: string | undefined,
@@ -423,7 +372,6 @@ const NO_CHANNEL: Record<string, string> = {
   pi: 'pi cannot receive messages directly yet',
 }
 
-/** Sends `opts` to the Live Session `target` names (an Account ref/alias with one Live Session, or a session id or its first 8 chars). */
 export async function sendMessage(
   rt: Runtime,
   target: string,
@@ -489,11 +437,9 @@ async function sendOpened(
     throw new UserError(`you are already in ${to.label}; pick another session to send to`, {
       code: 'same-session',
     })
-  // Read every screenshot before anything is written, so a refused one leaves nothing behind.
   const copies = []
   for (const img of opts.images) copies.push(await readImage(img))
 
-  // Keep the Message first, so nothing is lost whatever happens next.
   const id = randomBytes(4).toString('hex')
   const sentAt = rt.readContext().now.toISOString()
   const dir = (await messageFolder(rt.readContext().stateDir, [safeName(to.sessionId)], true)) as string
@@ -518,15 +464,13 @@ async function sendOpened(
     sentAt,
     ...(to.transcript ? { transcript: to.transcript } : {}),
   }
-  // Only a sender sideby knows exactly gets a way to answer: a guessed one may be the wrong session.
+  // WHY: a guessed sender may be the wrong session, so it gets no way to answer.
   const reply = from && !from.guessed ? replyLine(from.sessionId) : undefined
   await writeFileAtomic(file, messageFile(receipt, text, reply, unknownSender), 0o600)
 
-  // From here on the Message is safe: whatever goes wrong, the user gets the line to paste.
   try {
     await saveReceipt(receipt)
   } catch (err) {
-    // Without a receipt sideby could not follow it later, so it does not deliver it; the Message file is kept.
     receipt.status = 'paste-needed'
     receipt.note = `sideby saved the message file, but could not save its status (${(err as NodeJS.ErrnoException).code ?? (err as Error).message}). Paste the line into the session's tab`
     return { ...publicReceipt(receipt), ...(handedOverFrom ? { handedOverFrom } : {}) }
@@ -559,7 +503,6 @@ async function sendOpened(
   try {
     await saveReceipt(receipt)
   } catch (err) {
-    // The Message file is kept; only its status could not be recorded. Still hand the user what to do.
     const why = (err as NodeJS.ErrnoException).code ?? (err as Error).message
     if (receipt.status === 'delivered') receipt.note = `sideby could not save the message status (${why})`
     else
@@ -569,10 +512,8 @@ async function sendOpened(
 }
 
 /**
- * Delivers, and tries again while the channel failed in a way that may pass and took nothing (`retry`, never after a
- * write that may have reached the session, ADR-0065): up to `DELIVERY_TRIES` times, 2 s, then 4 s apart, and not once
- * the target's process is gone. Every try runs every check again (settings, session record, socket owner and folder).
- * The last failure is the result, its note saying how many tries were made.
+ * WHY: ADR-0065. Never tried again after a write that may have reached the session. Every try runs every check again
+ * (settings, session record, socket owner and folder).
  */
 async function deliverWithRetry(
   once: () => Promise<Delivery>,
@@ -654,7 +595,6 @@ async function deliver(
     ...(meta.listed ? { listed: meta.listed } : {}),
     text: deliveredText(r.id, r.from, text, r.attachments, reply, meta.unknownSender),
     pasteText: r.pasteText,
-    // A fresh look at the processes: the screenshots were copied since the listing, and the session may have ended.
     procs: processView(procDeps),
     ended: () =>
       processView(procDeps)
@@ -674,7 +614,6 @@ function publicReceipt(s: Stored): MessageReceipt {
 
 const receiptPath = (file: string) => file.replace(/\.md$/, '.json')
 
-// WHY: memoize parsed receipts and transcript tail checks by inode/size/mtime so repeated live-session and Panel polls stay sub-10ms across hundreds of message folders.
 const MESSAGE_DIR_MEMO_MAX = 4096
 const MESSAGE_FILE_MEMO_MAX = 4096
 const MESSAGE_DIR_STABLE_MS = 60_000
@@ -700,19 +639,13 @@ async function saveReceipt(r: Stored, path = receiptPath(r.file)): Promise<void>
   messageFileMemo.delete(path)
 }
 
-/** The statuses whose Message may still show in the target's record, so it is looked for there. */
 const READ_CHECKED: ReadonlySet<MessageStatus> = new Set(['delivered', 'paste-needed', 'unknown'])
 
-/** How long after sending a held Message counts as dropped: Claude Code's five minutes plus one of margin. */
 export const APPROVAL_EXPIRED_MS = 6 * 60_000
 
 const STATUSES: readonly string[] = ['stored', 'delivered', 'read', 'paste-needed', 'unknown']
 const optStr = (v: unknown) => v === undefined || typeof v === 'string'
 
-/**
- * The receipt at `path` in the Message folder `dir`, when every field has its type and its Message and screenshots
- * are files of that folder named after the receipt; anything else is skipped as not sideby's.
- */
 function validReceipt(raw: unknown, dir: string, path: string): Stored | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const r = raw as Record<string, unknown>
@@ -731,11 +664,6 @@ function validReceipt(raw: unknown, dir: string, path: string): Stored | null {
   return r as unknown as Stored
 }
 
-/**
- * Messages sideby kept, newest first, with their current status (re-checks `delivered`, `paste-needed` and `unknown`
- * for `read`; an `unknown` one never turns into anything else by itself, ADR-0065). A `read` found
- * is saved into the receipt unless `persist` is false (a read-only Panel only computes it).
- */
 export async function listMessages(
   rt: Runtime,
   opts: { to?: string; limit?: number; persist?: boolean; deps?: LiveSessionDeps } = {},
@@ -823,9 +751,7 @@ export async function listMessages(
       let ref: string | undefined
       try {
         ref = (await rt.resolve(t)).ref
-      } catch {
-        // a session id
-      }
+      } catch {}
       list = all.filter(
         ({ r }) =>
           r.toSessionId === t || (t.length >= 8 && r.toSessionId.startsWith(t)) || r.toAccount === ref,

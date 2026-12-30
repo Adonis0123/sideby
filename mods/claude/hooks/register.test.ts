@@ -1,5 +1,3 @@
-// Run with `claude plugin test mods/claude`. Each `on` hook below stands for the engine, and `sideby` is faked
-// through `process.run`.
 import { expect, test } from 'claude-code/testing'
 
 const ID = '61230c3d-0000-4000-8000-000000000000'
@@ -61,7 +59,6 @@ const PANE = {
 
 type On = Parameters<Parameters<typeof test>[1]>[1]
 
-/** The engine for these tests: `env` is the process environment, `sideby` answers `sideby sessions`. */
 function engine(
   on: On,
   env: Record<string, string>,
@@ -114,7 +111,6 @@ const SIDEBY_ENV = {
   LANG: 'en_US.UTF-8',
 }
 const ANSWER = { exitCode: 0, stdout: JSON.stringify(SESSIONS) }
-/** Lets the band's look, which a turn starts without waiting for it, finish. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20))
 const TURN = { answer: 'done', durationMs: 1000, isAborted: false, turnId: 't1', reason: 'answer' } as const
 
@@ -129,7 +125,6 @@ test('the band shows the Session Label of a session sideby started', async ($, o
   }
   expect(seen.runs[0]).toEqual(['sideby', 'sessions', 'claude:work', '--json'])
 
-  // Once two looks bring the same label, the band asks only every 5 minutes, not after every turn.
   const asked = seen.runs.length
   const turnAfter = async (ms: number) => {
     seen.now += ms
@@ -146,7 +141,6 @@ test('the band shows the Session Label of a session sideby started', async ($, o
 })
 
 test('the band keeps looking every 30 s while the label still changes', async ($, on) => {
-  // The folder name first, then the title Claude Code gives after the first turn.
   const answers = ['work · app · 61230c3d', 'work · knip cleanup · 61230c3d']
   const seen = engine(on, SIDEBY_ENV, () => {
     const row = { ...SESSIONS.sessions[0], label: answers.shift() ?? 'work · knip cleanup · 61230c3d' }
@@ -159,8 +153,6 @@ test('the band keeps looking every 30 s while the label still changes', async ($
     await $.turn.complete(TURN)
     await settle()
   }
-  // The folder name at the start did not settle the band: the first two turns still looked, and the title held on the
-  // second, so the third turn waits for the slow pace.
   expect(seen.runs.length).toBe(3)
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect((await ui.find({ type: 'Text', text: /work/ }))?.text).toBe('work · knip cleanup · 61230c3d')
@@ -176,8 +168,6 @@ test("the band keeps the short label when sideby does not answer, adds the turn'
     cache_read_input_tokens: 0,
     model: 'claude-demo',
   })
-  // Each response's first piece comes at once; `ms` later its last one, with `tokens` output tokens. `serverMs` of
-  // that time a server tool ran.
   const steps: { tokens: number; ms: number; agentId?: string; serverMs?: number }[] = []
   on('turn.step', async function* (_, e) {
     const step = steps.shift()!
@@ -236,18 +226,13 @@ test("the band keeps the short label when sideby does not answer, adds the turn'
   }
 
   expect(await band()).toBe('work · 61230c3d')
-  // Too short to time: the band shows no speed yet.
   await run('t1', { tokens: 20, ms: 100 })
   expect(await band()).toBe('work · 61230c3d')
-  // The turn's steps add up: 20 + 280 tokens over 0.1 + 1.9 s.
   await run('t1', { tokens: 280, ms: 1900 })
   expect(await band()).toBe('work · 61230c3d · 150 tokens/s')
-  // A subagent's response does not move the band; a new turn starts its own sums.
   await run('t1', { tokens: 5000, ms: 1000, agentId: 'a1' })
   await run('t2', { tokens: 600, ms: 10_000 })
   expect(await band()).toBe('work · 61230c3d · 60 tokens/s')
-  // Two of these five seconds were the advisor running on the API's side, not the model writing; the second call
-  // ran inside the first, so it takes nothing more.
   await run('t3', { tokens: 300, ms: 5000, serverMs: 2000 })
   expect(await band()).toBe('work · 61230c3d · 100 tokens/s')
 })
@@ -278,7 +263,6 @@ test('an arriving sideby Message raises a toast and goes on unchanged', async ($
   const text = 'sideby message m1 from main · docs · 9a8b7c6d\nPlease review the plan.'
   await $.session.receive({ origin: { kind: 'peer' }, text })
   await $.session.receive({ origin: { kind: 'peer' }, text: 'an ordinary note' })
-  // The same line relayed from elsewhere is not a sideby Message.
   await $.session.receive({ origin: { kind: 'unclassified' }, text })
 
   expect(seen.toasts).toEqual(['main · docs · 9a8b7c6d 发来一条消息'])

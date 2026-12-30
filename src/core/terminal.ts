@@ -28,7 +28,6 @@ export interface TerminalDef {
   binary?: string
 }
 
-/** Supported terminals: macOS apps, and Windows Terminal on WSL; custom templates have no app bundle or environment marker. */
 export const TERMINALS: readonly TerminalDef[] = [
   {
     id: 'terminal',
@@ -108,9 +107,7 @@ export interface TerminalDeps {
   platform?: NodeJS.Platform
   appDirs?: readonly string[]
   fs?: { stat: typeof stat; access: typeof access; readdir?: typeof readdir }
-  /** On WSL, where Windows drives are mounted (normally `/mnt`); undefined elsewhere. */
   wslMount?: string
-  /** On WSL, runs `cmd.exe` to name the current Windows user's folders (core/windows-dirs.ts). */
   exec?: WindowsExec
 }
 
@@ -124,12 +121,6 @@ const isExecutable = async (fs: NonNullable<TerminalDeps['fs']>, path: string) =
     () => false,
   ))
 
-/**
- * The Windows terminals sideby can open from WSL: Windows Terminal (`wt.exe`) and Orca's Windows CLI (`orca.exe`), each
- * on PATH or else in the current Windows user's `%LOCALAPPDATA%` (a background service's PATH has no Windows folders).
- * When cmd.exe cannot name that user, a terminal only one user under `C:\Users` has is used; several are not guessed
- * between.
- */
 async function wslTerminals(deps: TerminalDeps, mount: string): Promise<InstalledTerminal[]> {
   const fs = { stat, access, readdir, ...deps.fs }
   const local = deps.exec ? (await askWindowsDirs(deps.exec, mount))?.localAppData?.unix : undefined
@@ -162,7 +153,6 @@ async function wslTerminals(deps: TerminalDeps, mount: string): Promise<Installe
   return found
 }
 
-/** Finds bundles and command line launchers without opening apps or reading user files. */
 export async function installedTerminals(deps: TerminalDeps): Promise<InstalledTerminal[]> {
   const platform = deps.platform ?? process.platform
   if (platform === 'linux' && deps.wslMount) return wslTerminals(deps, deps.wslMount)
@@ -212,7 +202,6 @@ export async function installedTerminals(deps: TerminalDeps): Promise<InstalledT
   return found
 }
 
-/** Chooses an installed preference, then the launching environment, then macOS Terminal (Windows Terminal on WSL). */
 export function guessTerminal(opts: {
   preferred?: string
   env: Env
@@ -229,27 +218,21 @@ export function guessTerminal(opts: {
   return { id: has('windows-terminal') ? 'windows-terminal' : 'terminal', source: 'default' }
 }
 
-/** What the terminal runs: this Node and this sideby's CLI entry, so neither PATH nor the login shell matters. */
 export interface AskLauncher {
   node: string
   entry: string
 }
 
-/** This process's Node and the real path of the CLI entry next to this module (`main.ts` from source, `main.js` from dist). */
 export function askLauncher(): AskLauncher {
   const ext = import.meta.url.endsWith('.ts') ? 'ts' : 'js'
   const entry = fileURLToPath(new URL(`../cli/main.${ext}`, import.meta.url))
   let real = entry
   try {
     real = realpathSync(entry)
-  } catch {
-    // Keep the unresolved path; the terminal reports it if it is missing.
-  }
+  } catch {}
   return { node: process.execPath, entry: real }
 }
 
-// A path the terminal's shell reads exactly: absolute, and no control character, newline or backslash
-// (fish treats a backslash inside single quotes as an escape).
 function hasControlChar(value: string): boolean {
   for (let i = 0; i < value.length; i++) {
     const code = value.charCodeAt(i)
@@ -260,7 +243,6 @@ function hasControlChar(value: string): boolean {
 export const safePath = (path: string) =>
   path.startsWith('/') && !path.includes('\\') && !hasControlChar(path)
 
-/** Why the terminal cannot run this launcher, or null when it can. */
 export function launcherProblem(
   launcher: AskLauncher,
   stateDir?: string,
@@ -286,11 +268,6 @@ export function launcherProblem(
   return null
 }
 
-/**
- * Builds the only shell command accepted by the AI Task terminal launcher: the quoted Node and CLI entry, or
- * `sideby` by name when `launcher` is null (a command for the user to paste where sideby is on PATH). It carries the
- * state folder the task was written to, so a terminal whose environment differs from the Panel's still finds it.
- */
 export function askRunCommand(
   taskId: string,
   stateDir: string,
@@ -298,7 +275,6 @@ export function askRunCommand(
 ): string {
   if (!/^[a-f0-9]{16}$/.test(taskId)) throw new Error('Invalid task id; create the AI task again.')
   if (!launcher)
-    // Pasted by hand: a state folder a shell cannot take safely is left out, and `ask --run` uses the environment's.
     return `sideby ask --run '${taskId}'${safePath(stateDir) ? ` --state-dir ${quote(stateDir)}` : ''}`
   if (!safePath(launcher.node) || !safePath(launcher.entry) || !safePath(stateDir))
     throw new Error('Unsafe sideby path; install sideby with `npm i -g sideby` and try again.')
@@ -313,11 +289,8 @@ export interface TerminalLaunchOptions {
   custom?: string
   appPath?: string
   executable?: string
-  /** Windows Terminal: the WSL distribution the tab returns to; the default distribution when absent. */
   wslDistro?: string
-  /** Windows Terminal: the user's login shell; zsh and bash run the task interactively, so their rc files apply. */
   shell?: string
-  /** Orca's worktree selector (`active` when absent); from WSL also a paired environment and whether to pass --shell wsl.exe. */
   orcaWorktree?: string
   orcaEnvironment?: string
   orcaWslShell?: boolean
@@ -334,22 +307,19 @@ export interface TerminalCommand {
 }
 
 export const quote = singleQuote
-// AppleScript string literals know only \\ and \" as escapes; a control character is refused, not encoded.
 function appleString(value: string): string {
   if (hasControlChar(value)) throw new Error('Invalid task command; create the AI task again.')
   return `"${value.replace(/[\\"]/g, (c) => `\\${c}`)}"`
 }
 
-// The quoted launcher and state paths, as askRunCommand writes them: single-quoted runs joined by \' (an escaped quote).
 const QUOTED = String.raw`(?:'[^'\\\x00-\x1f\x7f]*'|\\')+`
 const TASK_COMMAND = new RegExp(`^${QUOTED} ${QUOTED} ask --run '[a-f0-9]{16}' --state-dir ${QUOTED}$`)
 
-/** For `sh -c`: when the command fails, the window waits for Return instead of closing on its error. */
 function holdOnFailure(command: string): string {
   return `${command} || { echo; echo "sideby: press Return to close"; read _; }`
 }
 
-// Tokenize before substitution: paths and commands remain one argument, even with quotes or newlines.
+// WHY: tokenized before substitution, so a path or command stays one argument even with quotes or newlines.
 function customArgs(template: string): string[] {
   const args: string[] = []
   let word = '',
@@ -383,10 +353,6 @@ function customArgs(template: string): string[] {
   return args
 }
 
-/**
- * Splits a custom terminal template into argv, throwing unless it names a program first and has both `{cmd}` and
- * `{cwd}` in its arguments.
- */
 export function validateCustomTemplate(template: string): [string, ...string[]] {
   const args = customArgs(template)
   const file = args[0]
@@ -404,11 +370,9 @@ export function validateCustomTemplate(template: string): [string, ...string[]] 
   return [file, ...rest]
 }
 
-/** Builds argv only. The caller supplies discovered bundle/binary paths when available. */
 export function launchArgs(id: TerminalId, opts: TerminalLaunchOptions): TerminalCommand {
   if (!TASK_COMMAND.test(opts.command)) throw new Error('Invalid task command; create the AI task again.')
   if (opts.cwd.includes('\0')) throw new Error('Invalid working directory; choose another folder.')
-  // `ask --run` changes to the task's directory itself, so cwd goes only where a terminal takes it as an argument.
   const { cwd, command } = opts
   const held = holdOnFailure(command)
   switch (id) {
@@ -425,12 +389,11 @@ end tell`,
         ],
       }
     case 'iterm2':
+      // WHY: always a new window: "current window" can be iTerm2's settings or updater, or missing.
       return {
         file: '/usr/bin/osascript',
         args: [
           '-e',
-          // Always a new window of its own: "current window" can be iTerm2's updater or settings window, and a
-          // just-started iTerm2 may open no window at all.
           `tell application id "com.googlecode.iterm2"
 activate
 set taskWindow to (create window with default profile)
@@ -438,7 +401,6 @@ tell current session of taskWindow to write text ${appleString(command)}
 end tell`,
         ],
       }
-    // Use the CLI for both running and stopped Ghostty; AppleScript new window needs newer versions.
     case 'ghostty':
       return {
         file: '/usr/bin/open',
@@ -498,16 +460,14 @@ end tell`,
           held,
         ],
       }
-    // wt.exe splits its command line at `;`, and a `"` would be unquoted again on the way through wsl.exe; refuse
-    // both rather than guess at three layers of quoting. The hold therefore uses `&&` instead of `;`.
     case 'windows-terminal': {
+      // WHY: wt.exe splits its command line at `;` and wsl.exe unquotes `"` again, so both are refused.
       if (/[;"]/.test(command) || /[;"]/.test(cwd))
         throw new Error(
           'The task folder or command has ; or " in it; paste the task command into your terminal.',
         )
       const tabHeld = `${command} || (echo && echo sideby: press Return to close && read _)`
-      // Like Terminal.app, run it in the user's own interactive shell: on WSL, version managers such as nvm put
-      // sideby on PATH only in ~/.zshrc or ~/.bashrc, and the Host runs `sideby` by name for Auto Handoff.
+      // WHY: version managers such as nvm put `sideby` on PATH only in ~/.zshrc or ~/.bashrc, hence `-i`.
       const shell = opts.shell && /\/(zsh|bash)$/.test(opts.shell) ? [opts.shell, '-lic'] : ['/bin/sh', '-lc']
       return {
         file: opts.executable ?? 'wt.exe',
@@ -548,7 +508,6 @@ export type TerminalOpenResult =
       detail: string
     }
 
-/** Opens through the injected Desktop exec boundary, returning safe, actionable failures only. */
 export async function openTerminal(
   id: TerminalId,
   opts: TerminalLaunchOptions & { platform?: NodeJS.Platform; installed: readonly InstalledTerminal[] },
@@ -615,7 +574,6 @@ export async function openTerminal(
       }
     }
     if (result.code === 0) {
-      // `orca terminal create --focus` only switches tabs inside Orca; bring its window to the front too.
       const bundleId =
         platform === 'darwin' && id === 'orca' ? TERMINALS.find((t) => t.id === 'orca')?.bundleId : null
       if (bundleId) await exec('/usr/bin/open', ['-b', bundleId]).catch(() => undefined)
@@ -635,9 +593,7 @@ export async function openTerminal(
         detail:
           'Allow Automation in System Settings > Privacy & Security > Automation, then try again; or paste the task command into your terminal.',
       }
-  } catch {
-    // Never expose process output or thrown messages: they may contain private data.
-  }
+  } catch {}
   return {
     ok: false,
     reason: 'failed',
@@ -645,10 +601,6 @@ export async function openTerminal(
   }
 }
 
-/**
- * The WSL distribution this runs in: `WSL_DISTRO_NAME`, which a background service lacks, else the name in
- * `wslpath -w /` (`\\wsl.localhost\Ubuntu\`). Undefined when neither says.
- */
 export async function wslDistro(env: Env, exec: DesktopDeps['exec']): Promise<string | undefined> {
   if (env.WSL_DISTRO_NAME) return env.WSL_DISTRO_NAME
   try {
@@ -659,7 +611,6 @@ export async function wslDistro(env: Env, exec: DesktopDeps['exec']): Promise<st
   }
 }
 
-/** The handle in the answer of `orca terminal create --json`. */
 function createdOrcaTerminal(stdout: string): string | undefined {
   try {
     const handle = JSON.parse(stdout)?.result?.terminal?.handle
@@ -669,10 +620,6 @@ function createdOrcaTerminal(stdout: string): string | undefined {
   }
 }
 
-/**
- * Orca's Windows CLI resolves `--worktree active` from its current folder only, so from WSL sideby picks the worktree
- * of this distribution (`\\wsl.localhost\<distribution>\…`) that Orca used last. Undefined when there is none.
- */
 async function orcaMacWorktree(orca: string, exec: DesktopDeps['exec']): Promise<string | undefined> {
   try {
     const r = await exec(orca, ['worktree', 'list', '--json'])

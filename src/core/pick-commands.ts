@@ -2,7 +2,6 @@
 // pick, or the Main Account when no Account of the Family has Quota data.
 import { blocked, type HandoffPlan } from './handoff.ts'
 
-/** The name offered for a built-in Family when its Aliases follow no pattern; pi gets none (`pi` is the Host). */
 export const DEFAULT_PICK_NAMES: Readonly<Record<string, string>> = {
   claude: 'cc',
   codex: 'cx',
@@ -10,10 +9,6 @@ export const DEFAULT_PICK_NAMES: Readonly<Record<string, string>> = {
   agy: 'ag',
 }
 
-/**
- * The Pick Command name offered for a Family: the letters its numbered Aliases share (cc001, cc008 → cc), else the
- * built-in default. Never the Host's own command name, which would hide the Host from the shell.
- */
 export function suggestPickName(
   family: string,
   bin: string,
@@ -28,7 +23,6 @@ export function suggestPickName(
   return name && name !== bin ? name : null
 }
 
-/** What a Pick Command starts this time, or why it starts nothing. */
 export type PickChoice =
   /**
    * `pressure`: the used percent of `window`, the window closest to its own Takeover Limit. `running`: the Live
@@ -44,14 +38,8 @@ export type PickChoice =
       expiring?: true
       modelSpent?: string
     }
-  /**
-   * A Last Resort (spec §3.13): every Account is past its Takeover Limits (`limit` for Short Windows, `longLimit` for
-   * Long ones); this one is the furthest from them.
-   */
   | { ref: string; reason: 'tight'; pressure: number; window: string; limit: number; longLimit: number }
-  /** No Account of the Family has Quota data: the Main Account, or the Handoff pick when the main cannot start. */
   | { ref: string; reason: 'no-quota-data' }
-  /** The Accounts with Quota data are full; this one has none yet. */
   | { ref: string; reason: 'others-full' }
   /** `signIn`: the Accounts to sign in, signed out or with an Expired Login (ADR-0071). */
   | {
@@ -63,11 +51,7 @@ export type PickChoice =
       model?: string
     }
 
-/**
- * Turns a Handoff plan into the Account to start (ADR-0035). With some Quota data: the pick. Without any: the Main
- * Account (`mainRef`, a Subscription Account) when it can start, else the pick, which past the Takeover Limits is the
- * Account with the lowest Limit Use and no window used up (`tight`). Nothing usable (every window used up, signed out or API): nothing starts.
- */
+// ADR-0035: without any Quota data the plan's pick is a guess, so a Main Account that can start goes first.
 export function choosePick(plan: HandoffPlan, mainRef: string | null): PickChoice {
   const startable = (ref: string) =>
     plan.accounts.some((e) => e.ref === ref && !blocked(e) && (e.state === 'ready' || e.state === 'unknown'))
@@ -75,7 +59,6 @@ export function choosePick(plan: HandoffPlan, mainRef: string | null): PickChoic
   if (plan.pick && plan.accounts.some((e) => e.ref === plan.pick && e.state !== 'api')) {
     const e = plan.accounts.find((x) => x.ref === plan.pick)!
     if (!plan.hasQuota) return { ref: plan.pick, reason: 'no-quota-data' }
-    // The window that decided the pick: the one closest to its own limit (a weekly 87% before a 5-hour 43%).
     const w = e.window ?? { label: '', usedPercent: Math.round(e.pressure ?? 0) }
     if (plan.tight && e.pressure !== null)
       return {
@@ -109,13 +92,11 @@ export function choosePick(plan: HandoffPlan, mainRef: string | null): PickChoic
   }
 }
 
-/** The model whose own window stops an Account of the plan that another model could still use (ADR-0145). */
 export function modelFullOf(plan: HandoffPlan): { model?: string } {
   const model = plan.accounts.find((e) => e.modelFull && !blocked(e))?.modelFull
   return model ? { model } : {}
 }
 
-/** The line a Pick Command prints before it starts the Host. */
 export function pickLine(name: string, choice: Exclude<PickChoice, { ref: null }>, family: string): string {
   const used = (c: { window: string; pressure: number }) =>
     `${c.window ? `${c.window} ` : ''}${c.pressure}% used`

@@ -13,7 +13,6 @@ import { SHARE_MODES } from './share-mode-names.ts'
 const SharedItemSchema = Type.Object(
   {
     path: Type.String({ minLength: 1, pattern: '^(?!/)(?!.*(^|/)\\.\\.(/|$)).+$' }),
-    // json-key needs a key and a main-side path, which the config does not offer.
     mode: Type.Union(SHARE_MODES.filter((m) => m !== 'json-key').map((m) => Type.Literal(m))),
     noSymlink: Type.Optional(Type.Boolean()),
     credential: Type.Optional(Type.Boolean()),
@@ -23,7 +22,6 @@ const SharedItemSchema = Type.Object(
 
 export const ALIAS_NAME = /^[A-Za-z_][A-Za-z0-9_-]*$/
 
-/** Shell keywords and builtins an alias must not shadow (`command() { command sideby … }` would recurse). */
 export const RESERVED_ALIASES = new Set(
   'alias bg bind break builtin case cd command compgen complete continue declare dirs disown do done echo elif else enable esac eval exec exit export false fc fg fi for function getopts hash help history if in jobs kill let local logout popd printf pushd pwd read readonly return select set shift shopt source suspend test then time times trap true type typeset ulimit umask unalias unset until wait while sideby'.split(
     ' ',
@@ -36,7 +34,6 @@ export function aliasProblem(alias: string): string | null {
   return null
 }
 
-/** One `aliases` value: an Account ref, or a ref plus Host arguments that only `sideby run` adds (ADR-0005). */
 const AliasSchema = Type.Union([
   Type.String(),
   Type.Object(
@@ -55,14 +52,11 @@ const AliasSchema = Type.Union([
 
 export type AliasValue = Static<typeof AliasSchema>
 
-/** The Account ref an Alias starts. */
 export const aliasAccount = (value: AliasValue): string => (typeof value === 'string' ? value : value.account)
 
-/** The Host arguments an Alias adds to `sideby run`; none for a plain ref. */
 export const aliasArgs = (value: AliasValue | undefined): string[] =>
   typeof value === 'object' ? [...(value.args ?? [])] : []
 
-/** `aliases` as alias → Account ref, for lookups that ignore the arguments. */
 export function aliasRefs(aliases: Readonly<Record<string, AliasValue>> | undefined): Record<string, string> {
   return Object.fromEntries(Object.entries(aliases ?? {}).map(([name, v]) => [name, aliasAccount(v)]))
 }
@@ -78,7 +72,6 @@ const describeAlias = (v: AliasValue) => {
 const Percent = (description: string) =>
   Type.Optional(Type.Integer({ minimum: 1, maximum: 100, description }))
 
-/** Auto Handoff (spec §3.17, ADR-0010). Every key is optional; `handoffSettings` fills the defaults. */
 const HandoffSchema = Type.Object(
   {
     auto: Type.Optional(
@@ -167,10 +160,6 @@ const HandoffSchema = Type.Object(
   { additionalProperties: false },
 )
 
-/**
- * The `handoff` settings with every default filled in (`handoffSettings`). One schema for the type, the `--json`
- * outputs that carry it and the Panel page.
- */
 export const HandoffSettingsSchema = Type.Object({
   auto: Type.Boolean(),
   sameFamily: Type.Boolean(),
@@ -197,7 +186,6 @@ export const HandoffSettingsSchema = Type.Object({
 export type HandoffSettings = Static<typeof HandoffSettingsSchema>
 
 const CLOCK = '^([01][0-9]|2[0-3]):[0-5][0-9]$'
-/** One Slot of Unattended Mode's Schedule (spec §3.37). Checked by hand where `unattended-hook` reads it. */
 export const UnattendedSlotSchema = Type.Object(
   {
     name: Type.Optional(
@@ -225,10 +213,6 @@ export const UnattendedSlotSchema = Type.Object(
   { additionalProperties: false },
 )
 
-/**
- * What `sideby edit` and the Panel's "Open settings.json" open the file with (spec §3.30, ADR-0033): `system` is the
- * system's default program; the others are editors sideby starts through their own command line.
- */
 export const EDITORS = ['system', 'cursor', 'vscode', 'windsurf', 'zed'] as const
 export type EditorChoice = (typeof EDITORS)[number]
 
@@ -864,7 +848,6 @@ export const ConfigSchema = Type.Object(
 
 export type Config = Static<typeof ConfigSchema>
 
-/** The `handoff` settings with every default filled in. */
 export function handoffSettings(config: Config): HandoffSettings {
   const h = config.handoff ?? {}
   return {
@@ -902,11 +885,9 @@ const objectForm = (node: SchemaNode): SchemaNode | undefined => (node.anyOf ? u
 const recordChild = (node: SchemaNode, key: string): SchemaNode | undefined =>
   Object.entries(node.patternProperties ?? {}).find(([re]) => new RegExp(re).test(key))?.[1]
 
-/** Whether `key` is one a closed object node does not declare. Record keys are the user's own names, never unknown. */
 const unknownIn = (node: SchemaNode, key: string): boolean =>
   !!node.properties && !Object.hasOwn(node.properties, key) && node.additionalProperties === false
 
-/** The paths of keys in `value` that `node` does not declare, walking objects, records and arrays. */
 function findUnknown(node: SchemaNode, value: unknown, path: string[], out: string[][]): void {
   if (Array.isArray(value)) {
     if (node.items)
@@ -925,7 +906,6 @@ function findUnknown(node: SchemaNode, value: unknown, path: string[], out: stri
   }
 }
 
-/** A copy of `value` without the keys `node` does not declare. */
 function stripUnknown(node: SchemaNode, value: unknown): unknown {
   if (Array.isArray(value)) return node.items ? value.map((v) => stripUnknown(node.items!, v)) : value
   const form = isObj(value) ? objectForm(node) : undefined
@@ -946,13 +926,6 @@ const hasUnknown = (node: SchemaNode, value: unknown): boolean => {
   return found.length > 0
 }
 
-/**
- * Puts the unknown keys of `orig` back into `edited`, which an edit made from `orig` without them. An unknown key stays
- * after the same sibling it followed; the known keys keep the edit's order. An object the edit removed keeps just its
- * unknown keys (a section emptied of known keys is not the user asking to drop a newer sideby's setting), but a record
- * entry the edit removed, or a list item it removed or changed, goes with its unknown keys (a list item has no name to
- * match it by). `drop` is the path `config unset` named: there nothing is put back.
- */
 function graftUnknown(node: SchemaNode, orig: unknown, edited: unknown, drop: string[] | null): unknown {
   if ((drop && drop.length === 0) || !hasUnknown(node, orig)) return edited
   if (Array.isArray(orig)) {
@@ -982,7 +955,6 @@ function graftUnknown(node: SchemaNode, orig: unknown, edited: unknown, drop: st
   }
   if (!form.properties || (edited !== undefined && !isObj(edited))) return edited
   const now = edited ?? {}
-  // Each kept key of `orig` that the edit does not have goes after the last key before it that the edit kept.
   const after = new Map<string | null, [string, unknown][]>()
   let anchor: string | null = null
   for (const [k, v] of Object.entries(orig)) {
@@ -1004,11 +976,9 @@ function graftUnknown(node: SchemaNode, orig: unknown, edited: unknown, drop: st
   return edited === undefined && Object.keys(out).length === 0 ? undefined : out
 }
 
-/** The first way `data` (unknown keys already left out) does not match the schema, or null. */
 function schemaProblem(data: unknown): { where: string; message: string } | null {
   if (Value.Check(ConfigSchema, data)) return null
   const first = [...Value.Errors(ConfigSchema, data)][0]
-  // A key the schema does not have shows up as "schema is false" or "must not have additional properties".
   const extra = first?.message === 'schema is false' || first?.keyword === 'additionalProperties'
   return {
     where: first?.instancePath || '/',
@@ -1016,17 +986,13 @@ function schemaProblem(data: unknown): { where: string; message: string } | null
   }
 }
 
-/**
- * What `sideby list` and `sideby doctor` say about a key this sideby does not know (ADR-0080): why it is there and
- * what to do. Never printed by `loadConfig`, which hooks and `--json` commands use too.
- */
+// WHY: never printed by `loadConfig`: hooks and `--json` commands use that too (ADR-0080).
 export function unknownConfigKeyNote(key: string, version: string): string {
   return `config key "${key}" is not one sideby ${version} knows, so it is ignored: a newer sideby wrote it, or it is a typo. Run \`sideby update\` to get the newer sideby, or remove it with \`sideby config unset ${key} --yes\``
 }
 
 export interface ConfigRead {
   config: Config
-  /** Keys in the file this sideby does not know, as dot paths (`claude.someKey`); left out of `config`. */
   unknownKeys: string[]
 }
 
@@ -1034,7 +1000,6 @@ export interface ConfigRead {
 const configReadCache = new Map<string, { raw: string; result: ConfigRead }>()
 const CONFIG_CACHE_MAX = 16
 
-/** `loadConfig`, and also the keys in the file this sideby does not know. */
 export async function readConfig(file: string): Promise<ConfigRead> {
   let raw: string
   try {
@@ -1069,10 +1034,6 @@ export async function readConfig(file: string): Promise<ConfigRead> {
   return result
 }
 
-/**
- * Reads the config file; a missing file is `{}`. Keys this sideby does not know are left out and not an error
- * (`readConfig` lists them); a known key with a wrong value is. Prints nothing.
- */
 export async function loadConfig(file: string): Promise<Config> {
   return (await readConfig(file)).config
 }
@@ -1083,7 +1044,7 @@ function checkLoaded(file: string, data: Config): Config {
     throw new ConfigError(
       `${file}: handoff.prepareAt (${handoff.prepareAt}) must be lower than handoff.threshold (${handoff.threshold}); lower prepareAt or raise threshold`,
     )
-  // TypeBox does not enforce key patterns on records; alias names become shell function names.
+  // WHY: TypeBox does not enforce key patterns on records, and these names become shell functions.
   for (const alias of Object.keys(data.aliases ?? {})) {
     const problem = aliasProblem(alias)
     if (problem)
@@ -1091,15 +1052,12 @@ function checkLoaded(file: string, data: Config): Config {
   }
   const shortProblem = shortCommandProblem(data)
   if (shortProblem) throw new ConfigError(`${file}: ${shortProblem}`)
-  // Built-in Themes renamed with the design system (sky is now celeste): an old name reads as the new one,
-  // so a Panel set up before keeps a Theme instead of falling back.
   const color = data.panel?.colorTheme
   if (color && Object.hasOwn(RENAMED_THEMES, color))
     data.panel = { ...data.panel, colorTheme: RENAMED_THEMES[color] }
   return data
 }
 
-/** A Pick Command whose name is unsafe in a shell or also an Alias (they share one namespace), or null. */
 function shortCommandProblem(data: Config): string | null {
   for (const name of Object.keys(data.pickCommands ?? {})) {
     const problem = aliasProblem(name)
@@ -1111,19 +1069,10 @@ function shortCommandProblem(data: Config): string | null {
   return null
 }
 
-/** Where the config file is read and written: the target of a link (a dotfiles manager may link it). */
 async function configTarget(file: string): Promise<string> {
   return (await lstatOrNull(file))?.isSymbolicLink() ? ((await realpathOrNull(file)) ?? file) : file
 }
 
-/**
- * Re-reads the config file, lets `edit` change one top-level `key` (the keys sideby writes are listed in spec §3.10;
- * `sideby config set|unset` may change any but plugin settings, §3.29), and an `edit` that returns undefined removes it, and writes the result: every other key and their order kept (with `$schema`), 2-space JSON
- * with a trailing newline, atomically, keeping the file's mode (0600 for a new file). Refuses, without writing, a
- * file that is not valid JSON or not a valid config, a result that is not a valid config, or a file that changed
- * while sideby wrote it. `edit` returns null to leave the file alone; `dryRun` returns the change without writing.
- * `retry` names what to do again after a fix.
- */
 async function editConfigKey<K extends Exclude<keyof Config, '$schema'>>(
   file: string,
   key: K,
@@ -1140,7 +1089,6 @@ async function editConfigKey<K extends Exclude<keyof Config, '$schema'>>(
   const after = edit(before)
   if (after === null || JSON.stringify(after) === JSON.stringify(before))
     return { changed: false, before, after: before }
-  // A new file gets the schema link editors use for completion; an existing file keeps its keys in order.
   const next: Record<string, unknown> =
     raw === null
       ? { $schema: 'https://unpkg.com/sideby/schemas/config.json', [key]: after }
@@ -1176,7 +1124,6 @@ async function editConfigKey<K extends Exclude<keyof Config, '$schema'>>(
     const kept = schema.properties?.[key]
       ? graftUnknown(schema.properties[key], data[key], after, opts.drop ?? null)
       : after
-    // A section that holds only keys this sideby does not know stays as it is: nothing changes.
     if (JSON.stringify(kept) === JSON.stringify(data[key])) return { changed: false, before, after: before }
     out = { ...data, [key]: kept }
     if (kept === undefined) delete out[key]
@@ -1186,7 +1133,6 @@ async function editConfigKey<K extends Exclude<keyof Config, '$schema'>>(
   return { changed: true, before, after }
 }
 
-/** The config file for a change: its real path, its text (null when missing) and the JSON object in it. */
 async function readConfigForEdit(
   file: string,
   retry: string,
@@ -1218,7 +1164,6 @@ async function readConfigForEdit(
   return { target, raw, data: parsed }
 }
 
-/** Writes `data` as 2-space JSON atomically, keeping the file's mode (0600 for a new file), only if it did not change. */
 async function writeConfigFile(
   file: string,
   target: string,
@@ -1237,10 +1182,6 @@ async function writeConfigFile(
     throw new ConfigError(`${file} changed while sideby was writing it; nothing was changed. Try again`)
 }
 
-/**
- * `sideby config unset <key>` for a key in the file this sideby does not know (ADR-0080): removes just that key, and
- * objects it leaves empty. Null when the file has no such unknown key.
- */
 async function unsetUnknownKey(
   file: string,
   key: string,
@@ -1279,10 +1220,6 @@ async function editConfigAliases(
 
 export type HandoffConfig = NonNullable<Config['handoff']>
 
-/**
- * `sideby handoff enable|disable` (spec §3.17): changes the config `handoff` key with `edit` (see `editConfigKey`
- * for how the file is written). With `dryRun`, shows the change without writing.
- */
 export function editConfigHandoff(
   file: string,
   edit: (current: HandoffConfig) => HandoffConfig,
@@ -1293,10 +1230,6 @@ export function editConfigHandoff(
 
 export type UpdateConfig = NonNullable<Config['update']>
 
-/**
- * The Panel's Auto Update switch (spec §3.23): changes the config `update` key with `edit` (see `editConfigKey` for
- * how the file is written). With `dryRun`, shows the change without writing.
- */
 export function editConfigUpdate(
   file: string,
   edit: (current: UpdateConfig) => UpdateConfig,
@@ -1307,11 +1240,6 @@ export function editConfigUpdate(
 
 export type AdvisorConfig = NonNullable<Config['advisor']>
 
-/**
- * `sideby advisor` and the Panel's Advisor dialog (spec §3.41): changes the config `advisor` key with `edit` (see
- * `editConfigKey` for how the file is written); `edit` returns undefined to remove the section. With `dryRun`, shows
- * the change without writing.
- */
 export function editConfigAdvisor(
   file: string,
   edit: (current: AdvisorConfig) => AdvisorConfig | undefined,
@@ -1322,11 +1250,6 @@ export function editConfigAdvisor(
 
 export type ClaudeConfig = NonNullable<Config['claude']>
 
-/**
- * The config `claude` key (spec §3.41, §3.43): changed with `edit` (see `editConfigKey` for how the file is written);
- * `edit` returns undefined to remove the section, or null to leave the file as it is. With `dryRun`, shows the change
- * without writing.
- */
 export function editConfigClaude(
   file: string,
   edit: (current: ClaudeConfig) => ClaudeConfig | undefined | null,
@@ -1337,10 +1260,6 @@ export function editConfigClaude(
 
 export type UnattendedConfig = NonNullable<Config['unattended']>
 
-/**
- * `sideby unattended on|schedule …` (spec §3.37): changes the config `unattended` key with `edit` (see `editConfigKey`
- * for how the file is written); `edit` gets `undefined` while the section is missing and returns null to leave it.
- */
 export function editConfigUnattended(
   file: string,
   edit: (current: UnattendedConfig | undefined) => UnattendedConfig | null,
@@ -1354,10 +1273,6 @@ export function editConfigUnattended(
 
 export type BrowserConfig = NonNullable<Config['browser']>
 
-/**
- * `sideby browser --enable|--disable` and the Panel's switch (spec §3.24): changes the config `browser` key with
- * `edit` (see `editConfigKey` for how the file is written). With `dryRun`, shows the change without writing.
- */
 export function editConfigBrowser(
   file: string,
   edit: (current: BrowserConfig) => BrowserConfig,
@@ -1369,7 +1284,6 @@ export function editConfigBrowser(
 export type DisplayConfig = NonNullable<Config['display']>
 export type DisabledConfig = NonNullable<Config['disabled']>
 
-/** WHY: deduplicates and drops empty arrays/records so `config.disabled` stays canonical across CLI and Panel (ADR-0095). */
 export function normalizeDisabledConfig(disabled: DisabledConfig | undefined): DisabledConfig {
   const dedupe = (list: readonly string[] | undefined) => [...new Set(list ?? [])]
   const cleanMap = (r: Record<string, string[]> | undefined) =>
@@ -1388,7 +1302,7 @@ export function normalizeDisabledConfig(disabled: DisabledConfig | undefined): D
   }
 }
 
-/** WHY: atomically updates `config.disabled` under concurrent-change retry so parallel writes do not clobber (ADR-0095 F09). */
+// WHY: locked, and retried when the file changed, so parallel writes keep each other's change (ADR-0095).
 export async function editConfigDisabled(
   file: string,
   disabled:
@@ -1428,10 +1342,6 @@ export async function editConfigDisabled(
   }
 }
 
-/**
- * The Panel's drag and drop (spec §3.25): replaces the config `display` key, or removes it when `display` is undefined
- * or empty (see `editConfigKey` for how the file is written).
- */
 export function editConfigDisplay(
   file: string,
   display: DisplayConfig | undefined,
@@ -1453,10 +1363,6 @@ export function editConfigDisplay(
 
 export type QuotaConfig = NonNullable<Config['quota']>
 
-/**
- * The Panel's Quota check switch (spec §3.26): `false` writes `quota.check.<family>: false`, `true` removes that key
- * (on is the default), and an empty `quota` goes away with it (see `editConfigKey` for how the file is written).
- */
 export function editConfigQuotaCheck(
   file: string,
   family: string,
@@ -1474,10 +1380,6 @@ export function editConfigQuotaCheck(
 
 export type ProgressConfig = NonNullable<Config['progress']>
 
-/**
- * `sideby progress on|off` and the Panel's switch (spec §3.42): a number writes `progress.every`, undefined removes
- * `progress` (off is the default) (see `editConfigKey` for how the file is written).
- */
 export function editConfigProgress(
   file: string,
   every: number | undefined,
@@ -1492,12 +1394,10 @@ export function editConfigProgress(
 export type OrcaConfig = NonNullable<Config['orca']>
 export type OrcaSurface = 'chat' | 'terminal'
 
-/** Effective Orca launch surface for `agy` AI Tasks and history opens (`chat` by default, ADR-0098). */
 export function orcaSurfaceOf(config: Pick<Config, 'orca'> | undefined): OrcaSurface {
   return config?.orca?.surface === 'terminal' ? 'terminal' : 'chat'
 }
 
-/** WHY: writes `config.orca` and drops defaults (`target: 'auto'`, `autoTag: false`, `fillChat: false`, `surface: 'chat'`) so config stays minimal (ADR-0096, ADR-0098). */
 export function editConfigOrca(
   file: string,
   edit: (current: OrcaConfig) => OrcaConfig | undefined,
@@ -1524,11 +1424,9 @@ export function editConfigOrca(
   )
 }
 
-/** ADR-0141: writes config `skillWorkflow`; undefined leaves the choice to sideby. */
 export const editSkillWorkflow = (file: string, id: string | undefined) =>
   editConfigKey(file, 'skillWorkflow', 'change the workflow', () => id)
 
-/** ADR-0143: writes config `manualSkills` with `edit`, each name once; an empty list removes the key. */
 export const editManualSkills = (file: string, edit: (current: readonly string[]) => string[]) =>
   editConfigKey(file, 'manualSkills', 'change your manual skills', (current) => {
     const next = [...new Set(edit(current ?? []))]
@@ -1538,16 +1436,11 @@ export const editManualSkills = (file: string, edit: (current: readonly string[]
 export type AccountsConfig = NonNullable<Config['accounts']>
 export type FamiliesConfig = NonNullable<Config['families']>
 
-/** Default Host arguments configured for a Family (`families.<id>.args`, ADR-0097). */
 export function familyArgsOf(config: Pick<Config, 'families'>, familyId: string): string[] {
   const args = config.families?.[familyId]?.args
   return args ? [...args] : []
 }
 
-/**
- * Sets or clears `families.<familyId>.args` in the config file (ADR-0097). Empty `args` removes the family entry
- * (and `families` when nothing remains). With `dryRun`, previews the change without writing.
- */
 export async function setFamilyArgs(
   file: string,
   familyId: string,
@@ -1579,24 +1472,14 @@ export async function setFamilyArgs(
   }
 }
 
-/**
- * `sideby model` (spec §3.19): changes the config `accounts` key with `edit` (see `editConfigKey` for how the file is
- * written). With `dryRun`, shows the change without writing.
- */
 export function editConfigAccounts(
   file: string,
-  /** Returns null to leave the file as it is. */
   edit: (current: AccountsConfig) => AccountsConfig | null,
   opts: { dryRun?: boolean } = {},
 ): Promise<{ changed: boolean; before: AccountsConfig | undefined; after: AccountsConfig | undefined }> {
   return editConfigKey(file, 'accounts', 'run the command', (current) => edit(current ?? {}), opts)
 }
 
-/**
- * Adds `alias → ref` to the config file's `aliases`, as `{ account, args }` when `args` is not empty (see
- * `editConfigAliases` for how the file is written). Refuses an invalid alias, or one that already starts another
- * Account or the same Account with other arguments. Returns the aliases now in the file.
- */
 export async function addConfigAlias(
   file: string,
   alias: string,
@@ -1619,24 +1502,16 @@ export async function addConfigAlias(
   return { status, aliases }
 }
 
-/** ADR-0144: what the config said about an Account before it was pointed at another one; nothing when it named it nowhere. */
 export interface RepointedConfig {
-  /** Each Alias that started the Account, with the target it had (never its arguments). */
   aliases: Record<string, string>
   ask?: string
   pinned?: string[]
   handoff?: { crossOrganization?: string[]; orders?: Record<string, string[]> }
-  /** What only described the Account and was dropped: its place in the lists, and the names of the options in its own
-   * `accounts` entry (never their values, which are free text). */
   dropped?: { accounts?: string[]; hidden?: string[]; settings?: string[] }
 }
 
-/**
- * ADR-0144: points everything in the config that names the Account `from` at `to`, in one write of the file as it is
- * now. `names` says whether a saved target means `from`; an Alias keeps its arguments. `before` gets what the file
- * said and runs before the write; the write is refused when the file changed since it was read. Without `before`,
- * nothing is written. What only describes `from` stays (`dropConfigAccount`).
- */
+// ADR-0144: `before` keeps the earlier values and must finish before the write; without it nothing is saved.
+// What only describes `from` stays until its folder is gone (`dropConfigAccount`).
 export async function repointConfigAccount(
   file: string,
   from: Account,
@@ -1689,11 +1564,8 @@ export async function repointConfigAccount(
   return was
 }
 
-/**
- * ADR-0144: drops what only describes the Account `from` (its place in the lists, its own `accounts` entry), in one
- * write, for when its folder is gone: until then it is an Account that may be started again. `may` is asked
- * right before the write: an Account made again under that name, or a setting nobody confirmed, is kept. Answers what it dropped.
- */
+// ADR-0144: only once the folder is gone: until then the Account may be started again. `may` is asked right
+// before the write, so an Account made again under that name, or a setting nobody confirmed, is kept.
 export async function dropConfigAccount(
   file: string,
   from: Pick<Account, 'family' | 'name' | 'ref'>,
@@ -1724,7 +1596,6 @@ export async function dropConfigAccount(
   return was
 }
 
-/** Removes `alias` from the config file's `aliases`; `absent` when it was not there (nothing is written then). */
 export async function removeConfigAlias(
   file: string,
   alias: string,
@@ -1739,10 +1610,6 @@ export async function removeConfigAlias(
   return { status, aliases }
 }
 
-/**
- * Adds `name → family` to the config file's `pickCommands` (see `editConfigKey` for how the file is written). Refuses
- * an invalid name, one that is an Alias, or one that already picks in another Family.
- */
 export async function addConfigPickCommand(
   file: string,
   name: string,
@@ -1764,7 +1631,6 @@ export async function addConfigPickCommand(
   return { status, pickCommands: r.after ?? {} }
 }
 
-/** Removes `name` from `pickCommands`; `absent` when it was not there. An emptied key goes away with it. */
 export async function removeConfigPickCommand(
   file: string,
   name: string,
@@ -1786,7 +1652,6 @@ export function editConfigTerminal(file: string, patch: { preferred?: string; cu
     return Object.keys(next).length ? next : undefined
   })
 }
-/** Saves (or with no account removes) config `ask.account`, keeping the other `ask` keys. */
 export function editConfigAsk(file: string, account?: string) {
   return editConfigKey(file, 'ask', 'run `sideby ask`', (current) => {
     const next = { ...current }
@@ -1798,15 +1663,10 @@ export function editConfigAsk(file: string, account?: string) {
 
 export type AiTaskPermissions = 'checked' | 'account'
 
-/** Config `ask.permissions` (ADR-0070): how AI Tasks start the Host; `checked` when it is not set. */
 export function aiTaskPermissions(config: Pick<Config, 'ask'>): AiTaskPermissions {
   return config.ask?.permissions === 'account' ? 'account' : 'checked'
 }
 
-/**
- * `sideby ask --permissions` (ADR-0070): sets config `ask.permissions`; `checked`, the default, removes the key, and
- * an empty `ask` goes away with it. With `dryRun`, shows the change without writing.
- */
 export function editConfigAskPermissions(
   file: string,
   value: AiTaskPermissions,
@@ -1830,10 +1690,6 @@ export type AskConfig = NonNullable<Config['ask']>
 
 export type PanelConfig = NonNullable<Config['panel']>
 
-/**
- * The Panel's light/dark, language and Theme (spec §3.29, §3.34): a value sets the key, null removes it (back to the default), and an
- * empty `panel` goes away with it (see `editConfigKey` for how the file is written).
- */
 export function editConfigPanel(
   file: string,
   patch: {
@@ -1858,8 +1714,6 @@ export function editConfigPanel(
   )
 }
 
-// ---- `sideby config get|set|unset` (spec §3.29): any key of the schema except a plugin's own settings.
-
 type SchemaNode = {
   type?: string
   description?: string
@@ -1874,7 +1728,6 @@ type SchemaNode = {
   maximum?: number
 }
 
-/** The name shown for a key the user picks, per record in the schema. */
 const PLACEHOLDERS: Record<string, string> = {
   accounts: '<family>:<name>',
   families: '<family>',
@@ -1894,15 +1747,10 @@ const PLACEHOLDERS: Record<string, string> = {
 const BAD_SEGMENT = new Set(['__proto__', 'constructor', 'prototype'])
 
 export interface SettableKey {
-  /** Dot path; `<…>` marks a part the user fills in (`accounts.<family>:<name>.args`). */
   key: string
-  /** One line on what it does. */
   meaning: string
-  /** The values it takes, in words. */
   takes: string
-  /** The current value of a key without `<…>`; absent when not set. */
   value?: unknown
-  /** For a key with `<…>`: the keys set now and their values. */
   entries?: { key: string; value: unknown }[]
 }
 
@@ -1924,7 +1772,6 @@ function takes(node: SchemaNode): string {
   return 'a JSON object'
 }
 
-/** Every key `sideby config set` takes, with its meaning and current value, in schema order. */
 export function settableKeys(config: Config): SettableKey[] {
   const out: SettableKey[] = []
   const walk = (node: SchemaNode, path: string[], meaning: string) => {
@@ -1989,12 +1836,10 @@ function getIn(value: unknown, path: readonly string[]): unknown {
   return at
 }
 
-/** Splits and checks a dot path; refuses what `config` may not read or change. */
 export function configKeyPath(key: string): string[] {
   return describeConfigKey(key).path
 }
 
-/** The path of `key`, what it does and the values it takes; refuses what `config` may not read or change. */
 export function describeConfigKey(key: string): { path: string[]; meaning: string; takes: string } {
   const path = key.split('.')
   const list = '`sideby config get` lists the keys you can use'
@@ -2029,7 +1874,6 @@ export function describeConfigKey(key: string): { path: string[]; meaning: strin
   return { path, meaning, takes: takes(node) }
 }
 
-/** A value from the command line: JSON when it parses (90, true, ["a"]), else the text itself. */
 export function parseConfigValue(text: string): unknown {
   try {
     return JSON.parse(text)
@@ -2038,7 +1882,6 @@ export function parseConfigValue(text: string): unknown {
   }
 }
 
-/** `sideby config get [key]`: the value at `key` (undefined when not set). */
 export async function configGet(file: string, key: string): Promise<{ key: string; value: unknown }> {
   const path = configKeyPath(key)
   return { key, value: getIn(await loadConfig(file), path) }
@@ -2069,13 +1912,6 @@ export interface ConfigChange {
   changed: boolean
 }
 
-/**
- * `sideby config set|unset` (spec §3.29): sets `key` to `value`, or removes it when `value` is undefined (and parents
- * left empty with it). The whole result must match the schema; `accounts.<ref>.args` takes only what `argsProblem`
- * accepts (the model and effort arguments, as `sideby model`), and without `argsProblem` it is refused; a
- * `handoff` change passes `checkHandoff`, the same check the Panel and `sideby handoff` use. Written as
- * every other config change (see `editConfigKey`); `dryRun` shows the change without writing.
- */
 export async function editConfigPath(
   file: string,
   key: string,
@@ -2083,7 +1919,6 @@ export async function editConfigPath(
   opts: {
     dryRun?: boolean
     argsProblem?: (ref: string, args: string[]) => string | null
-    /** Throws when a changed `handoff` setting names a Family or Account that does not exist. */
     checkHandoff?: (before: HandoffConfig | undefined, after: HandoffConfig | undefined) => void
   } = {},
 ): Promise<ConfigChange> {
@@ -2126,7 +1961,6 @@ export async function editConfigPath(
         opts.checkHandoff?.(current as HandoffConfig | undefined, result as HandoffConfig | undefined)
       return result
     },
-    // `config unset` of a section removes it whole, also keys this sideby does not know; anything else keeps them.
     { ...opts, ...(value === undefined ? { drop: path.slice(1) } : {}) },
   )
   const inner = path.slice(1)

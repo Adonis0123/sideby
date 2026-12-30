@@ -1,10 +1,8 @@
-// Doctor warnings for Auto Handoff (spec §3.17): only when `handoff.auto` is on, never a failure, never fixed.
 import { join } from 'node:path'
 import type { Account, Finding, QuotaSetupPlan } from '../types.ts'
 import type { HandoffSettings } from './config.ts'
 import { statOrNull } from './fs-safe.ts'
 
-/** What Claude's quota setup plan says about the tap, for `claudeTap`. */
 export function tapState(plan: QuotaSetupPlan): 'on' | 'off' | 'stale' {
   if (plan.status === 'enabled') return 'on'
   return plan.status === 'ready' && plan.upgrade ? 'stale' : 'off'
@@ -12,15 +10,9 @@ export function tapState(plan: QuotaSetupPlan): 'on' | 'off' | 'stale' {
 
 export async function handoffFindings(input: {
   settings: HandoffSettings
-  /** Family ids this Doctor run checks. */
   families: readonly string[]
-  /** Every Account on disk, to resolve `order` entries in any Family. */
   accounts: readonly Account[]
   aliases: Readonly<Record<string, string>>
-  /**
-   * Claude's quota tap: on, off, or on without the refresh that keeps it current while a session idles (`stale`,
-   * ADR-0056); undefined when Claude is not part of the run.
-   */
   claudeTap?: 'on' | 'off' | 'stale'
   home: string
 }): Promise<Finding[]> {

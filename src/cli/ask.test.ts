@@ -23,7 +23,6 @@ it('ask --run passes one prompt argument, cwd, Host exit code, and login argumen
     const login = await writeTask({ kind: 'login', account: 'claude:main', cwd }, rt.paths)
     assert.equal((await cli(h, ['ask', '--run', login])).code, 7)
     assert.deepEqual((await readHostLog(h, 'claude'))[1]!.argv, ['auth', 'login'])
-    // The Menu Bar Item's `run` (spec §3.31): the Host as `sideby run` starts it, with no prompt.
     const run = await writeTask({ kind: 'run', account: 'claude:main', cwd: h.home }, rt.paths)
     assert.equal((await cli(h, ['ask', '--run', run])).code, 7)
     assert.ok(!(await readHostLog(h, 'claude'))[2]!.argv.includes('--permission-mode'))
@@ -73,12 +72,10 @@ it('ask --permissions shows the setting, shows a change and waits for --yes, the
     assert.deepEqual((await read()).ask, { account: 'claude:work', permissions: 'account' })
     assert.match((await cli(h, ['ask', '--permissions', 'account'])).out, /Nothing to change/)
 
-    // Back to checked needs --yes too, and removes the key; the other ask settings stay.
     assert.equal((await cli(h, ['ask', '--permissions', 'checked'])).code, 10)
     assert.equal((await cli(h, ['ask', '--permissions', 'checked', '--yes'])).code, 0)
     assert.deepEqual((await read()).ask, { account: 'claude:work' })
 
-    // Mistakes say what to type instead.
     const bad = await cli(h, ['ask', '--permissions', 'off'])
     assert.equal(bad.code, 2)
     assert.match(bad.err, /sideby ask --permissions account/)

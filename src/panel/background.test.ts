@@ -1,5 +1,3 @@
-// `sideby ui --background` / `--stop`: one detached Panel per state directory, Hosts found through the login
-// shell's PATH, and a stop that only ever signals a verified sideby Panel. Real child processes, fake HOME.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { readFile, writeFile } from 'node:fs/promises'
@@ -10,8 +8,6 @@ import { resolvePaths } from '../core/paths.ts'
 import { processStartTime } from './background.ts'
 import { isSidebyPanel, panelOwner } from './server.ts'
 
-// WHY: a real child process where the test is about it: a launcher that exits while its Panel keeps running, and two
-// launches racing; the other calls run main() in this process.
 const sideby = (env: Record<string, string>, args: string[]) => runMain(args, { env })
 const sidebyChild = (env: Record<string, string>, args: string[]) => spawnMain(args, { env })
 
@@ -37,7 +33,6 @@ const alive = (pid: number) => {
 describe('background panel', () => {
   it('starts detached, finds Hosts through the login shell, is reused, and stops', async () => {
     await withFakeHome(async (h) => {
-      // claude lives where only the login shell's PATH reaches, like ~/.local/bin under Finder.
       await fakeHost(h, 'claude')
       const hostDir = await h.mkdir('.local/bin')
       const { rename } = await import('node:fs/promises')
@@ -99,7 +94,6 @@ describe('background panel', () => {
       const env = { ...(h.env as Record<string, string>), SHELL: '/bin/sh' }
       const { mkdir } = await import('node:fs/promises')
       await mkdir(resolvePaths(h.env).stateDir, { recursive: true })
-      // This test process is alive but is no Panel: the pid file is stale and must only be removed.
       await writeFile(
         pidFile(h),
         JSON.stringify({ pid: process.pid, port: 1, url: 'http://127.0.0.1:1/', startedAt: '' }),
@@ -108,7 +102,6 @@ describe('background panel', () => {
       assert.equal(notPanel.code, 0, notPanel.err)
       assert.match(notPanel.out, /removed a stale pid file/)
       assert.equal(await readPid(h), undefined)
-      // A stand-in that looks like a detached Panel to `ps` but serves nothing: what a reused pid can look like.
       const fake = spawn(
         process.execPath,
         ['-e', 'setInterval(() => {}, 1000)', '--', 'ui', '--serve-detached', '--no-open', '--port', '1'],
@@ -122,7 +115,6 @@ describe('background panel', () => {
         const port = 30000 + Math.floor(Math.random() * 20000)
         const rec = { pid: fake.pid, port, url: `http://127.0.0.1:${port}/`, startedAt: '', instance: 'abc' }
 
-        // Same pid and command line, different start time: the pid was reused.
         const otherStart = start.startsWith('ticks:') ? 'ticks:1' : 'Mon Jan  1 00:00:00 2001'
         await writeFile(pidFile(h), JSON.stringify({ ...rec, processStart: otherStart }))
         let r = await sideby(env, ['ui', '--stop'])
@@ -131,15 +123,12 @@ describe('background panel', () => {
         assert.equal(alive(fake.pid!), true, 'not signalled')
         assert.equal(await readPid(h), undefined)
 
-        // Right start time, but nothing on the port confirms the instance: still not signalled.
         await writeFile(pidFile(h), JSON.stringify({ ...rec, processStart: start }))
         r = await sideby(env, ['ui', '--stop'])
         assert.equal(alive(fake.pid!), true, 'not signalled')
         assert.equal(r.code, 1)
         assert.match(r.err, /does not answer/)
 
-        // On Linux a start time an older sideby wrote (`ps -o lstart`, which moves with the clock) is not held against
-        // the process: it goes on to the Panel's answer instead of being called stale.
         if (start.startsWith('ticks:')) {
           await writeFile(pidFile(h), JSON.stringify({ ...rec, processStart: 'Mon Jan  1 00:00:00 2001' }))
           r = await sideby(env, ['ui', '--stop'])
@@ -148,7 +137,6 @@ describe('background panel', () => {
           assert.match(r.err, /does not answer/)
         }
 
-        // A real detached Panel of another state directory, named by this pid file with another instance id.
         const otherState = h.path('other-state')
         const otherEnv = { ...env, XDG_STATE_HOME: otherState }
         const started = await sideby(otherEnv, ['ui', '--background', '--no-open', '--port', String(port)])
@@ -163,7 +151,6 @@ describe('background panel', () => {
         assert.equal(alive(real.pid), true, 'the other panel keeps running')
         assert.ok(await isSidebyPanel(real.port, panelOwner(h.env.HOME)))
 
-        // Its own pid file still stops it.
         r = await sideby(otherEnv, ['ui', '--stop'])
         assert.equal(r.code, 0, r.err)
         assert.equal(alive(real.pid), false)

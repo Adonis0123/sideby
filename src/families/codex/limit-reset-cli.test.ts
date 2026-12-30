@@ -34,7 +34,6 @@ describe('sideby quota reset', () => {
       assert.equal(p.limitResets.available, 1)
       assert.equal(p.expectedAfter, 0)
       assert.deepEqual(await consumes(h), [], 'the plan sends nothing')
-      // In words: the windows, the count, that it cannot be undone, and the command that confirms.
       const text = await cli(h, ['quota', 'reset', 'codex:main'])
       assert.equal(text.status, 10)
       assert.match(text.stdout, /Also applies to: codex:work/)
@@ -63,7 +62,6 @@ describe('sideby quota reset', () => {
       for (const out of [plan.stdout, text.stdout, used.stdout, used.stderr])
         for (const no of [SECRET, WS_A, USER]) assert.equal(out.includes(no), false)
 
-      // Nothing left: --yes reads the plan first, sees there is none, and sends nothing. Exit 1, with what to know.
       const none = await cli(h, ['quota', 'reset', 'codex:main', '--yes', '--json'])
       assert.equal(none.status, 1)
       const e = checked(none.stdout, 'error')
@@ -92,7 +90,6 @@ describe('sideby quota reset', () => {
       assert.equal(typeof e.error, 'string')
       assert.match(e.operationId, /^lr-/)
       assert.match(e.error, new RegExp(`sideby quota reset codex:main --yes --operation ${e.operationId}`))
-      // Another process, with a bare --yes for the other account of the login: the unresolved one is resumed.
       await setMode(h, 'reset')
       const plan = checked((await cli(h, ['quota', 'reset', 'codex:work', '--json'])).stdout, 'quota-reset')
       assert.equal(plan.unresolved, true)
@@ -157,7 +154,6 @@ describe('sideby quota reset', () => {
       assert.match(text.stdout, /https:\/\/claude\.ai\/settings\/usage/)
       assert.match(text.stdout, /signed in as me@example\.com/)
       assert.match(text.stdout, /sideby quota reset claude:main --open/)
-      // There is nothing to confirm on a page sideby only opens.
       const yes = await cli(h, ['quota', 'reset', 'claude:main', '--yes', '--json'])
       assert.equal(yes.status, 1)
       assert.equal(checked(yes.stdout, 'error').code, 'no-limit-reset')
@@ -182,7 +178,6 @@ describe('sideby quota reset', () => {
         ...(s.more?.rows ?? []),
       ]) as { ref: string; useReset?: { title: string; tip: string } }[]
       const by = Object.fromEntries(rows.map((r) => [r.ref, r.useReset?.title]))
-      // One line for the login that holds one (not on its Same Login's line too); none where none is held.
       assert.equal(by['codex:main'], 'Use a reset…')
       assert.equal(by['codex:work'], undefined)
       assert.deepEqual(await consumes(h), [], 'drawing the menu uses nothing')
@@ -196,7 +191,6 @@ describe('sideby quota reset', () => {
     })
     await withFakeHome(async (h) => {
       await setup(h)
-      // The browser is a fake that writes down what it was asked to open.
       const opened = join(h.bin, 'open.log')
       await writeFile(join(h.bin, 'open'), `#!/bin/sh\necho "$@" >> "${opened}"\n`, { mode: 0o755 })
       await writeFile(join(h.bin, 'xdg-open'), `#!/bin/sh\necho "$@" >> "${opened}"\n`, { mode: 0o755 })

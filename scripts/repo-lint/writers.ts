@@ -110,6 +110,52 @@ const NETWORK = new Set(['src/core/update.ts', 'src/panel/launch-page.ts', 'src/
 const REQUEST =
   /(?<![\w.])fetch\((?!account)|\bglobalThis\.fetch\(|\.fetch\(`|\bhttps?\.(?:request|get)\(|\btls\.connect\(|new WebSocket\(/
 
+/** WHY: files and variables that hold a login, and the modules that may name them, in code or in words a user reads. */
+const SECRETS: readonly (readonly [RegExp, readonly string[]])[] = [
+  [
+    /\.claude\.json/,
+    ['cli/commands.ts', 'cli/json-schemas.ts', 'cli/main.ts', 'core/config.ts', 'families/claude/index.ts'],
+  ],
+  [
+    /auth\.json/,
+    [
+      'families/codex/browser.ts',
+      'families/codex/index.ts',
+      'families/codex/login-key.ts',
+      'families/grok/index.ts',
+      'families/grok/login-key.ts',
+      'families/pi/index.ts',
+    ],
+  ],
+  [
+    /proxy\.env/,
+    [
+      'cli/commands.ts',
+      'cli/json-schemas.ts',
+      'cli/main.ts',
+      'core/accounts.ts',
+      'core/cli-commands.ts',
+      'core/config.ts',
+      'core/create.ts',
+      'core/doctor.ts',
+      'core/model-choice.ts',
+      'core/secret-file.ts',
+      'core/share-modes.ts',
+      'families/agy/index.ts',
+      'panel/handler.ts',
+      'panel/i18n.ts',
+      'plugins/check.ts',
+      'runtime.ts',
+    ],
+  ],
+  [/unified\.jsonl/, ['families/grok/quota-log.ts', 'speed/grok-line.ts']],
+  [/Login Data|['"`/]Cookies/, []],
+  [/MESSAGING_TOKEN/, ['core/desktop-app.ts']],
+  [/oauth-token/, ['families/agy/layout.ts']],
+]
+// WHY: codeOf blanks strings, and these names stand in strings.
+const uncommented = (f: string): string => read(f).replace(/^\s*(?:\/\/|\/\*|\*).*$/gm, '')
+
 const writes = (f: string): boolean => {
   const code = codeOf(read(f))
   const names = [...read(f).matchAll(/import ([^'"]*?) from ['"](?:node:)?fs(?:\/promises)?['"]/g)]
@@ -141,5 +187,18 @@ export const writerRules: Rule[] = [
     id: 'network-requests',
     fix: "sideby makes two requests of its own: the Update Check (ADR-0021) and Network Guard (ADR-0053). Anything else goes through the Host's own CLI. A new request needs an ADR, then NETWORK in scripts/repo-lint/writers.ts.",
     find: () => SOURCES.filter((f) => !NETWORK.has(f) && REQUEST.test(codeOf(read(f)))),
+  },
+  {
+    id: 'credential-files',
+    fix: "Ask the module that already reads this file for the one field you need (`src/core/secret-file.ts` for `proxy.env`), and never pass a value on. A new reader needs the maintainer's yes, then SECRETS in scripts/repo-lint/writers.ts; a name listed there that the module no longer holds is removed.",
+    find: () =>
+      SECRETS.flatMap(([name, allowed]) => {
+        const named = SOURCES.filter((f) => name.test(uncommented(f)))
+        const known = allowed.map((f) => `src/${f}`)
+        return [
+          ...minus(named, known).map((f) => `${f}: ${name.source}`),
+          ...minus(known, named).map((f) => `${f}: listed for ${name.source}, not named there`),
+        ]
+      }),
   },
 ]

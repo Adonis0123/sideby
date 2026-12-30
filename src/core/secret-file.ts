@@ -7,7 +7,6 @@ export class SecretFileError extends UserError {}
 
 const LINE = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/
 
-/** Non-secret locations a Secret File may reference from the environment, such as `$HOME/bin/notify`. */
 export const SECRET_FILE_ENV_REFS = [
   'HOME',
   'USER',
@@ -21,12 +20,7 @@ export const SECRET_FILE_ENV_REFS = [
 
 const REF = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)|\$\{/g
 
-/**
- * Parses the dotenv subset sideby supports: KEY=VALUE, optional `export `, quotes and comments.
- * `$NAME` and `${NAME}` in unquoted or double-quoted values expand to a key defined earlier in the
- * same file, else to one of SECRET_FILE_ENV_REFS from `env`; no other variable is read and nothing is
- * executed. Errors name the line, never its content.
- */
+// WHY: errors name the file and line, never the line's content: it may be a key.
 export function parseSecretFile(
   text: string,
   file: string,
@@ -68,7 +62,7 @@ export function parseSecretFile(
         throw new SecretFileError(`${file}:${i + 1}: text after closing quote`)
       value = value.slice(1, end)
       if (q === '"')
-        // Escapes and references in one pass, so an escaped `\$` stays a literal dollar sign.
+        // WHY: escapes and references in one pass, or an escaped `\$` would expand as a reference.
         value = value.replace(/\\(n|"|\\|\$)|\$[^$\\]*/g, (part, c?: string) =>
           c === undefined ? expand(part, i + 1) : c === 'n' ? '\n' : c,
         )
@@ -89,10 +83,6 @@ export function parseSecretFile(
 export type SecretFileState =
   { kind: 'ok' } | { kind: 'missing' } | { kind: 'not-file' } | { kind: 'mode'; mode: number }
 
-/**
- * The one Secret File rule, used by Launch and by Doctor: the Account's own regular file (never a link)
- * with mode 600. Only the file's type and mode are inspected, never its contents.
- */
 export async function inspectSecretFile(file: string): Promise<SecretFileState> {
   const st = await lstatOrNull(file)
   if (!st) return { kind: 'missing' }
@@ -101,7 +91,6 @@ export async function inspectSecretFile(file: string): Promise<SecretFileState> 
   return mode === 0o600 ? { kind: 'ok' } : { kind: 'mode', mode }
 }
 
-/** Reads a Secret File after inspectSecretFile accepts it. */
 export async function readSecretFile(
   file: string,
   env: Readonly<Record<string, string | undefined>> = {},
@@ -127,27 +116,18 @@ export function secretFileTemplate(vars: readonly string[], familyTitle: string)
   return lines.join('\n')
 }
 
-/** Variable names `sideby key` accepts, such as `ANTHROPIC_AUTH_TOKEN`. */
 export const SECRET_VAR_NAME = /^[A-Z][A-Z0-9_]*$/
 
 const KEY_VAR = /(?:_KEY|_TOKEN)$/
 const ASSIGN = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/
 
 export interface SetSecretResult {
-  /** Path whose bytes were written. When `file` is a symlink, this is its real target. */
   path: string
-  /** True when `file` was a symlink. The link itself is unchanged. */
   viaLink: boolean
   name: string
-  /** `replaced` keeps the assignment's line; `appended` adds one at the end. */
   action: 'replaced' | 'appended'
 }
 
-/**
- * The Secret File variable `sideby key` writes when the user does not pass `--var`.
- * Uses `family.secretVar` when the Family sets one, otherwise the first `apiVars` entry
- * that ends in `_KEY` or `_TOKEN`. Throws when the Family has neither, and says to pass `--var`.
- */
 export function secretVarFor(family: Pick<FamilyDef, 'title' | 'apiVars' | 'secretVar'>): string {
   const name = family.secretVar ?? family.apiVars.find((v) => SECRET_VAR_NAME.test(v) && KEY_VAR.test(v))
   if (!name || !SECRET_VAR_NAME.test(name))
@@ -157,13 +137,6 @@ export function secretVarFor(family: Pick<FamilyDef, 'title' | 'apiVars' | 'secr
   return name
 }
 
-/**
- * Writes one assignment into a Secret File. The line that assigns `name` is replaced and stays
- * where it was; every other line is kept byte for byte. When `name` is absent, a line is appended.
- * The write is atomic and the file ends at mode 600. A symlink is left in place and the bytes go
- * to its real target, which `path` reports. `name` must match {@link SECRET_VAR_NAME}. A value
- * that contains a newline is rejected. The value is never included in an error or in the result.
- */
 export async function setSecret(file: string, name: string, value: string): Promise<SetSecretResult> {
   if (!SECRET_VAR_NAME.test(name))
     throw new SecretFileError(
@@ -192,7 +165,6 @@ export async function setSecret(file: string, name: string, value: string): Prom
   return { path: located.path, viaLink: located.viaLink, name, action: next.action }
 }
 
-/** Where the bytes go. A symlink is not followed by the writer; the caller passes the real target. */
 async function locateSecretFile(file: string): Promise<{ path: string; viaLink: boolean; existed: boolean }> {
   const st = await lstatOrNull(file)
   if (!st) return { path: file, viaLink: false, existed: false }
@@ -245,7 +217,6 @@ function assignmentName(body: string): string | null {
   return ASSIGN.exec(body)?.[1] ?? null
 }
 
-/** A value `parseSecretFile` reads back unchanged. Single quotes stay literal; nothing is executed. */
 function formatSecretValue(value: string): string {
   if (/^[A-Za-z0-9_./:@%+-]*$/.test(value)) return value
   if (!value.includes("'")) return `'${value}'`

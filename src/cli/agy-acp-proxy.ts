@@ -1,5 +1,4 @@
-// WHY: ADR-0096 / Orca 1.4.290+ shared ACP server multiplexing proxy. Presents one stdio ACP server to Orca
-// while lazily spawning and routing sessions across per-account `agy acp` backend processes.
+// WHY: Orca 1.4.290+ shares one ACP server between Chats; each Account needs its own `agy acp` (ADR-0096).
 import { spawn } from 'node:child_process'
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -138,7 +137,6 @@ function paramSessionId(params: unknown): string | undefined {
   return typeof sid === 'string' && sid.length > 0 ? sid : undefined
 }
 
-/** WHY: locates which agy account directory owns an existing ACP conversation ID on disk so session/load routes accurately. */
 export async function findAgyConversationOwner(
   accounts: readonly Account[],
   sessionId: string,
@@ -616,9 +614,7 @@ export async function runAgyAcpProxy(opts: AgyAcpProxyOpts): Promise<number> {
       for (const backend of backends.values()) {
         try {
           backend.proc.stdin.end()
-        } catch {
-          // ignore
-        }
+        } catch {}
         backend.proc.kill(sig)
       }
       resolve(code)
