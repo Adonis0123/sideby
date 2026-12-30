@@ -286,7 +286,11 @@ export interface AnswerPart {
   /** WHY: ADR-0156: the run did something it must not be able to do, or its hooks did not report: it ends at once. */
   broke?: boolean
   usage?: { inputTokens: number; outputTokens: number; cachedTokens?: number }
+  stage?: SideStage
 }
+
+/** ADR-0163: what sideby has seen of a run that wrote no text yet. */
+export type SideStage = 'starting' | 'waiting' | 'thinking'
 
 /** ADR-0161: a picture of a question: where it is, and its bytes. */
 export interface SideImage {
@@ -311,7 +315,14 @@ export interface Answerer {
   models: readonly string[]
   /** WHY: ADR-0150: its model names already say the effort (`…-low`), so with a model no effort is passed, shown or kept. */
   effortInModel?: true
-  listModels?: { args: string[]; parse(out: string): SideModel[] }
+  /** ADR-0163: with `input` on stdin; a Host that has `models` falls back to them when it lists nothing usable. */
+  listModels?: {
+    args: string[]
+    input?: string
+    env?: Record<string, string>
+    timeoutMs?: number
+    parse(out: string): SideModel[]
+  }
   /** WHY: ADR-0156: answering from a fork of the whole session; `tried` says whether a version may be asked. */
   whole?: {
     tried(version: string | undefined): boolean
@@ -437,9 +448,9 @@ const claudeWhole: Answerer['whole'] = {
     let message: string | undefined
     return (j) => {
       if (j.type === 'system') {
-        if (j.subtype === 'hook_response' && j.hook_event === 'UserPromptSubmit')
-          armed = j.outcome === 'success'
-        return undefined
+        if (j.subtype !== 'hook_response' || j.hook_event !== 'UserPromptSubmit') return undefined
+        armed = j.outcome === 'success'
+        return armed ? { stage: 'waiting' } : undefined
       }
       if (j.type === 'user') {
         const results = list(obj(j.message).content).filter((b) => b.type === 'tool_result')
@@ -455,16 +466,43 @@ const claudeWhole: Answerer['whole'] = {
         return { broke: true }
       const part = claudePart(j)
       if (part?.text) return armed ? { ...part, message } : { broke: true }
+      if (part?.stage) return armed && message !== undefined ? part : undefined
       const { cache_read_input_tokens: cached } = obj(j.usage)
       return part?.usage ? { ...part, usage: { ...part.usage, cachedTokens: num(cached) } } : part
     }
   },
 }
 
+const THINKING = new Set(['thinking', 'redacted_thinking'])
+
+/** ADR-0163: `Opus` is described as `Opus 5.6 · For …`; its version stands nowhere else that is meant to be shown. */
+function claudeModels(out: string): SideModel[] {
+  for (const line of out.split('\n')) {
+    const said = obj(parseRecord(line))
+    if (said.type !== 'control_response') continue
+    return list(obj(obj(said.response).response).models).flatMap((m) => {
+      const id = str(m.value)
+      if (!id || id === 'default' || m.disabled === true) return []
+      const name = str(m.displayName)
+      const full = (str(m.description) ?? '').split(' · ')[0]!
+      const versioned =
+        name && full.startsWith(`${name} `) && /^\d+(\.\d+)*$/.test(full.slice(name.length + 1))
+      const title = versioned ? full : name
+      const levels = Array.isArray(m.supportedEffortLevels) ? m.supportedEffortLevels : undefined
+      const efforts = levels?.filter((x): x is string => typeof x === 'string')
+      return [{ id, ...(title ? { title } : {}), ...(efforts ? { efforts } : {}) }]
+    })
+  }
+  return []
+}
+
 function claudePart(j: Obj): AnswerPart | undefined {
   if (j.type === 'stream_event') {
-    const text = str(obj(obj(j.event).delta).text)
-    return text ? { text } : undefined
+    const event = obj(j.event)
+    const text = str(obj(event.delta).text)
+    if (text) return { text }
+    const thinks = event.type === 'content_block_start' && THINKING.has(String(obj(event.content_block).type))
+    return thinks ? { stage: 'thinking' } : undefined
   }
   if (j.type !== 'result') return undefined
   const usage = usageOf(j.usage)
@@ -497,6 +535,30 @@ const claudeAnswerer: Answerer = {
   defaults: { model: 'sonnet', effort: 'low' },
   efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
   models: ['sonnet', 'opus', 'haiku', 'fable'],
+  listModels: {
+    args: [
+      '-p',
+      '--input-format',
+      'stream-json',
+      '--output-format',
+      'stream-json',
+      '--verbose',
+      '--no-session-persistence',
+      '--tools',
+      '',
+      '--restricted',
+      '--safe-mode',
+      '--strict-mcp-config',
+      '--disable-slash-commands',
+      '--permission-mode',
+      'dontAsk',
+    ],
+    input: `${JSON.stringify({ type: 'control_request', request_id: '1', request: { subtype: 'list_models' } })}\n`,
+    // WHY: ADR-0163: without it Claude Code 2.1.358 connects to its service for this (2026-12-30).
+    env: { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' },
+    timeoutMs: 5_000,
+    parse: claudeModels,
+  },
   args: (c) => [
     '-p',
     '--no-session-persistence',

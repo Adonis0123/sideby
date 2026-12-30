@@ -442,7 +442,7 @@
     }
   },
   "tests": {
-    "total": 1634,
+    "total": 1644,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/budget.test.ts": 4,
@@ -577,10 +577,12 @@
       "src/core/session-status.test.ts": 5,
       "src/core/share-modes.test.ts": 15,
       "src/core/shell-setup.test.ts": 3,
+      "src/core/sidechat-drafts.test.ts": 2,
       "src/core/sidechat-excerpt.test.ts": 3,
       "src/core/sidechat-files.test.ts": 3,
       "src/core/sidechat-kept.test.ts": 5,
       "src/core/sidechat-safety.test.ts": 29,
+      "src/core/sidechat-sources.test.ts": 8,
       "src/core/sidechat-whole.test.ts": 12,
       "src/core/sidechat.test.ts": 6,
       "src/core/skill-check.test.ts": 5,
@@ -1334,6 +1336,12 @@
         "reason": "ADR-0161: attached files are user data written, moved and deleted, and a pin decides which company sees a session",
         "from": 1629,
         "to": 1634
+      },
+      {
+        "date": "2026-12-30",
+        "reason": "Side chat: a skill's text never leaves its fence, reaches an argument or comes through a link; project files stay inside the project; drafts are written and removed with their chat; one network check decides one launch (permissions, data writes), stages and Claude's model list (pure logic)",
+        "from": 1634,
+        "to": 1644
       }
     ]
   },

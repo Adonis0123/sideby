@@ -45,6 +45,11 @@ async function ask(a: ParsedArgs, words: string[], io: Io, rt: Runtime): Promise
   const sessionAccount = holder ? (await rt.resolve(holder)).ref : undefined
   const live = !asJson && process.stdout.isTTY === true
   const quotes = a.every?.get('quote')
+  const [skill, ...others] = (a.every?.get('skill') ?? []).map((s) =>
+    s.trim().replace(/^(?:\/skill:|[/$])/, ''),
+  )
+  if (skill === '' || others.length)
+    throw new UsageError(`--skill takes the name of one skill for this question. ${USAGE}`)
   const files = await takeSideFiles(rt, a.every?.get('file') ?? [])
   let shown = 0
   let from: SideRead | undefined
@@ -54,6 +59,7 @@ async function ask(a: ParsedArgs, words: string[], io: Io, rt: Runtime): Promise
       question,
       ...(quotes ? { quotes } : {}),
       ...(files.length ? { files } : {}),
+      ...(skill ? { skills: [{ name: skill }] } : {}),
       ...(a.flags.has('follow') ? { follow: true } : {}),
       ...(chat ? { chat } : { session: session!, typed: true }),
       ...(sessionAccount ? { sessionAccount } : {}),
@@ -118,6 +124,9 @@ async function ask(a: ParsedArgs, words: string[], io: Io, rt: Runtime): Promise
 }
 
 const missedLines = (t: SideTurn): string[] => [
+  ...(t.skills ?? []).flatMap((s) =>
+    s.cut ? [`This answer uses only the beginning of the skill ${s.name}.`] : [],
+  ),
   ...(t.cut?.length ? [`This answer sees only the beginning of: ${t.cut.join(', ')}.`] : []),
   ...(t.unseen?.length ? [`This answer does not see: ${t.unseen.join(', ')}.`] : []),
 ]
@@ -127,6 +136,7 @@ function showChat(chat: SideChat, io: Io): void {
   for (const t of chat.turns) {
     io.out('')
     if (t.quotes?.length) io.out(c.dim(quoteText(t.quotes)))
+    for (const s of t.skills ?? []) io.out(c.dim(`with the skill ${s.name}`))
     if (t.files?.length) io.out(c.dim(`with ${t.files.map((f) => f.name).join(', ')}`))
     io.out(`${c.bold('?')} ${t.question}`)
     if (t.answer) io.out(t.answer)

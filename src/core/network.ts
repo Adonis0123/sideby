@@ -17,6 +17,7 @@ import {
   configProblemMessage,
   type EgressEntry,
   type EgressStatus,
+  FRESH_MS,
   fetchTrace,
   type GuardConfig,
   guardCacheDir,
@@ -166,6 +167,32 @@ export async function guardLaunch(opts: {
     },
     verdict: v,
   }
+}
+
+/** WHY: spec §3.64 item 23: a check begun before the Launch it is for was prepared; that Launch waits for `ended` and asks with `fetcher`. */
+export interface EgressAhead {
+  ended: Promise<unknown>
+  fetcher: TraceFetcher
+}
+
+/**
+ * WHY: spec §3.64 item 23: `check` is the Launch's own check, begun early. The Launch still decides by itself, with the settings and the
+ * route it has then; only the answer over the same route is not asked for twice. It stays in memory until then.
+ */
+export function egressAhead(
+  ask: TraceFetcher,
+  check: (fetcher: TraceFetcher) => Promise<unknown>,
+): EgressAhead {
+  const asked = new Map<string, { at: number; got: Promise<string> }>()
+  const fetcher: TraceFetcher = (url, env, ...more) => {
+    const key = cacheKey(url, env)
+    const hit = asked.get(key)
+    if (hit && Date.now() - hit.at < FRESH_MS) return hit.got
+    const got = ask(url, env, ...more)
+    asked.set(key, { at: Date.now(), got })
+    return got
+  }
+  return { ended: check(fetcher).catch(() => {}), fetcher }
 }
 
 /** The line a Launch prints when the check saw the address change (a notice, never a block). */

@@ -1197,6 +1197,15 @@ const SideTurnJson = Type.Object({
   cut: Type.Optional(
     Type.Array(Str, { description: 'Text files of which this answer saw only the beginning.' }),
   ),
+  skills: Type.Optional(
+    Type.Array(
+      Type.Object({
+        name: Str,
+        cut: Type.Optional(Type.Literal(true, { description: 'Only the beginning of its text was used.' })),
+      }),
+      { description: 'The skill the user chose for this question.' },
+    ),
+  ),
   askedAt: Str,
   account: Type.String({ description: 'The Account that answers.' }),
   accountLabel: Str,
@@ -1253,6 +1262,11 @@ const SideTurnJson = Type.Object({
           },
           { description: 'With `cannot-answer`: what would answer now, after it changed.' },
         ),
+      ),
+      broke: Type.Optional(
+        Type.Literal(true, {
+          description: 'With `whole-failed`: sideby ended the run because a tool was not refused.',
+        }),
       ),
     }),
   ),
@@ -2784,6 +2798,15 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
         turn: Str,
         at: Type.Integer({ description: 'The answer is what it was up to here, then `text`.' }),
         text: Str,
+        stage: Type.Optional(
+          Type.Union(
+            ['starting', 'waiting', 'thinking'].map((s) => Type.Literal(s)),
+            {
+              description:
+                'No text yet, and `text` is empty: `waiting` the tool runs, `thinking` its model thinks, `starting` it is started again for the last part of the conversation.',
+            },
+          ),
+        ),
       }),
       Type.Object({ schemaVersion: Version, type: Type.Literal('end'), chat: Str, turn: SideTurnJson }),
     ],

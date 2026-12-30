@@ -18,6 +18,7 @@ import {
   recordsNamed,
   type SideImage,
   type SideModel,
+  type SideStage,
   sessionChoice,
   wholeFacts,
 } from '../families/sidechat.ts'
@@ -32,12 +33,32 @@ import { historyRows } from './history.ts'
 import { accountEnv, installHint, type PreparedLaunch, which } from './launch.ts'
 import { accountLabels, type LiveSession, listLiveSessions } from './live-sessions.ts'
 import type { LiveSessionDeps } from './live-sessions-procs.ts'
+import type { EgressAhead } from './network.ts'
 import { redactSecrets } from './probe.ts'
 import { openWindows } from './quota-levels.ts'
 import { readSecretFile } from './secret-file.ts'
 import { selectSession } from './session-select.ts'
+import { MAX_DRAFTS_PER_SESSION, SideDrafts, type StoredDraft } from './sidechat-drafts.ts'
 import { buildExcerpt, fitTexts, type PromptFiles, sidePrompt, wholePrompt } from './sidechat-excerpt.ts'
-import { isImage, MAX_FILES, type SideClaim, type SideFile, SideFiles } from './sidechat-files.ts'
+import {
+  fileName,
+  isImage,
+  MAX_FILES,
+  pathName,
+  type SideClaim,
+  type SideFile,
+  SideFiles,
+} from './sidechat-files.ts'
+import {
+  MAX_SKILLS,
+  type SidePlace,
+  type SideProjectFiles,
+  type SideSkills,
+  sideFiles,
+  sideSkills,
+  skillMethod,
+  takeProjectFile,
+} from './sidechat-sources.ts'
 import {
   chatTitle,
   INTERRUPTED,
@@ -54,6 +75,7 @@ import {
 } from './sidechat-store.ts'
 
 export type { SideFile } from './sidechat-files.ts'
+export type { SideProjectFiles, SideSkills } from './sidechat-sources.ts'
 export type { SideChat, SideKept, SideRead, SideTurn } from './sidechat-store.ts'
 
 export const MAX_QUESTION = 8_000
@@ -100,6 +122,8 @@ export interface SideInput {
   follow?: boolean
   /** ADR-0161: attached files, by the id `attachSide` gave; the name is what the user sees. */
   files?: readonly { id: string; name: string }[]
+  /** ADR-0163: the skill the user chose for this question, by the name `sideSessionSkills` gives; never a path or a text. */
+  skills?: readonly { name: string }[]
   /** WHY: ADR-0150: false when the user did not choose these but was only shown them; nothing is then remembered. */
   remember?: boolean
   /** ADR-0156: how much of the session is read. `whole` that cannot be done now is answered as `part`, unless `expect` names it. */
@@ -135,8 +159,11 @@ export interface SideReceiver {
 
 export type SideEvent =
   | { type: 'start'; chat: SideChat; turn: SideTurn; receiver?: SideReceiver }
-  /** WHY: The answer is what it was up to `at`, then `text`: an `at` below the end takes back what was written after it. */
-  | { type: 'delta'; chat: string; turn: string; at: number; text: string }
+  /**
+   * WHY: The answer is what it was up to `at`, then `text`: an `at` below the end takes back what was written after it.
+   * ADR-0163: with a `stage` nothing of it changed, `text` is '' and no text came yet.
+   */
+  | { type: 'delta'; chat: string; turn: string; at: number; text: string; stage?: SideStage }
   | { type: 'end'; chat: string; turn: SideTurn }
 
 export interface HostRun {
@@ -243,16 +270,19 @@ async function runFolder(rt: Runtime): Promise<string> {
   return realpath((await store(rt).folder('run', true))!)
 }
 
-const targetOf = (s: LiveSession): SideTarget | undefined =>
+const targetOf = (s: LiveSession): FoundSide | undefined =>
   s.transcript
     ? {
-        account: s.account,
-        accountLabel: s.accountLabel,
-        family: s.family,
-        sessionId: s.sessionId,
-        title: s.title,
-        transcript: s.transcript,
-        busy: s.status === 'busy',
+        target: {
+          account: s.account,
+          accountLabel: s.accountLabel,
+          family: s.family,
+          sessionId: s.sessionId,
+          title: s.title,
+          transcript: s.transcript,
+          busy: s.status === 'busy',
+        },
+        ...(s.cwd ? { cwd: s.cwd } : {}),
       }
     : undefined
 
@@ -263,12 +293,27 @@ export interface TargetOptions {
   procs?: LiveSessionDeps
 }
 
-export async function sideTarget(
+export const sideTarget = async (
+  rt: Runtime,
+  id: string,
+  account: string | undefined,
+  opts: TargetOptions = {},
+): Promise<SideTarget> => (await findSide(rt, id, account, opts)).target
+
+type FoundSide = { target: SideTarget; cwd?: string }
+
+const placeOf = ({ target, cwd }: FoundSide): SidePlace => ({
+  account: target.account,
+  family: target.family,
+  ...(cwd ? { cwd } : {}),
+})
+
+async function findSide(
   rt: Runtime,
   id: string,
   account: string | undefined,
   { typed = false, live, procs }: TargetOptions = {},
-): Promise<SideTarget> {
+): Promise<FoundSide> {
   const several = (accounts: string[]) =>
     fail(
       'several-sessions',
@@ -298,7 +343,7 @@ export async function sideTarget(
     )
     if (t) return t
   }
-  type Found = { account: string; sessionId: string; path: string; title: string }
+  type Found = { account: string; sessionId: string; path: string; title: string; cwd?: string }
   const only = (found: Found[]): Found | undefined => {
     const ids = new Set(found.map((x) => x.sessionId))
     if (ids.size > 1)
@@ -342,14 +387,57 @@ export async function sideTarget(
       `sideby found no session ${id}; run \`sideby sessions\` or \`sideby history\` to find its id`,
     )
   return {
-    account: a.ref,
-    accountLabel: accountLabels(rt, accounts).get(a.ref) ?? a.ref,
-    family: a.family,
-    sessionId: hit.sessionId,
-    title: hit.title,
-    transcript: hit.path,
-    busy: false,
+    target: {
+      account: a.ref,
+      accountLabel: accountLabels(rt, accounts).get(a.ref) ?? a.ref,
+      family: a.family,
+      sessionId: hit.sessionId,
+      title: hit.title,
+      transcript: hit.path,
+      busy: false,
+    },
+    ...(hit.cwd ? { cwd: hit.cwd } : {}),
   }
+}
+
+export interface SideAbout {
+  session: string
+  sessionAccount?: string
+}
+type SeenLive = Pick<SideDeps, 'live' | 'procs'>
+
+/** ADR-0163: the session asked about, by its id and Account as sideby gave them. */
+const placeAt = async (rt: Runtime, about: SideAbout, deps: SeenLive) =>
+  placeOf(await findSide(rt, about.session, about.sessionAccount, deps))
+
+/** ADR-0163: the skills the user can choose from for a question about this session. */
+export async function sideSessionSkills(
+  rt: Runtime,
+  about: SideAbout,
+  deps: SeenLive = {},
+): Promise<SideSkills> {
+  // WHY: its Account may be gone; that is no error, there is only nothing to choose from.
+  if (about.sessionAccount && !(await rt.accounts()).some((a) => a.ref === about.sessionAccount))
+    return { known: false, skills: [] }
+  return sideSkills(rt, await placeAt(rt, about, deps))
+}
+
+/** ADR-0163: at most 20 files of the session's project that fit `q`. */
+export const sideSessionFiles = async (
+  rt: Runtime,
+  about: SideAbout & { q?: string },
+  deps: SeenLive = {},
+): Promise<SideProjectFiles> => sideFiles(rt, await placeAt(rt, about, deps), about.q)
+
+/** ADR-0163: one of them as an attached file, known by its path inside the project. */
+export async function attachSidePath(
+  rt: Runtime,
+  about: SideAbout & { path: string },
+  deps: SeenLive = {},
+): Promise<Required<SidePiece>> {
+  const id = newId()
+  const file = await takeProjectFile(rt, await placeAt(rt, about, deps), id, about.path)
+  return { id, size: file.size, file }
 }
 
 async function readRecord(rt: Runtime, t: SideTarget): Promise<{ entries: RecordEntry[]; first?: string }> {
@@ -664,7 +752,8 @@ async function wholeState(
   const last = (await store(rt).list({ account: t.account, sessionId: t.sessionId }))
     .flatMap((c) => c.turns.filter((x) => x.read === 'whole'))
     // WHY: one that was stopped, or refused before it started, shows neither that forks work here nor that they do not.
-    .filter((x) => x.status === 'done' || x.error?.code === WHOLE_FAILED)
+    // WHY: ADR-0163: a skill makes a model try tools until its turns are used up, which says nothing about forks either.
+    .filter((x) => x.status === 'done' || (x.error?.code === WHOLE_FAILED && (!x.skills || x.error.broke)))
     .sort((x, y) => x.askedAt.localeCompare(y.askedAt))
     .at(-1)
   if (last?.error) return no('failed', own)
@@ -685,6 +774,12 @@ export interface Asked {
 const isTexts = (v: unknown): v is readonly string[] =>
   Array.isArray(v) && v.every((x) => typeof x === 'string')
 
+const isAttached = (v: unknown): v is readonly { id: string; name: string }[] =>
+  Array.isArray(v) && v.every((x) => typeof x?.id === 'string' && typeof x.name === 'string')
+
+const isNames = (v: unknown): v is readonly { name: string }[] =>
+  Array.isArray(v) && v.every((x) => typeof x?.name === 'string' && x.name !== '')
+
 export async function askSide(
   rt: Runtime,
   input: SideInput,
@@ -704,9 +799,12 @@ export async function askSide(
     throw fail('too-long', `A quote is over ${MAX_QUOTE} characters; shorten it`)
   if (!question) throw fail('empty-question', 'Type a question first')
   const files: unknown = input.files ?? []
-  if (!Array.isArray(files) || !files.every((x) => typeof x?.id === 'string' && typeof x.name === 'string'))
-    throw fail('bad-value', 'Files are a list of an id and a name each')
+  if (!isAttached(files)) throw fail('bad-value', 'Files are a list of an id and a name each')
   if (files.length > MAX_FILES) throw tooMany()
+  const skills: unknown = input.skills ?? []
+  if (!isNames(skills)) throw fail('bad-value', 'Skills are a list of a name each')
+  if (skills.length > MAX_SKILLS)
+    throw fail('too-many-skills', 'A question takes one skill; leave the others out')
   const quotes = given.map((q) => sideQuote(q).text).filter(Boolean)
   checkChoice(input)
   if (running.size >= MAX_ANSWERS)
@@ -741,18 +839,27 @@ async function beginSide(
     if (ctrl.signal.aborted) throw fail(INTERRUPTED.code, INTERRUPTED.message)
   }
   goOn()
+  // WHY: spec §3.64 item 23: who answers is what the user saw, or the question is refused, so its network check can begin here.
+  const seen = input.expect?.account
+  const early = seen ? { ref: seen, ...rt.egressAhead(seen) } : undefined
   const st = store(rt)
   const before = input.chat ? await getSide(rt, input.chat) : undefined
   if (before?.turns.at(-1)?.status === 'answering')
     throw fail('busy', 'This side chat is still answering; wait for it, stop it, or start another one')
   const id = before?.session.sessionId ?? input.session
   if (!id) throw fail('no-session', 'Choose the session to ask about; `sideby sessions` lists them')
-  const target = await sideTarget(rt, id, before?.session.account ?? input.sessionAccount, {
+  const about = await findSide(rt, id, before?.session.account ?? input.sessionAccount, {
     typed: !before && input.typed === true,
     ...(deps.live ? { live: deps.live } : {}),
     ...(deps.procs ? { procs: deps.procs } : {}),
   })
-  const [record, prefs] = await Promise.all([readRecord(rt, target), st.prefs()])
+  const { target } = about
+  const chosen = input.skills?.[0]?.name
+  const [record, prefs, method] = await Promise.all([
+    readRecord(rt, target),
+    st.prefs(),
+    chosen === undefined ? undefined : skillMethod(rt, placeOf(about), chosen),
+  ])
   // WHY: ADR-0150: a record found by its name has no title yet; its first request is what Session History shows too.
   target.title ||=
     before?.session.title ||
@@ -764,6 +871,7 @@ async function beginSide(
   const held = input.follow ? undefined : await pinFor(rt, prefs, source)
   const pin = held && (named ?? held.a.ref) === held.a.ref ? held : undefined
   const account = pin?.a ?? (await pickAnswerer(rt, source, named))
+  const egress = early?.ref === account.ref ? early : rt.egressAhead(account.ref)
   const base = await baseChoice(rt, account, source, own)
   const given = {
     ...(input.model ? { model: input.model } : {}),
@@ -824,6 +932,7 @@ async function beginSide(
     question,
     ...(quotes.length ? { quotes: [...quotes] } : {}),
     ...(attached.length ? { files: attached } : {}),
+    ...(method ? { skills: [{ name: method.name, ...(method.cut ? { cut: true as const } : {}) }] } : {}),
     askedAt,
     account: account.ref,
     accountLabel: accountLabels(rt, await rt.accounts()).get(account.ref) ?? account.ref,
@@ -852,7 +961,7 @@ async function beginSide(
     images = given.images
     if (given.files.unseen.length) turn.unseen = given.files.unseen
     if (given.cut.length) turn.cut = given.cut
-    const same = { question, quotes, busy, earlier, files: given.files }
+    const same = { question, quotes, busy, earlier, files: given.files, ...(method ? { method } : {}) }
     prompts.whole = wholePrompt({ ...same, running: excerpt.running })
     prompts.part = sidePrompt({ ...same, excerpt, title })
     await st.writeLive(chatId, { turn: turn.id, answer: '' })
@@ -899,6 +1008,7 @@ async function beginSide(
       ctrl,
       again,
       about: target,
+      egress,
       ...lapse,
     },
     on,
@@ -921,6 +1031,7 @@ async function answer(
     /** ADR-0156: what the turn says it was answered from when a fork is no longer possible at the start. */
     excerpt: NonNullable<SideTurn['excerpt']>
     about: WholeAbout
+    egress: EgressAhead
     startedAt: number
     ctrl: AbortController
     again: () => Promise<void>
@@ -941,6 +1052,15 @@ async function answer(
   let written = ''
   let firstTextMs: number | undefined
   let end: AnswerPart = {}
+  let stage: SideStage = 'starting'
+  const say = (next: SideStage) => {
+    stage = next
+    on({ type: 'delta', chat: chatId, turn: turn.id, at: 0, text: '', stage })
+  }
+  /** ADR-0163: only forward, and nothing once there is text. */
+  const reach = (next: SideStage | undefined) => {
+    if (next && firstTextMs === undefined && STAGES.indexOf(next) > STAGES.indexOf(stage)) say(next)
+  }
   const add = (part: AnswerPart) => {
     if (part.broke) {
       // WHY: ADR-0156: nothing of a run that could act is kept, also not on the screen.
@@ -1001,7 +1121,7 @@ async function answer(
       ? whole.args(q.about.transcript, q.choice)
       : answerer.args(q.choice, promptFile)
     const args = [first!, ...(pictures?.args(q.images) ?? []), ...rest]
-    const ready = await rt.prepareLaunch(account.ref, args, 'run', { sideAnswer: true })
+    const ready = await rt.prepareLaunch(account.ref, args, 'run', { sideAnswer: true, egress: q.egress })
     launch = ready
     const env: Env = { ...ready.env, ...answerer.env, SIDEBY_EVAL: '1' }
     for (const k of Object.keys(env)) if (INHERITED.test(k)) delete env[k]
@@ -1027,6 +1147,9 @@ async function answer(
               return
             }
             const part = read(j as Record<string, unknown>)
+            // WHY: ADR-0163: a fork says by itself when its hooks reported; before that nothing of it is told.
+            if (!whole && !part?.text && !part?.done && !part?.error) reach('waiting')
+            reach(part?.stage)
             if (part) add(part)
           },
         },
@@ -1049,6 +1172,7 @@ async function answer(
       q.lapsed?.()
       const real = { read: 'part' as const, excerpt: q.excerpt }
       Object.assign(turn, real)
+      say('starting')
       // WHY: ADR-0156: who reads the chat when this process is gone keeps what an excerpt answer wrote, and nothing of a fork.
       await st.update(
         chatId,
@@ -1104,7 +1228,8 @@ async function answer(
   }
   const why = ctrl.signal.aborted ? (ctrl.signal.reason as StopReason) : undefined
   if (why === 'closed') error = INTERRUPTED
-  if (why === 'broke') error = wholeFailed(family.title, 'did not refuse its tools as it should', turn)
+  if (why === 'broke')
+    error = { ...wholeFailed(family.title, 'did not refuse its tools as it should', turn), broke: true }
   if (why === 'timeout')
     error = {
       code: 'timeout',
@@ -1143,6 +1268,7 @@ async function answer(
 }
 
 const LAPSED = Symbol('lapsed')
+const STAGES: readonly SideStage[] = ['starting', 'waiting', 'thinking']
 
 /** ADR-0161: the files of this question, then those of earlier ones, newest first, inside the limits of one question. */
 async function promptFiles(
@@ -1276,6 +1402,108 @@ export async function captureSide(rt: Runtime): Promise<{ file: SideFile } | { c
 /** ADR-0161: a file that was not sent goes at once when the user takes it out. */
 export const detachSide = (rt: Runtime, id: string): Promise<void> =>
   new SideFiles(rt.paths.stateDir).drop({ id })
+
+export const MAX_DRAFT = 12_000
+
+/** ADR-0163: a question typed and not sent, as the user finds it again. */
+export interface SideDraft {
+  id: string
+  /** ADR-0163: absent for a side chat not asked yet. */
+  chat?: string
+  question: string
+  quotes?: string[]
+  files?: SideFile[]
+  /** ADR-0163: the names of attached files that are not there any more. */
+  lost?: string[]
+  skills?: { name: string }[]
+  savedAt: string
+}
+
+export interface SideDraftInput {
+  id?: string
+  chat?: string
+  session?: string
+  sessionAccount?: string
+  question: string
+  quotes?: readonly string[]
+  files?: readonly { id: string; name: string }[]
+  skills?: readonly { name: string }[]
+}
+
+/** ADR-0163: all of what is in the box, as it stands; with nothing in it the draft goes. */
+export async function saveSideDraft(
+  rt: Runtime,
+  input: SideDraftInput,
+): Promise<{ id?: string; kept: boolean }> {
+  const bad = (what: string) => fail('bad-value', `This draft was not kept: ${what}`)
+  const { question, quotes = [], files = [], skills = [], chat } = input
+  if (typeof question !== 'string') throw bad('its question is a text')
+  if (question.length > MAX_DRAFT)
+    throw fail(
+      'draft-too-long',
+      `A text over ${MAX_DRAFT} characters is not kept until it is sent; shorten it. What was kept before stays`,
+    )
+  if (!isTexts(quotes) || quotes.length > MAX_QUOTES || quotes.some((q) => q.length > MAX_QUOTE))
+    throw bad(`it quotes at most ${MAX_QUOTES} texts of ${MAX_QUOTE} characters`)
+  if (!isAttached(files) || files.length > MAX_FILES || !files.every((f) => isChatId(f.id)))
+    throw bad(`its files are at most ${MAX_FILES}, with an id and a name each`)
+  if (!isNames(skills) || skills.length > MAX_SKILLS) throw bad('it names at most one skill')
+  if (chat !== undefined && !isChatId(chat)) throw gone(chat)
+  if (input.id !== undefined && !isChatId(input.id)) throw bad('its id is not one sideby gave')
+  const st = store(rt)
+  const given = chat ?? input.id
+  if (!question.trim() && !quotes.length && !files.length && !skills.length) {
+    if (given) await st.clearDraft(given)
+    return { ...(given ? { id: given } : {}), kept: false }
+  }
+  const [account, sessionId] = [input.sessionAccount, input.session]
+  if (!account || !sessionId) throw bad('it needs the session it is about, and its account')
+  const id = given ?? newId()
+  const draft: StoredDraft = {
+    id,
+    ...(chat ? { chat } : {}),
+    session: { account, sessionId },
+    question,
+    ...(quotes.length ? { quotes: [...quotes] } : {}),
+    ...(files.length
+      ? { files: files.map((f) => ({ id: f.id, name: pathName(f.name) ?? fileName(f.name) })) }
+      : {}),
+    ...(skills.length ? { skills: skills.map((s) => ({ name: s.name.slice(0, 200) })) } : {}),
+    savedAt: new Date().toISOString(),
+  }
+  if (!(await st.saveDraft(draft))) throw gone(id)
+  return { id, kept: true }
+}
+
+async function shownDraft(rt: Runtime, { session: _s, files, ...draft }: StoredDraft): Promise<SideDraft> {
+  const kept = new SideFiles(rt.paths.stateDir)
+  const seen = await Promise.all(
+    (files ?? []).map((f) =>
+      kept.look([f], draft.chat).then(
+        ([x]) => x,
+        () => undefined,
+      ),
+    ),
+  )
+  const there = seen.filter((f): f is SideFile => Boolean(f))
+  const lost = (files ?? []).flatMap((f, i) => (seen[i] ? [] : [f.name]))
+  return { ...draft, ...(there.length ? { files: there } : {}), ...(lost.length ? { lost } : {}) }
+}
+
+/** ADR-0163: those of side chats about this session that were not asked yet. */
+export async function listSideDrafts(
+  rt: Runtime,
+  session: { account: string; sessionId: string },
+): Promise<SideDraft[]> {
+  const all = await new SideDrafts(rt.paths.stateDir).unsent(session)
+  return Promise.all(all.slice(0, MAX_DRAFTS_PER_SESSION).map((d) => shownDraft(rt, d)))
+}
+
+/** ADR-0163: what waits in the box of this side chat; one that cannot be read must not hide the chat. */
+export async function sideDraftOf(rt: Runtime, chat: string): Promise<SideDraft | undefined> {
+  const draft = await new SideDrafts(rt.paths.stateDir).get(chat).catch(() => undefined)
+  return draft && shownDraft(rt, draft)
+}
 
 export const readSideFile = (rt: Runtime, id: string, chat = '', at = 0, bytes = FILE_READ) =>
   new SideFiles(rt.paths.stateDir).part(id, chat, at, Math.min(Math.max(1, bytes), FILE_READ))
@@ -1634,34 +1862,39 @@ export async function sideModels(rt: Runtime, ref: string, signal?: AbortSignal)
     ...(await shownChoice(rt, a, await baseChoice(rt, a))),
   }
   if (a.kind === 'api') return { ...base, models: base.model ? [{ id: base.model }] : [] }
-  if (!answerer.listModels) return { ...base, models: answerer.models.map((id) => ({ id })) }
+  const { listModels } = answerer
+  const aliases = answerer.models.map((id) => ({ id }))
+  if (!listModels) return { ...base, models: aliases }
+  const none = (problem: string) =>
+    aliases.length ? { ...base, models: aliases } : { ...base, models: [], problem }
   const key = `${rt.paths.stateDir}\0${a.ref}`
   const hit = modelsMemo.get(key)
   if (hit && Date.now() - hit.at < MODELS_FRESH_MS) return { ...base, models: hit.models }
-  if (!(await which(f.bin, rt.env)))
-    return { ...base, models: [], problem: `${f.title} is not installed; install it: ${installHint(f)}` }
-  const env = accountEnv(f, a, rt.env)
+  if (!(await which(f.bin, rt.env))) return none(`${f.title} is not installed; install it: ${installHint(f)}`)
+  const env = { ...accountEnv(f, a, rt.env), ...listModels.env }
   for (const k of Object.keys(env)) if (INHERITED.test(k)) delete env[k]
   const cwd = await runFolder(rt)
-  const args = [...(a.isMain ? [] : (f.selectArgs?.(a) ?? [])), ...answerer.listModels.args]
+  const args = [...(a.isMain ? [] : (f.selectArgs?.(a) ?? [])), ...listModels.args]
   const out = await new Promise<string | undefined>((resolve) => {
-    execFile(
+    const child = execFile(
       f.bin,
       args,
-      { cwd, env: env as NodeJS.ProcessEnv, timeout: 15_000, signal, maxBuffer: 32 * 1024 * 1024 },
+      {
+        cwd,
+        env: env as NodeJS.ProcessEnv,
+        timeout: listModels.timeoutMs ?? 15_000,
+        signal,
+        maxBuffer: 32 * 1024 * 1024,
+      },
       (err, stdout) => resolve(err ? undefined : stdout),
     )
+    if (listModels.input !== undefined) child.stdin?.on('error', () => {}).end(listModels.input)
   })
   let models: SideModel[] = []
   try {
-    if (out) models = answerer.listModels.parse(out).filter((m) => MODEL_NAME.test(m.id))
+    if (out) models = listModels.parse(out).filter((m) => MODEL_NAME.test(m.id))
   } catch {}
-  if (!models.length)
-    return {
-      ...base,
-      models,
-      problem: `${f.title} did not list its models; type a name, or leave it as it is`,
-    }
+  if (!models.length) return none(`${f.title} did not list its models; type a name, or leave it as it is`)
   modelsMemo.set(key, { at: Date.now(), models })
   return { ...base, models }
 }

@@ -53,3 +53,8 @@ A fork with a picture still reads the prompt cache: 211,024 tokens read, 4,144 w
 ## Revisit when
 
 Antigravity CLI takes pictures in `stream-json`, or `agy acp` was tried with every tool refused.
+
+## Amended 2026-12-30
+
+- **Decision 5**: a file can also be taken by its path inside the project, with `@` (ADR-0163). It is then known by that path.
+- **Decision 6**: a file never sent goes after a day unless a draft that is kept still names it (ADR-0163).

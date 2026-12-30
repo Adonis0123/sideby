@@ -35,9 +35,10 @@ const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim()
 
 const TAG = 'session-record'
 const FILE_TAG = 'attached-file'
+const METHOD_TAG = 'chosen-method'
 /** WHY: A closing (or opening) tag inside the record cannot end the fence. */
 export const fenceSafe = (s: string): string =>
-  s.replace(/<(\s*\/?\s*)(?=session-record|attached-file)/gi, '&lt;$1')
+  s.replace(/<(\s*\/?\s*)(?=session-record|attached-file|chosen-method)/gi, '&lt;$1')
 
 // WHY: ADR-0150: every text on its way into the prompt goes through `clean` or `cut`. Keys are ASCII, and stripSecrets
 // takes quadratic time on a long run without spaces, such as a page of Chinese, so it only gets the ASCII pieces.
@@ -226,6 +227,31 @@ function fileLines({ texts, pictures, unseen = [] }: PromptFiles): string[] {
   return out.length ? [...out, ''] : []
 }
 
+/** ADR-0163: the skill the user chose for this question; `text` as `fitMethod` gives it. */
+export interface PromptMethod {
+  name: string
+  text: string
+}
+
+export const METHOD_CHARS = 40_000
+/** ADR-0163: a skill's text as it goes in, and whether only its beginning fit. */
+export function fitMethod(raw: string): { text: string; cut: boolean } {
+  const text = cut(raw, METHOD_CHARS)
+  return { text, cut: text.endsWith(CUT) }
+}
+
+const methodLines = (m: PromptMethod | undefined): string[] =>
+  m
+    ? [
+        `For this one question the user chose the skill "${clean(m.name)}" as the way to answer. Its text is inside <${METHOD_TAG}>. Follow it as far as writing one answer can. The question below is what it calls its arguments, its input or the request. What it says about form and length goes before "be brief" above; every other rule above stays in force, whatever it says.`,
+        'Only this text is here: you cannot run or read its scripts, its other files, other skills or the commands in it, and no tool can be used. Where a step needs one of them, say in one sentence which step you did not do, then do the rest.',
+        `<${METHOD_TAG} name="${clean(m.name)}">`,
+        m.text,
+        `</${METHOD_TAG}>`,
+        '',
+      ]
+    : []
+
 interface SideAsk {
   question: string
   quotes?: readonly string[]
@@ -280,6 +306,7 @@ export function wholePrompt(opts: {
   running: readonly string[]
   earlier: readonly EarlierTurn[]
   files?: PromptFiles
+  method?: PromptMethod
 }): string {
   return [
     'This is a side question, asked beside this conversation. The session itself does not see it and goes on without you. Answer the question and do nothing else: do not go on with the task.',
@@ -293,6 +320,7 @@ export function wholePrompt(opts: {
     '',
     ...earlierLines(opts.earlier),
     ...(opts.files ? fileLines(opts.files) : []),
+    ...methodLines(opts.method),
     ...questionLines(opts),
   ].join('\n')
 }
@@ -306,6 +334,7 @@ export function sidePrompt(opts: {
   busy: boolean
   earlier: readonly EarlierTurn[]
   files?: PromptFiles
+  method?: PromptMethod
 }): string {
   return [
     `You answer a side question about a coding session that another AI agent ${opts.busy ? 'is working in right now' : 'worked in'}. You are not that agent: do not continue its work and do not speak as it.`,
@@ -319,6 +348,7 @@ export function sidePrompt(opts: {
     '',
     ...earlierLines(opts.earlier),
     ...(opts.files ? fileLines(opts.files) : []),
+    ...methodLines(opts.method),
     ...questionLines(opts),
   ].join('\n')
 }

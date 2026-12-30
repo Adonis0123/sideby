@@ -7,6 +7,7 @@ import type { SideImage } from '../families/sidechat.ts'
 import { UserError } from './errors.ts'
 import { openRegularFile, openWriteNoFollow, ownedFolder, readRegularFile } from './fs-safe.ts'
 import { takeFileLock } from './lock.ts'
+import { SideDrafts } from './sidechat-drafts.ts'
 
 export const MAX_FILES = 4
 export const MAX_IMAGE_BYTES = 4 * 1024 * 1024
@@ -62,7 +63,18 @@ export const fileName = (given: string): string => {
   const plain = basename(given.replaceAll('\\', '/'))
     .replace(/[\p{Cc}\p{Cf}"<>]/gu, ' ')
     .trim()
-  return [...plain].slice(0, 120).join('') || 'file'
+  return [...plain].slice(0, MAX_NAME).join('') || 'file'
+}
+
+const MAX_NAME = 120
+/**
+ * ADR-0163: `given` when it is a plain path inside a folder that `fileName` would keep part by part, else undefined. It
+ * ends up in the prompt and may come from a cloned repository.
+ */
+export function pathName(given: string): string | undefined {
+  const parts = given.split('/')
+  const plain = parts.every((p) => p !== '' && p !== '.' && p !== '..' && fileName(p) === p)
+  return plain && !/^(?:~|[a-z]:)/i.test(given) && [...given].length <= MAX_NAME ? given : undefined
 }
 
 export class SideFiles {
@@ -152,10 +164,14 @@ export class SideFiles {
     }
   }
 
-  /** ADR-0161: a file the user named, as the command line gives it. */
-  async take(id: string, source: string): Promise<SideFile> {
-    const name = fileName(source)
-    const r = await readRegularFile(source, { maxBytes: MAX_IMAGE_BYTES })
+  /** ADR-0161: a file the user named, as the command line gives it; ADR-0163: with `under`, one inside that folder, known as `name`. */
+  async take(
+    id: string,
+    source: string,
+    name = fileName(source),
+    under: { under?: string } = {},
+  ): Promise<SideFile> {
+    const r = await readRegularFile(source, { maxBytes: MAX_IMAGE_BYTES, ...under })
     if (!r.ok)
       throw r.reason === 'too-large'
         ? tooBig(name)
@@ -188,7 +204,7 @@ export class SideFiles {
   async look(given: readonly { id: string; name: string }[], chat = ''): Promise<SideFile[]> {
     return Promise.all(
       given.map(async (x) => {
-        const name = fileName(x.name)
+        const name = pathName(x.name) ?? fileName(x.name)
         const at = await this.find(x.id, chat)
         if (!at) throw gone(name)
         return this.judge(await this.bytes(at.path, name), x.id, name)
@@ -264,11 +280,16 @@ export class SideFiles {
   async sweep(there: (chat: string) => Promise<boolean>): Promise<void> {
     const dir = await this.folder(false)
     if (!dir) return
+    let waits: Promise<Set<string> | undefined> | undefined
     for (const n of await readdir(dir)) {
-      const chat = OWN.exec(n)?.[1]
+      const [, chat, id] = OWN.exec(n) ?? []
       const at = chat && (await stat(join(dir, n)).catch(() => undefined))
       if (!chat || !at || Date.now() - at.ctimeMs < STAGED_MS) continue
-      if (chat === 'new' || !(await there(chat))) await rm(join(dir, n), { force: true })
+      // WHY: ADR-0163: a file in a draft waits as long as the draft; when drafts cannot be read, nobody knows which those are.
+      waits ??= new SideDrafts(this.stateDir).files().catch(() => undefined)
+      const drafted = chat === 'new' ? await waits : undefined
+      const used = chat === 'new' ? !drafted || drafted.has(id!) : await there(chat)
+      if (!used) await rm(join(dir, n), { force: true })
     }
   }
 

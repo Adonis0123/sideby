@@ -220,6 +220,9 @@ test('the end of an old bridge leaves the answers of the new one alone', async (
     retryBridge: () => retried++,
   })
   await worker.request('sidechat.ask', { session: 's', question: 'why?' })
+  const stage = { chat: 'c1', turn: 't1', n: 1, at: 0, text: '', stage: 'thinking' }
+  tell({ event: 'sidechat.progress', ...stage })
+  assert.deepEqual(worker.posts.find((p) => p.event === 'sidechat.progress').payload, stage)
   const lost = () => worker.posts.filter((p) => p.event === 'sidechat.lost').map((p) => p.payload)
   tell({ event: 'bridge.ended', bridge: 1 })
   await worker.request('sidechat.list', { again: true })
@@ -246,6 +249,7 @@ test('what a question and a refusal carry goes through the worker whole', async 
     remember: false,
     expect: { service: 'claude' },
     files,
+    skills: [{ name: 'plan' }],
   }
   const got = await worker.request('sidechat.ask', { chat: 'c1', question: 'why?', ...choice })
   assert.equal(got.command, 'sideby login claude:work')
@@ -265,6 +269,10 @@ test('what a question and a refusal carry goes through the worker whole', async 
     ['choose', { for: 'claude:work', follow: true }],
     ['attach', { id: 'f1', at: 45_000, data: 'QQ==', name: 'a.png', last: true }],
     ['attach', { id: 'f1', drop: true }],
+    ['attach', { path: 'src/a.ts', session: 's', sessionAccount: 'claude:work' }],
+    ['skills', { session: 's', sessionAccount: 'claude:work' }],
+    ['files', { session: 's', sessionAccount: 'claude:work', q: 'a' }],
+    ['draft', { id: 'd1', session: 's', sessionAccount: 'claude:work', question: 'so', files, skills: [] }],
   ]
   for (const [name, params] of sent) await worker.request(`sidechat.${name}`, params)
   assert.deepEqual(

@@ -18,6 +18,11 @@
 //    `remove` those nobody answers from any more, and `sweep` what a crash left. A prompt is
 //    `prompts/<id>.<turn>.<pid>.txt` (`.json` with pictures); while that process runs, or cannot be looked at, it is still needed.
 // 7. Only names sideby writes itself (`ownFile`) are ever deleted; anything else in these folders is somebody else's.
+// 8. `drafts/<id>.json` (ADR-0163, `sidechat-drafts.ts`) is a question typed and not sent. Its id is its chat's, or its
+//    own for a side chat not asked yet; nothing of it is in a chat's file. It is written and removed only under
+//    `drafts/<id>.lock`, and a chat's only while that chat is there, looked at in the same hold; `remove` takes it once
+//    the chat's file is gone, so none is left behind. That lock may be taken inside a chat's, never the other way round.
+//    One that cannot be read is an error, nothing is written over it, and files still waiting to be sent stay.
 import { randomBytes } from 'node:crypto'
 import { lstat, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -25,6 +30,7 @@ import { UserError } from './errors.ts'
 import { ownedFolder, readRegularFile, writeFileAtomic } from './fs-safe.ts'
 import { isPlainObject } from './leaf-util.ts'
 import { processAlive, takeFileLock } from './lock.ts'
+import { SideDrafts, type StoredDraft, unreadable } from './sidechat-drafts.ts'
 import { type SideFile, SideFiles } from './sidechat-files.ts'
 
 export type SideTurnStatus = 'answering' | 'done' | 'stopped' | 'failed'
@@ -52,6 +58,8 @@ export interface SideTurn {
   unseen?: string[]
   /** ADR-0161: names of text files of which only the beginning fit. */
   cut?: string[]
+  /** ADR-0163: the skill the user chose for this question; `cut` when only its beginning went in. Never its text. */
+  skills?: { name: string; cut?: true }[]
   askedAt: string
   account: string
   accountLabel: string
@@ -74,6 +82,8 @@ export interface SideTurn {
     url?: string
     /** WHY: ADR-0150: with `cannot-answer`: what would answer now, when that is no longer what the user saw. */
     choice?: SideChoice
+    /** ADR-0163: with `whole-failed`: a tool was not refused or the hooks did not report, whatever was asked. */
+    broke?: true
   }
 }
 
@@ -135,6 +145,7 @@ type Shape = Record<string, unknown>
 const text = (v: unknown): v is string => typeof v === 'string'
 const named = (v: unknown): boolean => text(v) && v !== ''
 const optional = (v: unknown, is: (v: unknown) => boolean): boolean => v === undefined || is(v)
+const isTrue = (v: unknown): boolean => v === true
 const count = (v: unknown): boolean => typeof v === 'number' && Number.isFinite(v)
 const time = (v: unknown): boolean => text(v) && !Number.isNaN(Date.parse(v))
 const pidOf = (v: unknown): boolean => Number.isInteger(v) && (v as number) > 0
@@ -156,6 +167,11 @@ const isTurn = (v: unknown): v is SideTurn =>
         x,
         (f) =>
           Array.isArray(f) && f.every((y) => shape(y, { id: named, name: text, type: named, size: count })),
+      ),
+    skills: (x) =>
+      optional(
+        x,
+        (s) => Array.isArray(s) && s.every((y) => shape(y, { name: named, cut: (c) => optional(c, isTrue) })),
       ),
     askedAt: time,
     account: named,
@@ -187,6 +203,7 @@ const isTurn = (v: unknown): v is SideTurn =>
           message: text,
           command: (c) => optional(c, text),
           url: (u) => optional(u, text),
+          broke: (b) => optional(b, isTrue),
           choice: (c) =>
             optional(c, (s) =>
               shape(s, {
@@ -272,12 +289,6 @@ export const INTERRUPTED = {
   code: 'interrupted',
   message: 'The answer was cut off because sideby or Orca closed; ask the question again.',
 }
-
-const unreadable = (what: string): UserError =>
-  new UserError(
-    `sideby could not read what it saved for side chats (${what}), so it changed nothing. Try again in a moment; if it stays so, check the files in sidechat in sideby's state folder`,
-    { code: 'unreadable' },
-  )
 
 const missing = (err: unknown): boolean =>
   ['ENOENT', 'ENOTDIR'].includes((err as NodeJS.ErrnoException)?.code ?? '')
@@ -562,6 +573,7 @@ export class SidechatStore {
       await Promise.all(files.map((n) => rm(join(dir, n), { force: true })))
       await this.dropPrompts(id)
       await new SideFiles(this.stateDir).drop({ chat: id })
+      await this.dropDraft(id).catch(() => {})
       return chat
     })
   }
@@ -614,6 +626,7 @@ export class SidechatStore {
   /** WHY: ADR-0150: an answering process that died leaves its files; a day later nobody waits for them. */
   private async sweep(): Promise<void> {
     await this.dropPrompts().catch(() => {})
+    await this.sweepDrafts().catch(() => {})
     const dir = await this.folder('chats', false)
     if (!dir) return
     await new SideFiles(this.stateDir).sweep((id) => exists(join(dir, `${id}.json`))).catch(() => {})
@@ -631,6 +644,55 @@ export class SidechatStore {
         if (!used) await rm(join(dir, name), { force: true })
       }).catch(() => {})
     }
+  }
+
+  private async draftLocked<T>(id: string, fn: (drafts: SideDrafts) => Promise<T>): Promise<T> {
+    const drafts = new SideDrafts(this.stateDir)
+    const dir = (await drafts.folder(true))!
+    return this.locked(join(dir, `${id}.lock`), () => fn(drafts))
+  }
+
+  private async chatThere(id: string): Promise<boolean> {
+    const dir = await this.folder('chats', false)
+    return Boolean(dir) && exists(join(dir!, `${id}.json`))
+  }
+
+  private async dropDraft(id: string, when: (drafts: SideDrafts) => Promise<boolean> = async () => true) {
+    // WHY: a look first: who removes a chat that never had a draft leaves no folder behind.
+    if ((await new SideDrafts(this.stateDir).changed(id)) === undefined) return
+    await this.draftLocked(id, async (drafts) => {
+      if (await when(drafts)) await drafts.drop(id)
+    })
+  }
+
+  /** ADR-0163: false when its chat is gone, and then nothing is written. */
+  async saveDraft(draft: StoredDraft): Promise<boolean> {
+    const saved = await this.draftLocked(draft.id, async (drafts) => {
+      if (draft.chat && !(await this.chatThere(draft.id))) return undefined
+      const first = !(await drafts.get(draft.id))
+      await drafts.put(draft)
+      return { first }
+    })
+    if (saved?.first) await this.sweepDrafts(draft.session).catch(() => {})
+    return Boolean(saved)
+  }
+
+  clearDraft(id: string): Promise<void> {
+    return this.dropDraft(id, async (drafts) => {
+      await drafts.get(id)
+      return true
+    })
+  }
+
+  /** ADR-0163: judged first and looked at again in the lock, so one that was changed meanwhile stays. */
+  private async sweepDrafts(session?: StoredDraft['session']): Promise<void> {
+    const drafts = new SideDrafts(this.stateDir)
+    await drafts.dropLeft()
+    for (const { id, at } of await drafts.over(session))
+      await this.dropDraft(id, async (d) => (await d.changed(id)) === at).catch(() => {})
+    for (const id of await drafts.ofChats())
+      if (!(await this.chatThere(id)))
+        await this.dropDraft(id, async () => !(await this.chatThere(id))).catch(() => {})
   }
 
   private async prefsFile(create: boolean): Promise<string | null> {

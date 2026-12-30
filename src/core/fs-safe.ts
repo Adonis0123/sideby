@@ -203,6 +203,8 @@ export type OpenRegularFileResult =
 
 export interface ReadRegularFileOptions extends OpenRegularFileOptions {
   maxBytes: number
+  /** The file must lie in this folder with no link on the way, as `openRegularFileUnder` checks it. */
+  under?: string
 }
 
 export type ReadRegularFileResult<T> =
@@ -311,7 +313,9 @@ export async function readRegularFile(
   path: string,
   opts: ReadRegularFileOptions & { encoding?: 'utf8' },
 ): Promise<ReadRegularFileResult<string | Buffer>> {
-  const opened = await openRegularFile(path, opts)
+  const opened = await (opts.under === undefined
+    ? openRegularFile(path, opts)
+    : openRegularFileUnder(opts.under, path, opts))
   if (!opened.ok) return opened
   const { handle, stat: st } = opened
   try {

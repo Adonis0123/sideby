@@ -207,15 +207,15 @@ it('bridge events join the text of an answer, keep its order over a rewrite, and
   const base = { id: 't', question: 'q', askedAt: '', account: 'x', accountLabel: 'x' }
   side.on({ type: 'end', chat: 'c', turn: { ...base, status: 'done', answer: 'new' } })
   await new Promise((r) => setTimeout(r, 130))
-  assert.equal(got.length, 2)
+  assert.equal(got.length, 3, 'the first piece goes out at once (spec §3.64 item 23)')
   let text = ''
   for (const e of got as unknown as { at: number; text: string }[]) text = text.slice(0, e.at) + e.text
   assert.equal(text, 'new')
   assert.deepEqual(
     got.map((e) => (e as unknown as { n: number }).n),
-    [1, 2],
+    [1, 2, 3],
   )
-  assert.deepEqual((got[1] as unknown as { end: { length: number; status: string } }).end.length, 3)
+  assert.deepEqual((got[2] as unknown as { end: { length: number; status: string } }).end.length, 3)
   side.close()
 })
 

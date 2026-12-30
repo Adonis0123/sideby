@@ -300,8 +300,8 @@ Examples:
 Exit: 0 delivered, not confirmed, or kept for pasting; 1 no such running session, several to choose from, or a screenshot sideby
 refuses; 2 malformed command line.`,
   sidechat: `sideby sidechat ask <session> "<question>"|- [--account <a>] [--model <m>] [--effort <e>]
-                           [--read whole|part] [--quote "<text>"]... [--file <path>]... [--follow]
-                           [--session-account <a>] [--json]
+                           [--read whole|part] [--quote "<text>"]... [--file <path>]... [--skill <name>]
+                           [--follow] [--session-account <a>] [--json]
        sideby sidechat ask --chat <chat> "<question>"|-
        sideby sidechat list [--session <session>] | show <chat> | stop <chat> [--turn <id>]
        sideby sidechat remove <chat> [--rev <n>] [--yes]
@@ -332,18 +332,23 @@ possible now.
 --quote gives text the question is about, beside it; up to 4, each of at most 1,000 characters.
 --file attaches a picture (PNG, JPEG, GIF, WebP, up to 4 MB) or a text file (up to 200 KB), up to 4; a follow-up still
 sees them. Antigravity CLI takes no pictures. sideby keeps a copy with the side chat and deletes it with it.
+--skill answers this one question in the way a skill of the session's own tool describes, by its name
+(\`sideby skills list --account <a> --dir <folder>\` lists them). Only the text of its SKILL.md goes in, up to 40,000
+characters: nothing of it runs, and the answer says which step it could not do. A follow-up starts without it.
 keep saves a conclusion of a side chat for a session to read: the answers you name with --turn (the last one without
 it), or your own text. A side chat has one. To replace or delete it, or the side chat with it, add the --rev the
 preview gives: when it changed since, nothing is done. sideby sends it nowhere: tell the session to run
 \`sideby sidechat take <chat>\`. take gives the text once, then says when it was taken; --again gives it once more.
 Without a chat, take finds what was kept from side chats about the session that runs it.
 An API account always uses the model in its own settings, so it takes no --model and --effort.
-With --json, ask prints one JSON object per line: start, delta (\`at\` is where its text begins in the answer), end.
+With --json, ask prints one JSON object per line: start, delta (\`at\` is where its text begins in the answer; with a
+\`stage\`, waiting or thinking, there is no text yet), end.
 
 Examples:
   sideby sidechat ask 61230c3d "what is it doing now, in plain words?"
   sideby sidechat ask 61230c3d "why did it change the config?" --account codex:team
   sideby sidechat ask 61230c3d "is this error from its change?" --file screenshot.png
+  sideby sidechat ask 61230c3d "is the plan sound?" --skill review-plan
   sideby sidechat use --session-account claude:work --account claude:work --model haiku
   sideby sidechat keep 5ade0c4a00000001 --yes
 Exit: 0 answered or done; 1 no answer (the message says what to do next); 2 malformed command line; 10 shown, waits
@@ -1005,6 +1010,7 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
       'family',
       'quote',
       'file',
+      'skill',
       'read',
       'rev',
     ],

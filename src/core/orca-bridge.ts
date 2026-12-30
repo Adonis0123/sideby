@@ -6,6 +6,7 @@ import { extname, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { Readable, Writable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
+import type { SideStage } from '../families/sidechat.ts'
 import { createRuntime, type Runtime } from '../runtime.ts'
 import type { Env } from '../types.ts'
 import { withResolvedHandoffs } from './handoff-title-lookup.ts'
@@ -47,6 +48,7 @@ import { markSeen } from './session-seen.ts'
 import {
   askSide,
   attachSide,
+  attachSidePath,
   captureSide,
   chooseSide,
   closeSide,
@@ -54,11 +56,17 @@ import {
   getSide,
   keepSide,
   listSide,
+  listSideDrafts,
   readSideFile,
   removeSide,
+  type SideDraftInput,
   type SideEvent,
+  saveSideDraft,
   sideAccounts,
+  sideDraftOf,
   sideModels,
+  sideSessionFiles,
+  sideSessionSkills,
   stopSide,
 } from './sidechat.ts'
 import type { SideChat, SideTurn } from './sidechat-store.ts'
@@ -91,6 +99,7 @@ const TOOL_SCAN_MAX_MS = 120_000
 const ORCA_QUOTA_REFRESH_COOLDOWN_MS = 30_000
 // WHY: Orca forwards at most 200 posts per 10 s to a panel; side answers take half of that at most, all together (ADR-0150).
 const SIDE_TICK_MS = 100
+const SIDE_SECOND_MS = 40
 const SIDE_MAX_EVENTS = 100
 const SIDE_WINDOW_MS = 10_000
 const SIDE_MAX_TEXT = 60_000
@@ -261,57 +270,81 @@ interface SidePending {
   turn: string
   at: number
   text: string
+  stage?: SideStage
   end?: SideTurn
 }
 
-/** ADR-0150: joins the text of every side answer into few `sidechat.progress` events; an answer's end is never dropped. */
+/** ADR-0150: numbers the events of one answer, so a panel that lost one knows it, whatever the lengths say. */
+interface SideLine {
+  n: number
+  texts: number
+  due: number
+}
+
+/**
+ * ADR-0150: joins the text of every side answer into few `sidechat.progress` events; an answer's end is never dropped.
+ * Spec §3.64 item 23: what comes up to an answer's first text goes out at once, the next piece soon after it.
+ */
 export function sideEvents(
   emit: (ev: BridgeEvent) => void,
   now: () => number = Date.now,
   later: (fn: () => void, ms: number) => { unref?: () => void } = setTimeout,
 ) {
   const pending = new Map<string, SidePending>()
-  // WHY: ADR-0150: numbers the events of one answer, so a panel that lost one knows it, whatever the lengths say.
-  const counts = new Map<string, number>()
+  const lines = new Map<string, SideLine>()
   let sent: number[] = []
-  let timer: { unref?: () => void } | undefined
-  let nextAt = 0
+  let timer: { at: number; it: { unref?: () => void } } | undefined
   const flush = () => {
-    timer = undefined
     const t = now()
     sent = sent.filter((x) => t - x < SIDE_WINDOW_MS)
-    const before = sent.length
     for (const [key, p] of pending) {
+      const line = lines.get(key)!
       if (sent.length >= SIDE_MAX_EVENTS) break
+      if (line.due > t) continue
       const text = p.text.slice(0, SIDE_MAX_TEXT)
       const rest = p.text.slice(SIDE_MAX_TEXT)
       const last = !rest && p.end
-      const n = (counts.get(key) ?? 0) + 1
-      if (last) counts.delete(key)
-      else counts.set(key, n)
+      if (last) lines.delete(key)
       emit({
         event: 'sidechat.progress',
         chat: p.chat,
         turn: p.turn,
-        n,
+        n: ++line.n,
         at: p.at,
         text,
+        ...(p.stage && !last && !text ? { stage: p.stage } : {}),
         ...(last ? { end: { ...last, answer: undefined, length: last.answer.length } } : {}),
       })
       sent.push(t)
+      // WHY: ADR-0150: answers share the budget, so the wait grows with how many there are; none stands still while
+      // another uses the events up (two answers at once paused for 2 to 5 s).
+      if (text) line.due = t + (line.texts++ ? SIDE_TICK_MS * Math.max(1, lines.size) : SIDE_SECOND_MS)
       if (rest) {
         p.at += text.length
         p.text = rest
       } else pending.delete(key)
     }
-    // WHY: ADR-0150: answers share the budget, so the wait grows with how many were sent; none stands still while
-    // another uses the events up (two answers at once paused for 2 to 5 s).
-    nextAt = t + SIDE_TICK_MS * Math.max(1, sent.length - before)
-    if (pending.size) plan()
+    plan()
   }
   const plan = () => {
-    timer ??= later(flush, Math.max(SIDE_TICK_MS, nextAt - now()))
-    timer.unref?.()
+    if (!pending.size) return
+    const free = sent.length < SIDE_MAX_EVENTS ? 0 : sent[0]! + SIDE_WINDOW_MS
+    const at = Math.max(free, Math.min(...[...pending.keys()].map((k) => lines.get(k)!.due)))
+    if (timer && timer.at <= at) return
+    clearTimeout(timer?.it as NodeJS.Timeout | undefined)
+    const mine = {
+      at,
+      it: later(
+        () => {
+          if (timer !== mine) return
+          timer = undefined
+          flush()
+        },
+        Math.max(1, at - now()),
+      ),
+    }
+    timer = mine
+    mine.it.unref?.()
   }
   return {
     on(ev: SideEvent) {
@@ -320,15 +353,21 @@ export function sideEvents(
       const key = `${ev.chat} ${turn}`
       const at = ev.type === 'delta' ? ev.at : ev.turn.answer.length
       const p = pending.get(key) ?? { chat: ev.chat, turn, at, text: '' }
-      if (ev.type === 'delta') {
+      const line = lines.get(key) ?? { n: 0, texts: 0, due: 0 }
+      lines.set(key, line)
+      if (ev.type === 'end') p.end = ev.turn
+      else if (ev.stage) p.stage = ev.stage
+      else {
         if (ev.at < p.at) p.at = ev.at
         p.text = p.text.slice(0, ev.at - p.at) + ev.text
-      } else p.end = ev.turn
+      }
       pending.set(key, p)
-      plan()
+      if (line.due <= now()) flush()
+      else plan()
     },
     close() {
-      clearTimeout(timer as NodeJS.Timeout | undefined)
+      clearTimeout(timer?.it as NodeJS.Timeout | undefined)
+      timer = undefined
       pending.clear()
     },
   }
@@ -410,6 +449,16 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
     await asking
     if (life !== quotaLife) return { cooledDown: true }
     return { cooledDown: false, at: new Date(quotaAskedAt.get(family) ?? nowFn()).toISOString() }
+  }
+
+  const sideLive = () => {
+    const live = shown?.listed.sessions ?? liveCache.listed?.sessions
+    return live ? { live } : {}
+  }
+  const sideAbout = (params: Record<string, unknown>) => {
+    const [session, sessionAccount] = [str(params, 'session'), str(params, 'sessionAccount')]
+    if (!session || !sessionAccount) throw new Error('"session" and "sessionAccount" are required')
+    return { session, sessionAccount }
   }
 
   function recordLive(listed: LiveSessionsResult): Set<string> {
@@ -1127,12 +1176,15 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
             ...(params.quotes == null ? {} : { quotes: params.quotes as string[] }),
             ...(params.follow === true ? { follow: true } : {}),
             ...(params.files == null ? {} : { files: params.files as { id: string; name: string }[] }),
+            ...(params.skills == null ? {} : { skills: params.skills as { name: string }[] }),
             ...(params.expect ? { expect: params.expect } : {}),
           },
           side.on,
           { ...(known ? { live: known } : {}), ...(signal ? { signal } : {}) },
         )
-        return { chat: { ...chat, turns: undefined, questions: chat.turns.length }, turn }
+        // ADR-0163: what comes after this is a `stage` of `sidechat.progress`, once the Host shows it.
+        const stage: SideStage = 'starting'
+        return { chat: { ...chat, turns: undefined, questions: chat.turns.length }, turn, stage }
       }
 
       // ADR-0161: who answers is kept when it is chosen; a file comes in pieces that fit Orca's 64 KiB.
@@ -1154,6 +1206,8 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
       case 'sidechat.attach': {
         const id = str(params, 'id')
         if (params.drop === true) return detachSide(rt, id ?? '').then(() => ({ dropped: true }))
+        const path = str(params, 'path')
+        if (path) return attachSidePath(rt, { ...sideAbout(params), path }, sideLive())
         return attachSide(rt, {
           ...(id ? { id } : {}),
           at: typeof params.at === 'number' ? params.at : 0,
@@ -1161,6 +1215,25 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
           name: str(params, 'name') ?? '',
           last: params.last === true,
         })
+      }
+
+      // ADR-0163: what can be chosen for a question about this session; both only read.
+      case 'sidechat.skills':
+        return sideSessionSkills(rt, sideAbout(params), sideLive())
+
+      case 'sidechat.files': {
+        const q = str(params, 'q')
+        return sideSessionFiles(rt, { ...sideAbout(params), ...(q ? { q } : {}) }, sideLive())
+      }
+
+      // ADR-0163: a question typed and not sent; with nothing in it what was kept goes.
+      case 'sidechat.draft': {
+        const { id, chat, session, sessionAccount, question, quotes, files, skills } = params
+        const given = { id, chat, session, sessionAccount, question: question ?? '', quotes, files, skills }
+        return saveSideDraft(
+          rt,
+          Object.fromEntries(Object.entries(given).filter(([, v]) => v != null)) as unknown as SideDraftInput,
+        )
       }
 
       case 'sidechat.capture':
@@ -1178,8 +1251,13 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
         const [account, sessionId] = [str(params, 'account'), str(params, 'sessionId')]
         if (Boolean(account) !== Boolean(sessionId))
           throw new Error('Give both "account" and "sessionId", or neither for every side chat')
-        const chats = await listSide(rt, account && sessionId ? { account, sessionId } : undefined)
+        const session = account && sessionId ? { account, sessionId } : undefined
+        const [chats, drafts] = await Promise.all([
+          listSide(rt, session),
+          session && listSideDrafts(rt, session),
+        ])
         return {
+          ...(drafts ? { drafts } : {}),
           chats: chats.map(({ turns, kept, ...c }) => ({
             ...c,
             // WHY: a list of every chat must stay inside Orca's frame limit; `show` brings the text.
@@ -1191,8 +1269,11 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
         }
       }
 
-      case 'sidechat.show':
-        return { chat: trimSide(await getSide(rt, str(params, 'chat') ?? '')) }
+      case 'sidechat.show': {
+        const chat = await getSide(rt, str(params, 'chat') ?? '')
+        const draft = await sideDraftOf(rt, chat.id)
+        return { chat: trimSide(chat), ...(draft ? { draft } : {}) }
+      }
 
       case 'sidechat.stop': {
         const r = await stopSide(rt, str(params, 'chat') ?? '', str(params, 'turn'))

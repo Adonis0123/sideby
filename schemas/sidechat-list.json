@@ -135,6 +135,26 @@
                   },
                   "description": "Text files of which this answer saw only the beginning."
                 },
+                "skills": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "name"
+                    ],
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "cut": {
+                        "type": "boolean",
+                        "const": true,
+                        "description": "Only the beginning of its text was used."
+                      }
+                    }
+                  },
+                  "description": "The skill the user chose for this question."
+                },
                 "askedAt": {
                   "type": "string"
                 },
@@ -303,6 +323,11 @@
                         }
                       },
                       "description": "With `cannot-answer`: what would answer now, after it changed."
+                    },
+                    "broke": {
+                      "type": "boolean",
+                      "const": true,
+                      "description": "With `whole-failed`: sideby ended the run because a tool was not refused."
                     }
                   }
                 }

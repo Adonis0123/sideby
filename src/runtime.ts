@@ -80,7 +80,13 @@ import type { DesktopPresenceProbe } from './core/desktop-presence.ts'
 import { disabledLaunchError, isAccountDisabled, isFamilyDisabled } from './core/disabled.ts'
 import { applyFixes, type DoctorReport, runDoctor } from './core/doctor.ts'
 import { hostSettingsFile } from './core/edit-settings.ts'
-import { DECIDED_BY_ENV, decidedByMark, readNetworkGuard, type TraceFetcher } from './core/egress.ts'
+import {
+  DECIDED_BY_ENV,
+  decidedByMark,
+  fetchTrace,
+  readNetworkGuard,
+  type TraceFetcher,
+} from './core/egress.ts'
 import { UserError } from './core/errors.ts'
 import { persistedMemos } from './core/file-memo.ts'
 import {
@@ -163,6 +169,8 @@ import {
 } from './core/merge.ts'
 import {
   codexNetworkTrustLine,
+  type EgressAhead,
+  egressAhead,
   guardLaunch,
   guardOn,
   ipChangedLine,
@@ -672,11 +680,18 @@ export interface Runtime {
        * no configured arguments, mods or session hooks. Network Guard still decides whether it may start.
        */
       sideAnswer?: boolean
+      /** WHY: spec §3.64 item 23: what `egressAhead` gave for this Account. */
+      egress?: EgressAhead
       ignoreNetwork?: boolean
       unattended?: boolean
       replaceIfRemoved?: boolean
     },
   ): Promise<PreparedLaunch>
+  /**
+   * WHY: spec §3.64 item 23, internal: begins Network Guard's check for a Launch of this Account that is prepared next, while the caller
+   * gets ready. It decides nothing: `prepareLaunch` does, with the same one request.
+   */
+  egressAhead(ref: string): EgressAhead
   /** Network Guard's state (spec §3.35): the cached result per address, or with `check` one request per address. */
   networkStatus(opts?: { check?: boolean }): Promise<NetworkOverview>
   /** Offline route, TCP listener and cached Guard diagnosis; never sends a trace. */
@@ -1316,13 +1331,19 @@ export async function createRuntime(
    * Network Guard on a prepared Launch (spec §3.35): refuses it (a UserError) when the Egress is wrong or cannot be
    * told, and for a session (`hooks`) adds the variables its hooks read and returns the hooks that keep checking.
    */
-  const guardPrepared = async (p: PreparedLaunch, hooks: boolean): Promise<SessionHookPart | null> => {
+  const guardPrepared = async (
+    p: PreparedLaunch,
+    hooks: boolean,
+    ahead?: EgressAhead,
+  ): Promise<SessionHookPart | null> => {
+    await ahead?.ended
+    const fetcher = ahead?.fetcher ?? opts.network?.fetcher
     const g = await guardLaunch({
       account: p.account,
       env: p.env,
       stateDir: paths.stateDir,
       ...(p.env.SIDEBY_LABEL ? { label: p.env.SIDEBY_LABEL } : {}),
-      ...(opts.network?.fetcher ? { fetcher: opts.network.fetcher } : {}),
+      ...(fetcher ? { fetcher } : {}),
       ...(opts.network?.print ? { print: opts.network.print } : {}),
       now,
     })
@@ -1579,10 +1600,16 @@ export async function createRuntime(
   const sessionReady = async (
     p: PreparedLaunch,
     session: boolean,
-    o: { ignoreNetwork?: boolean; unattended?: boolean; skillScopes?: boolean; skipMemory?: boolean },
+    o: {
+      ignoreNetwork?: boolean
+      egress?: EgressAhead
+      unattended?: boolean
+      skillScopes?: boolean
+      skipMemory?: boolean
+    },
   ): Promise<void> => {
     const parts: (SessionHookPart | null)[] = []
-    if (!o.ignoreNetwork) parts.push(await guardPrepared(p, session))
+    if (!o.ignoreNetwork) parts.push(await guardPrepared(p, session, o.egress))
     if (session) parts.push(await unattendedPrepared(p, Boolean(o.unattended)))
     if (session) parts.push(progressPrepared(p))
     // Last, ADR-0106: their file names say which Project's folder and which hidden skills they hold.
@@ -3267,6 +3294,20 @@ export async function createRuntime(
       ).catch(() => {})
       return out
     },
+    egressAhead(ref) {
+      return egressAhead(opts.network?.fetcher ?? fetchTrace, async (fetcher) => {
+        const a = await rt.resolve(ref)
+        if (isAccountDisabled(a, config.disabled)) return
+        await guardLaunch({
+          account: a,
+          env: accountEnv(familyOf(a.family), a, env),
+          stateDir: paths.stateDir,
+          fetcher,
+          ...(opts.network?.print ? { print: opts.network.print } : {}),
+          now,
+        })
+      })
+    },
     async prepareLaunch(ref, userArgs, command, opts = {}) {
       // A Handoff chain can run for hours: an Account's arguments changed meanwhile apply to its next start.
       const fresh = await loadConfig(paths.configFile).catch(() => null)
@@ -3350,7 +3391,7 @@ export async function createRuntime(
           baseEnv: env,
           bus,
         })
-        await sessionReady(p, false, {})
+        await sessionReady(p, false, opts.egress ? { egress: opts.egress } : {})
         return p
       }
       const p = await prepareLaunch({

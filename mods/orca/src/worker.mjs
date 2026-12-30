@@ -3837,14 +3837,15 @@ export default function activate(orca) {
       if (lost.length) orca.panels.post('sidechat.lost', { chats: lost })
       return
     }
-    const { chat, turn, n, at, text, end } = ev
+    const { chat, turn, n, at, text, stage, end } = ev
     if (end) {
       if (sideAnswers.get(chat)?.turn === turn) sideAnswers.delete(chat)
       // WHY: a short answer can end before the reply that names its turn is handled.
       else sideEnded.add(turn)
       if (sideEnded.size > 50) sideEnded.delete(sideEnded.values().next().value)
     }
-    orca.panels.post('sidechat.progress', { chat, turn, n, at, text, ...(end ? { end } : {}) })
+    const more = { ...(stage ? { stage } : {}), ...(end ? { end } : {}) }
+    orca.panels.post('sidechat.progress', { chat, turn, n, at, text, ...more })
   }
 
   const unsubBridge = deps.onBridgeEvent((ev) => {
@@ -4410,6 +4411,7 @@ export default function activate(orca) {
       ...(input?.expect ? { expect: input.expect } : {}),
       ...(input?.quotes === undefined ? {} : { quotes: input.quotes }),
       ...(input?.files === undefined ? {} : { files: input.files }),
+      ...(input?.skills === undefined ? {} : { skills: input.skills }),
     }).finally(() => sideAsks--)
     if (res.ok && !sideEnded.delete(res.turn.id))
       sideAnswers.set(res.chat.id, { turn: res.turn.id, bridge: res.bridge })
@@ -4421,8 +4423,23 @@ export default function activate(orca) {
     return side('choose', { for: about, follow, account, model, effort, read })
   })
   orca.panels.handle('sidechat.attach', async (input) => {
-    const { id, at, data, name, last, drop } = input ?? {}
-    return side('attach', { id, at, data, name, last, drop })
+    const { id, at, data, name, last, drop, path, session, sessionAccount } = input ?? {}
+    // ADR-0163: a file of the project by its path; an older sideby answers `old` to the list, so none gets here then.
+    const given = path === undefined ? { id, at, data, name, last, drop } : { path, session, sessionAccount }
+    return side('attach', given)
+  })
+  orca.panels.handle('sidechat.skills', async (input) => {
+    const { session, sessionAccount } = input ?? {}
+    return side('skills', { session, sessionAccount })
+  })
+  orca.panels.handle('sidechat.files', async (input) => {
+    const { session, sessionAccount, q } = input ?? {}
+    return side('files', { session, sessionAccount, q })
+  })
+  orca.panels.handle('sidechat.draft', async (input) => {
+    if (sideHuge(input?.question, input?.quotes)) return { ok: false, code: 'draft-too-long' }
+    const { id, chat, session, sessionAccount, question, quotes, files, skills } = input ?? {}
+    return side('draft', { id, chat, session, sessionAccount, question, quotes, files, skills })
   })
   orca.panels.handle('sidechat.file', async (input) => {
     const { id, chat, at } = input ?? {}
