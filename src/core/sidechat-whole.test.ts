@@ -1115,13 +1115,21 @@ it('an answer with tools may do no more than its session, now and at its start, 
         const wait = await t.until(
           () => asks() > n && t.said.flatMap((e) => (e.type === 'ask' && e.ask ? [e.ask] : [])).at(-1),
         )
+        if (!i) {
+          // WHY: a wait still open is counted up to when it is read, so a panel opened now shows the right time.
+          skew = 2_000
+          const open = (await getSide(t.rt, slow.chat.id)).turns.at(-1)!.waitedMs!
+          assert.ok(open >= 1_900 && open <= 2_900, `${open}`)
+        }
         await act({ chat: slow.chat.id, turn: slow.turn.id, ask: wait.id, allow: true })
         broken = undefined
         const { behavior } = (await t.until(() => t.sent[0])).response.response
         assert.equal(behavior, decided, `scene ${i}`)
         skew = 0
         ok()
-        await slow.done
+        // WHY: here the clock of the computer jumps by seconds and back; how long something took does not.
+        const { waitedMs = 0, totalMs } = await slow.done
+        assert.ok(waitedMs >= 0 && waitedMs <= totalMs! && totalMs! < 3_000, `${waitedMs} of ${totalMs}`)
         t.sent.length = 0
       }
     } finally {

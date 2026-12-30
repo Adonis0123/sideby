@@ -830,6 +830,8 @@ export async function askSide(
   deps: SideDeps = {},
 ): Promise<Asked> {
   const startedAt = Date.now()
+  // WHY: the time of day can be set back or forward meanwhile; how long something took must not follow it.
+  const since = performance.now()
   // WHY: ADR-0150: limits hold for what came, before anything is trimmed: what lies behind blanks must not go unseen.
   if (input.question.length > MAX_QUESTION)
     throw fail('too-long', `The question is over ${MAX_QUESTION} characters; shorten it`)
@@ -865,7 +867,7 @@ export async function askSide(
     deps.signal?.removeEventListener('abort', close)
   }
   try {
-    const asked = await beginSide(rt, { ...input, question, quotes }, { ctrl, startedAt }, on, deps)
+    const asked = await beginSide(rt, { ...input, question, quotes }, { ctrl, startedAt, since }, on, deps)
     return { ...asked, done: asked.done.finally(release) }
   } catch (err) {
     release()
@@ -876,7 +878,7 @@ export async function askSide(
 async function beginSide(
   rt: Runtime,
   input: SideInput,
-  { ctrl, startedAt }: { ctrl: AbortController; startedAt: number },
+  { ctrl, startedAt, since }: { ctrl: AbortController; startedAt: number; since: number },
   on: (ev: SideEvent) => void,
   deps: SideDeps,
 ): Promise<Asked> {
@@ -1096,7 +1098,7 @@ async function beginSide(
       prompts,
       images,
       excerpt: from,
-      startedAt,
+      since,
       ctrl,
       again,
       about: target,
@@ -1127,7 +1129,7 @@ async function answer(
     excerpt: NonNullable<SideTurn['excerpt']>
     about: WholeAbout
     egress?: EgressAhead
-    startedAt: number
+    since: number
     ctrl: AbortController
     /** ADR-0163: gives the folder and the permission mode as they are now. */
     again: () => Promise<{ cwd?: string; mode: string }>
@@ -1199,10 +1201,9 @@ async function answer(
     cut = false
   }
   let waited = 0
-  let waits: number | undefined
-  const waitedMs = () => waited + (waits === undefined ? 0 : Date.now() - waits)
+  let waits: { since: number; from: number } | undefined
+  const waitedMs = () => waited + (waits ? performance.now() - waits.since : 0)
   const kept = () => ({
-    ...(waitedMs() ? { waitedMs: waitedMs() } : {}),
     ...(acts.steps.length ? { steps: acts.steps } : {}),
     ...(acts.leftOut ? { stepsLeftOut: acts.leftOut } : {}),
   })
@@ -1211,6 +1212,8 @@ async function answer(
     answer: text,
     ...(firstTextMs ? { firstTextMs } : {}),
     ...kept(),
+    ...(waited ? { waitedMs: Math.round(waited) } : {}),
+    ...(waits ? { waitsFrom: waits.from } : {}),
     ...(asks?.ask ? { ask: asks.ask, until: asks.until } : {}),
   })
   const refused = (host: HostAsk) =>
@@ -1241,7 +1244,7 @@ async function answer(
       on: (ask) => on({ type: 'ask', chat: chatId, turn: turn.id, ask }),
       waiting(wait) {
         waited = waitedMs()
-        waits = wait ? Date.now() : undefined
+        waits = wait ? { since: performance.now(), from: Date.now() } : undefined
         if (wait) clock.pause()
         else clock.go()
       },
@@ -1349,7 +1352,7 @@ async function answer(
     const piece = all.slice(0, MAX_ANSWER_CHARS - text.length)
     if (piece.length < all.length) cut = true
     if (piece) {
-      firstTextMs ??= Date.now() - q.startedAt
+      firstTextMs ??= lasted(q.since)
       on({ type: 'delta', chat: chatId, turn: turn.id, at: text.length, text: piece })
       text += piece
     }
@@ -1565,12 +1568,15 @@ async function answer(
     clear()
     firstTextMs = undefined
   }
+  const totalMs = lasted(q.since)
+  const waitedAll = Math.min(Math.round(waitedMs()), totalMs)
   let finished: SideTurn = {
     ...turn,
     status: why === 'stopped' ? 'stopped' : error ? 'failed' : 'done',
     answer: text,
     ...(firstTextMs === undefined ? {} : { firstTextMs }),
-    totalMs: Date.now() - q.startedAt,
+    totalMs,
+    ...(waitedAll ? { waitedMs: waitedAll } : {}),
     ...(end.usage ? { usage: end.usage } : {}),
     ...kept(),
     ...(error && why !== 'stopped' ? { error } : {}),
@@ -1590,6 +1596,8 @@ async function answer(
   on({ type: 'end', chat: chatId, turn: finished })
   return finished
 }
+
+const lasted = (since: number): number => Math.round(performance.now() - since)
 
 /** ADR-0163: the time a run may take; it stands still while the user is asked. */
 function runClock(ms: number, out: () => void): { go(): void; pause(): void } {

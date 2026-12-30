@@ -199,7 +199,9 @@ type StoredChat = Omit<SideChat, 'keptRev'> & { keptRev?: number } & {
 interface LiveAnswer {
   turn: string
   answer: string
+  /** ADR-0163: the waits that are over; one that is not began at `waitsFrom`, which only the reader can count up to now. */
   waitedMs?: number
+  waitsFrom?: number
   firstTextMs?: number
   steps?: SideStep[]
   stepsLeftOut?: number
@@ -392,6 +394,7 @@ const isLive = (v: unknown, turn: string): v is LiveAnswer =>
   shape(v, {
     turn: (x) => x === turn,
     answer: text,
+    waitsFrom: (x) => optional(x, count),
     waitedMs: (x) => optional(x, count),
     firstTextMs: (x) => optional(x, count),
     steps: (x) => optional(x, isSteps),
@@ -515,7 +518,10 @@ export class SidechatStore {
         const keeps = alive || last.read !== 'whole' || last.tools === true
         if (live.steps) last.steps = live.steps
         if (live.stepsLeftOut) last.stepsLeftOut = live.stepsLeftOut
-        if (live.waitedMs) last.waitedMs = live.waitedMs
+        const open = alive && live.waitsFrom !== undefined ? Date.now() - live.waitsFrom : 0
+        const most = Math.max(0, Date.now() - (Date.parse(last.askedAt) || 0))
+        const waited = Math.min((live.waitedMs ?? 0) + Math.max(0, open), most)
+        if (waited || (alive && live.waitsFrom !== undefined)) last.waitedMs = waited
         if (alive && live.ask) last.ask = live.ask
         last.answer = keeps ? live.answer : ''
         if (keeps && live.firstTextMs !== undefined) last.firstTextMs = live.firstTextMs
@@ -877,7 +883,7 @@ export class SidechatStore {
         if (!kept) return rm(join(dir, name), { force: true })
         const live = gone && own.kind === 'live.json' ? await this.json(join(dir, name)) : undefined
         if (isLive(live, own.key) && live.ask)
-          await this.writeLive(own.id, { ...live, ask: undefined, until: undefined })
+          await this.writeLive(own.id, { ...live, ask: undefined, until: undefined, waitsFrom: undefined })
       }).catch(() => {})
     }
   }
