@@ -3008,6 +3008,34 @@ test('a list opened for the session before does nothing once another session is 
   }
 })
 
+test('a side chat read ahead that is behind its list is read once more: the newer question, Stop and a request are there (ADR-0129)', async () => {
+  const chat = { ...LAST_CHAT, questions: 2, status: 'answering', turn: 't10' }
+  const one = sideTurn({ id: 't9', status: 'done', answer: 'as before' })
+  const two = sideTurn({ id: 't10', question: 'and then?', askedAt: '2' })
+  const want = { id: 'q10', kind: 'tool', tool: 'Bash', title: 'rm notes.txt', input: 'rm notes.txt' }
+  let shows = 0
+  const side = await lastSide({
+    front: () => ({ session: LAST_CHAT.session }),
+    list: () => ({ ok: true, drafts: [], chats: [chat] }),
+    // WHY: another program asked the second question after the first read, and waits for a yes after the second.
+    show: () => ({
+      ok: true,
+      events: false,
+      chat: { ...chat, turns: [[one], [one, two]][shows++] ?? [one, { ...two, ask: want }] },
+    }),
+  })
+  const seen = () => [
+    side.root.querySelectorAll('.c-turn').length,
+    side.root.querySelector('.c-go').title,
+    side.root.querySelectorAll('.c-want-acts').length,
+    shows,
+  ]
+  assert.deepEqual(seen(), [2, 'Stop', 0, 2])
+  await side.wait(1_500)
+  assert.deepEqual(seen(), [2, 'Stop', 1, 3])
+  assert.deepEqual(side.of('ask'), [])
+})
+
 test('a session is not called ended before the running ones were read (ADR-0129)', async () => {
   const boot = deferred()
   const side = await lastSide({ front: () => ({ session: null }) }, { boot: boot.promise })

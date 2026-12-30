@@ -188,7 +188,10 @@ export function createSync(side) {
   }
   async function read(id) {
     const before = heldIds(id)
-    const got = await (taken(`show ${id}`) ?? ask('show', { chat: id }))
+    const ahead = taken(`show ${id}`)
+    let got = await (ahead ?? ask('show', { chat: id }))
+    // WHY: ADR-0129: a read begun before the lists can be older than they are, and lack a question they count.
+    if (ahead && got.ok && countOf(got.chat) < chats.get(id)?.questions) got = await ask('show', { chat: id })
     const was = chats.get(id)
     // WHY: the chat was removed while it was read.
     if (!was) return

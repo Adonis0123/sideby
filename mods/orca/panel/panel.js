@@ -18485,7 +18485,9 @@ function createSync(side2) {
   };
   async function read2(id) {
     const before = heldIds(id);
-    const got = await (taken(`show ${id}`) ?? ask("show", { chat: id }));
+    const ahead = taken(`show ${id}`);
+    let got = await (ahead ?? ask("show", { chat: id }));
+    if (ahead && got.ok && countOf(got.chat) < chats2.get(id)?.questions) got = await ask("show", { chat: id });
     const was = chats2.get(id);
     if (!was) return;
     const s = slotOf(id);
