@@ -108,7 +108,7 @@
 .c-count {
   position: absolute;
   top: 1px;
-  right: 0;
+  left: calc(50% + 1px);
   min-width: 13px;
   padding: 0 3px;
   border-radius: 7px;

@@ -1290,8 +1290,14 @@
       },
       {
         "date": "2026-12-30",
-        "reason": "ADR-0163, ADR-0165: failing first, no text of a prompt with tools opens a file of the user without a yes; a chosen skill, a project's file and a kept draft beside the tools: no text leaves its fence, comes through a link or acts by itself, drafts are written and removed in order (permissions, data writes), the stages and Claude's model list (pure logic)",
+        "reason": "ADR-0163: failing first: no text of a prompt with tools opens a file of the user without a yes (permissions)",
         "from": 971,
+        "to": 972
+      },
+      {
+        "date": "2026-12-30",
+        "reason": "ADR-0165: a chosen skill, a project's file and a kept draft beside the tools of ADR-0163: no text leaves its fence, comes through a link or acts by itself, drafts are written and removed in order (permissions, data writes), the stages and Claude's model list (pure logic)",
+        "from": 972,
         "to": 987
       }
     ]

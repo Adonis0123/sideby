@@ -10,6 +10,11 @@
   display: none;
 }
 
+/* Where no answer stands between them, what follows the steps keeps its distance. */
+.c-steps:not([hidden]) ~ .c-a:empty ~ .c-tail {
+  margin-top: 8px;
+}
+
 /* WHY: the place and the height of the line it follows, so the first step moves nothing. */
 .c-steps-head {
   display: flex;
