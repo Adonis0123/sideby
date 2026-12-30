@@ -77,4 +77,4 @@ Tried on macOS on 2026-12-30 with Claude Code 2.1.358, an empty home folder, a m
 
 - **Decision 4**: it answers from the record when that is enough, and only else looks, by reading and searching before running a command that needs a yes. Told to look for itself, it asked for a long command before it said a word about what the session was doing, which stood in the record.
 - **Decision 6**: a stopped answer with text goes along with the next question too, also without a step, and the prompt says that the user stopped it. The user still sees it and goes on from it.
-- A turn says in `waitedMs` how long it waited for the user; `totalMs` stays the whole time. The Orca plugin leaves the wait out of "Worked for".
+- A turn says in `waitedMs` how long it waited for the user; `totalMs` stays the whole time and is never less. Both are measured, not taken from the time of day, which can be set back or forward. A wait still open is counted up to when the turn is read, so a panel opened anew goes on from the right time. The Orca plugin leaves the wait out of "Worked for".
