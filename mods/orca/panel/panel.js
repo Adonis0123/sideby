@@ -16946,6 +16946,7 @@ function createHistory(side2) {
   );
   function chatRows() {
     const sub = subject();
+    const still = () => subject() === sub;
     const rows = side2.places.chatsOf(side2.now.at);
     const none = rows.length ? [] : [item("none", leaving?.of === side2.now.at ? " came" : "", el2("p", { class: "c-none" }, t.noChats))];
     if (leaving?.of === side2.now.at) rows.splice(leaving.place, 0, leaving.chat);
@@ -16969,6 +16970,7 @@ function createHistory(side2) {
                 title: c.title,
                 "aria-current": sub.on === c.id ? "true" : null,
                 onclick: () => {
+                  if (!still()) return;
                   if (!isOpen) sub.tabs.push(c.id);
                   side2.menus.closePop();
                   side2.places.pick(c.id);
@@ -17013,7 +17015,7 @@ function createHistory(side2) {
                     class: "btn btn-sm c-danger",
                     type: "button",
                     key: "yes",
-                    onclick: () => void remove(c.id)
+                    onclick: () => still() && void remove(c.id)
                   },
                   t.remove
                 )
@@ -17242,6 +17244,11 @@ function createMenus(side2) {
     side2.tabs.drawStrip();
     for (const menu of side2.all("menu")) menu.closed?.();
   }
+  function dropPop() {
+    if (!side2.now.open) return;
+    closePop();
+    pop.inert = true;
+  }
   function placePop() {
     if (!side2.now.open) return;
     const { under = () => side2.tabs.bar, over, align } = side2.get("menu", side2.now.open.kind) ?? {};
@@ -17259,6 +17266,7 @@ function createMenus(side2) {
     clearTimeout(hideTimer);
     side2.now.open = { kind, anchor: document.activeElement };
     if (!pop.parentNode) side2.shell.main.append(pop);
+    pop.inert = false;
     pop.className = `popover c-pop ${up ? "up" : "down"} c-pop-${kind}`;
     pop.style.height = "";
     pop.setAttribute("role", "dialog");
@@ -17308,7 +17316,7 @@ function createMenus(side2) {
       ev.stopPropagation();
     });
   }
-  return { togglePop, closePop, openPop, redraw, pop, placePop, wire };
+  return { togglePop, closePop, dropPop, openPop, redraw, pop, placePop, wire };
 }
 
 // sidechat/places.js
@@ -17469,6 +17477,7 @@ function createPlaces(side2) {
     side2.now.trouble = null;
     pendingSession = null;
     side2.now.looking = false;
+    if (!here) side2.menus.dropPop();
     side2.now.at = key;
     remember();
     side2.shell.draw();

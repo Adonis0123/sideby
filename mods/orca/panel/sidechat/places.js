@@ -185,6 +185,8 @@ export function createPlaces(side) {
     side.now.trouble = null
     pendingSession = null
     side.now.looking = false
+    // WHY: a menu the user opened while this session was read is one of the session before.
+    if (!here) side.menus.dropPop()
     side.now.at = key
     remember()
     side.shell.draw()

@@ -2926,6 +2926,88 @@ test('of two looks at what is in front in Orca only the later one counts, also w
   }
 })
 
+test('a list opened for the session before does nothing once another session is on screen: every request names the session in the title (ADR-0150)', async () => {
+  const want = { kind: 'tool', tool: 'Bash', title: 'rm notes.txt', input: 'rm notes.txt' }
+  for (const [name, waits, stale, sent] of [
+    ['its row, then words and a question', false, '.c-item', ['draft cB b', 'ask cB']],
+    ['its row, then a yes and Stop', true, '.c-item', ['reply cB tcB qcB', 'stop cB tcB']],
+    ['its yes to deleting', false, '.c-danger', []],
+  ]) {
+    const late = deferred()
+    const saves = []
+    const chatOf = (id, session) => ({
+      id,
+      title: id,
+      session,
+      updatedAt: '1',
+      questions: 1,
+      keptRev: 1,
+      status: waits ? 'answering' : 'done',
+    })
+    const turnOf = (id) =>
+      sideTurn({
+        id: `t${id}`,
+        ...(waits ? { ask: { ...want, id: `q${id}` } } : { status: 'done', answer: 'whole' }),
+      })
+    const [c9, cB] = [chatOf('c9', LAST_CHAT.session), chatOf('cB', BETA_SESSION)]
+    const side = await mountSide(
+      {
+        front: (_, p) => (p.soon ? { session: null, again: true } : { session: BETA_SESSION }),
+        list: (_, p) => ({ ok: true, drafts: [], chats: [p.sessionId === 'b' ? cB : c9] }),
+        show: ({ chat: id }) =>
+          id === 'cB' ? late.promise : { ok: true, events: true, chat: { ...c9, turns: [turnOf('c9')] } },
+        ask: (_, p) => ({ ok: true, chat: p.chat === 'cB' ? cB : c9, turn: sideTurn({ id: 't2' }) }),
+        reply: () => ({ ok: true, taken: true }),
+        stop: () => ({ ok: true, stopped: true }),
+        remove: () => ({ ok: false, code: 'unreadable' }),
+      },
+      { sideTabs: { 'claude:main s': { tabs: ['c9'], on: 'c9' } } },
+      { saves },
+    )
+    const click = async (el) => {
+      el.click()
+      await side.tick()
+    }
+    await click(side.root.querySelector('.c-offer button'))
+    await click(side.root.querySelector('[data-all]'))
+    if (stale === '.c-danger') await click(rowOf(side, 'c9').querySelector('.ic-btn'))
+    const old = rowOf(side, 'c9').querySelector(stale)
+    assert.equal(onSide(side).title, 'Mine', name)
+    late.resolve({ ok: true, events: true, chat: { ...cB, turns: [turnOf('cB')] } })
+    await side.tick()
+    const list = side.root.querySelector('[data-all]')
+    assert.deepEqual(
+      [list.getAttribute('aria-expanded'), side.root.querySelector('.c-pop').inert],
+      ['false', true],
+      name,
+    )
+    await click(old)
+    if (waits) {
+      await click(side.root.querySelector('.c-want-acts button'))
+      side.go()
+    } else if (sent.length) {
+      side.input.value = 'next'
+      for (const fn of side.input.listeners.get('input')) fn({ target: side.input })
+      await side.wait(1_000)
+      side.go()
+    }
+    await side.tick()
+    assert.deepEqual(
+      ['draft', 'ask', 'reply', 'stop', 'remove'].flatMap((n) =>
+        side.of(n).map((x) => [n, x.chat, x.session, x.turn, x.ask].filter(Boolean).join(' ')),
+      ),
+      sent,
+      name,
+    )
+    assert.deepEqual(
+      [onSide(side).title, saves.at(-1).sideTabs['claude:main b']],
+      ['Beta', { tabs: ['cB'], on: 'cB' }],
+      name,
+    )
+    activeCleanup()
+  }
+})
+
 test('a session is not called ended before the running ones were read (ADR-0129)', async () => {
   const boot = deferred()
   const side = await lastSide({ front: () => ({ session: null }) }, { boot: boot.promise })
