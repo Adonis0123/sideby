@@ -81,10 +81,14 @@ export function startFamily(
   )
   for (const e of ranked) {
     if (shown.has(e.ref)) continue
-    const state = stateOf(e)
+    // WHY: ADR-0164 once every window it was read with has reset, 100% left is a guess: the last reading may be months old.
+    const guess = Boolean(e.observedAt && !e.windows?.length)
+    const state = guess && stateOf(e) === 'ok' ? 'unknown' : stateOf(e)
     const peers = (o.sameLogin.get(e.ref) ?? []).filter((r) => plan.accounts.some((x) => x.ref === r))
     if (state !== 'signed-out') for (const r of peers) shown.add(r)
-    const fullest = e.windows?.reduce((a, b) => (b.usedPercent > a.usedPercent ? b : a))
+    const fullest = e.windows?.length
+      ? e.windows.reduce((a, b) => (b.usedPercent > a.usedPercent ? b : a))
+      : undefined
     // WHY: a used-up Account is back only once the last of its used-up windows has reset, which the plan knows.
     const resetsAt = (state === 'full' && e.resetsAt) || fullest?.resetsAt
     // WHY: the plan's load also counts picks that have not started yet (ADR-0083); the row says what is running.
@@ -96,7 +100,7 @@ export function startFamily(
       ref: e.ref,
       label: label(e.ref),
       state,
-      ...(e.pressure !== null ? { leftPercent: Math.max(0, Math.round(100 - e.pressure)) } : {}),
+      ...(e.pressure !== null && !guess ? { leftPercent: Math.max(0, Math.round(100 - e.pressure)) } : {}),
       ...(fullest ? { window: fullest.label } : {}),
       ...(resetsAt ? { resetsAt } : {}),
       ...(running ? { running } : {}),
@@ -106,7 +110,12 @@ export function startFamily(
     })
   }
   const picked = plan.accounts.find((e) => e.ref === choice.ref)
-  const observed = plan.accounts.flatMap((e) => (e.observedAt ? [e.observedAt] : [])).sort()
+  const guessed = Boolean(picked?.observedAt && !picked.windows?.length)
+  // WHY: ADR-0164 one time stands for every row, so it is the oldest number shown, never the newest.
+  const rows = new Set(accounts.filter((a) => a.leftPercent !== undefined).map((a) => a.ref))
+  const observed = plan.accounts
+    .flatMap((e) => (e.observedAt && rows.has(e.ref) && !e.skip ? [e.observedAt] : []))
+    .sort()
   return {
     family: plan.family,
     title: o.title,
@@ -117,14 +126,14 @@ export function startFamily(
         : {
             ref: choice.ref,
             label: label(choice.ref),
-            why: whyOf(choice),
+            why: guessed ? 'no-quota-data' : whyOf(choice),
             ...(picked?.expiring ? { resetsAt: picked.expiring.resetsAt } : {}),
           },
     ...(choice.ref === null && choice.earliestReset
       ? { back: { ...choice.earliestReset, label: label(choice.earliestReset.ref) } }
       : {}),
     accounts,
-    ...(observed.length ? { observedAt: observed.at(-1)! } : {}),
+    ...(observed.length ? { observedAt: observed[0]! } : {}),
   }
 }
 

@@ -3092,9 +3092,17 @@ test('the New session menu keeps the chosen account through a refresh, starts on
     ],
   })
   const slow = deferred()
-  const { root, docListeners } = await mountPanel(async (method, params) => {
+  let asks = 0
+  const { root, docListeners, clock } = await mountPanel(async (method, params) => {
     if (method in base) return base[method]
-    if (method === 'start.choices') return menu('claude:work', 'claude:main')
+    if (method === 'start.choices') {
+      const got = menu('claude:work', 'claude:main')
+      if (++asks > 1) got.families[0].accounts[0].leftPercent = 1
+      if (asks === 1) return { ...got, checking: ['claude'] }
+      const chat = structuredClone(base.bootstrap.snapshot.orcaChat)
+      chat.options[0].remainingPercent = 0
+      return { ...got, orcaChat: chat }
+    }
     if (method === 'start.refresh') return menu('claude:main', 'claude:work')
     calls.push([method, params])
     return method === 'start.open' ? slow.promise : { ok: true }
@@ -3106,6 +3114,17 @@ test('the New session menu keeps the chosen account through a refresh, starts on
     for (const fn of docListeners.get('keydown')) fn({ key: k, preventDefault() {} })
   }
   root.querySelector('.agy-pill').click()
+  assert.match(row('claude:work').textContent, /60%/)
+  clock.advance(2_100)
+  await flushMicrotasks()
+  clock.advance(60_000)
+  await flushMicrotasks()
+  assert.match(
+    row('claude:work').textContent,
+    /1%/,
+    'numbers still being checked show as they come (ADR-0164)',
+  )
+  assert.equal(asks, 2, 'and nothing is read again after that')
   key('ArrowDown')
   assert.equal(row('claude:work').classList.contains('kb-focus'), true)
   pop.querySelector('.agy-foot-btn').click()
@@ -3123,6 +3142,8 @@ test('the New session menu keeps the chosen account through a refresh, starts on
 
   key('Enter', pop.querySelector('.agy-kb-box'))
   pop.querySelector('[data-start-tab="agy"]').click()
+  assert.match(row('agy:one').textContent, /0%/, 'Antigravity shows the same answer (ADR-0164)')
+  assert.doesNotMatch(row('agy:one').textContent, /90%/)
   for (const b of pop.querySelectorAll('.agy-plus-btn')) b.click()
   await flushMicrotasks()
   assert.deepEqual(

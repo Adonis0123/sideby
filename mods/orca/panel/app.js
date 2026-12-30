@@ -2035,6 +2035,11 @@ function buildShell() {
       ...(state.snapshot.workspacePath ? { cwd: state.snapshot.workspacePath } : {}),
       ...(state.snapshot.workspaceId ? { id: state.snapshot.workspaceId } : {}),
     }),
+    takeChat: (orcaChat) => {
+      const same = JSON.stringify(state.snapshot.orcaChat) === JSON.stringify(orcaChat)
+      state.snapshot.orcaChat = orcaChat
+      return !same
+    },
     kept: () => prefs.startAi,
     keep: (id) => {
       prefs.startAi = id
@@ -5745,6 +5750,7 @@ function drawStartPopover() {
             { class: 'agy-foot' },
             startFreshness(family.observedAt, {
               busy: start.refreshing() === id,
+              spin: start.checking(id),
               tip: START.refreshTip(FAMILY_NAMES[id] ?? family.title),
               run: () => void start.refresh(id),
             }),
@@ -5754,7 +5760,7 @@ function drawStartPopover() {
   )
 }
 
-function startFreshness(at, { busy, tip, run }) {
+function startFreshness(at, { busy, spin, tip, run }) {
   return el(
     'div',
     { class: 'agy-foot-left' },
@@ -5762,7 +5768,7 @@ function startFreshness(at, { busy, tip, run }) {
     el(
       'button',
       {
-        class: `agy-foot-btn${busy ? ' spinning' : ''}`,
+        class: `agy-foot-btn${busy || spin ? ' spinning' : ''}`,
         type: 'button',
         disabled: busy,
         title: tip,
@@ -6026,6 +6032,7 @@ function agyParts() {
     { class: 'agy-foot' },
     startFreshness(oc?.quotaUpdatedAt, {
       busy: state.agyQuotaRefreshing,
+      spin: start.checking('agy'),
       tip: STR.agyRefreshTip,
       run: () => void refreshAgyQuota(),
     }),

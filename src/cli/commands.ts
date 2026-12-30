@@ -2252,7 +2252,7 @@ export async function cmdQuota(a: ParsedArgs, io: Io): Promise<number> {
   const lastUse = new Map<string, string | undefined>()
   await Promise.all(
     rows.map(async (r) => {
-      if (r.quota.status !== 'ok' || !(await overAnHour(r.quota, now.getTime()))) return
+      if (r.quota.status !== 'ok' || !(await oldEnough(r.quota, now.getTime()))) return
       const x = accountByRef.get(r.ref)!
       const peers = await rt.sameLogin(x)
       const all = peers.length ? allAccounts.filter((y) => peers.includes(y.ref)) : []
@@ -4332,9 +4332,10 @@ export async function cmdAutostart(a: ParsedArgs, io: Io): Promise<number> {
 }
 
 /** Whether any window of the reading was read over an hour ago (a window may be older than the rest, ADR-0073). */
-async function overAnHour(quota: Extract<QuotaResult, { status: 'ok' }>, now: number): Promise<boolean> {
+// WHY: ADR-0164 the age at which `quotaIsStale` starts to ask when the login was last used.
+async function oldEnough(quota: Extract<QuotaResult, { status: 'ok' }>, now: number): Promise<boolean> {
   const { quotaAge } = await import('../core/quota-levels.ts')
-  return !(now - Date.parse(quotaAge(quota, now).observedAt) <= 3600_000)
+  return !(now - Date.parse(quotaAge(quota, now).observedAt) <= 900_000)
 }
 
 /** The newest session activity among these Accounts, from their Usage; undefined when none can be read. */
@@ -4413,7 +4414,7 @@ async function menubarFamilies(
             }
             // Usage is read only for a reading over an hour old, to tell whether this computer used the login since.
             if (st?.loginProblem) void rt.remindLogin(x).catch(() => {})
-            const old = quota.status === 'ok' && (await overAnHour(quota, now))
+            const old = quota.status === 'ok' && (await oldEnough(quota, now))
             const lastUseAt = old
               ? await lastLocalUse(rt, [x, ...accounts.filter((p) => sameLogin.includes(p.ref))])
               : undefined

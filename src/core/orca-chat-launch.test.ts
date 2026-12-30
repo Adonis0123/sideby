@@ -822,7 +822,7 @@ describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
 
       const chats = await rt.orcaResolveChats([])
       checkSchema('orca-chats', JSON.stringify({ schemaVersion: 1, ...chats }))
-      assert.equal(chats.quotaUpdatedAt, obs2)
+      assert.equal(chats.quotaUpdatedAt, obs1, 'the oldest number shown (ADR-0164)')
       const optMain = chats.options.find((o) => o.ref === 'agy:main')
       const opt002 = chats.options.find((o) => o.ref === 'agy:002')
       assert.equal(optMain?.remainingPercent, 15)

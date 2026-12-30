@@ -421,7 +421,7 @@
     }
   },
   "tests": {
-    "total": 985,
+    "total": 987,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/leak-check.test.ts": 1,
@@ -508,7 +508,7 @@
       "src/core/orca-open.test.ts": 2,
       "src/core/orca-plugin-catalog.test.ts": 6,
       "src/core/orca-shim.test.ts": 2,
-      "src/core/orca-start.test.ts": 2,
+      "src/core/orca-start.test.ts": 3,
       "src/core/pick-commands.test.ts": 1,
       "src/core/probe.test.ts": 2,
       "src/core/progress.test.ts": 4,
@@ -560,7 +560,7 @@
       "src/desktop/app.test.ts": 4,
       "src/families/agy/deliver.test.ts": 5,
       "src/families/agy/history.test.ts": 3,
-      "src/families/agy/index.test.ts": 9,
+      "src/families/agy/index.test.ts": 10,
       "src/families/agy/live-sessions.test.ts": 6,
       "src/families/agy/mod.test.ts": 3,
       "src/families/agy/usage.test.ts": 1,
@@ -1284,15 +1284,15 @@
       },
       {
         "date": "2026-12-30",
-        "reason": "ADR-0163: failing first: no text of a prompt with tools opens a file of the user without a yes (permissions)",
+        "reason": "ADR-0164: reproduce wrong quota numbers (a main account used in Orca read as idle; an old reading shown as 100% left)",
         "from": 969,
-        "to": 970
+        "to": 971
       },
       {
         "date": "2026-12-30",
-        "reason": "ADR-0165: a chosen skill, a project's file and a kept draft beside ADR-0163: no text leaves its fence, comes through a link or acts by itself, drafts are written and removed in order (permissions, data writes), the stages and Claude's model list (pure logic)",
-        "from": 970,
-        "to": 985
+        "reason": "ADR-0163, ADR-0165: failing first, no text of a prompt with tools opens a file of the user without a yes; a chosen skill, a project's file and a kept draft beside the tools: no text leaves its fence, comes through a link or acts by itself, drafts are written and removed in order (permissions, data writes), the stages and Claude's model list (pure logic)",
+        "from": 971,
+        "to": 987
       }
     ]
   },

@@ -255,7 +255,8 @@ export async function useCodexLimitReset(
 
 export const codexQuotaFetch: QuotaFetch = {
   everyMinutes: 15,
-  summary: 'Ask Codex for each account’s current quota every 15 minutes',
+  activeEveryMinutes: 5,
+  summary: 'Ask Codex for each account’s current quota every 15 minutes, every 5 while the account is in use',
   localFallbackOnly: true,
   fetch: fetchCodexQuota,
 }

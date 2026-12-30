@@ -2554,13 +2554,15 @@ export async function createRuntime(
           ...(resolvedAccount ? { resolvedAccount, resolvedLabel } : {}),
         }
 
-    let latestObsMs = Number.NEGATIVE_INFINITY
+    // WHY: ADR-0164 one time stands for every row, so it is the oldest number shown, never the newest.
+    let oldestObsMs = Number.POSITIVE_INFINITY
     let quotaUpdatedAt: string | undefined
     for (const e of entries) {
-      if (!e.quotaObservedAt) continue
+      if (!e.quotaObservedAt || e.remainingPercent === undefined) continue
+      if (e.state === 'disabled' || e.state === 'signed-out') continue
       const ms = Date.parse(e.quotaObservedAt)
-      if (Number.isFinite(ms) && ms > latestObsMs) {
-        latestObsMs = ms
+      if (Number.isFinite(ms) && ms < oldestObsMs) {
+        oldestObsMs = ms
         quotaUpdatedAt = e.quotaObservedAt
       }
     }

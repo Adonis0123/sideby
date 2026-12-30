@@ -36,6 +36,20 @@ const fold = (plan: Partial<HandoffPlan>, same: Record<string, string[]> = {}) =
     },
   )
 
+it('says the oldest number shown, and gives no number or praise to an account whose windows all reset since it was read (ADR-0164)', () => {
+  const gone = entry('codex:gone', { observedAt: '2026-10-01T00:00:00.000Z', pressure: 0, windows: [] })
+  const f = fold({
+    accounts: [
+      entry('codex:main', { observedAt: '2026-12-28T09:59:00.000Z' }),
+      entry('codex:work', { observedAt: '2026-12-28T09:20:00.000Z' }),
+      gone,
+    ],
+  })
+  assert.equal(f.observedAt, '2026-12-28T09:20:00.000Z')
+  assert.deepEqual([f.accounts[2]!.state, f.accounts[2]!.leftPercent], ['unknown', undefined])
+  assert.equal(fold({ pick: gone.ref, reason: 'room', accounts: [gone] }).auto?.why, 'no-quota-data')
+})
+
 it('opens only in the workspace asked for, never after a cancel, and takes its Pick Record back when nothing opened (ADR-0153)', async () => {
   await withFakeHome(async (h) => {
     await h.write('.gemini/antigravity-cli/settings.json', '{}')
