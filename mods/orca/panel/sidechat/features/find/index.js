@@ -113,7 +113,11 @@ export default function find(side) {
     let text = ''
     let block = null
     for (let x = walk.nextNode(); x; x = walk.nextNode()) {
-      if (x.nodeType === 1) continue
+      if (x.nodeType === 1) {
+        // WHY: words on two lines are two words; no node holds this space.
+        if (x.tagName === 'BR') text += ' '
+        continue
+      }
       const its = x.parentElement.closest(BLOCKS)
       if (block && its !== block) text += '\n'
       block = its
@@ -144,11 +148,13 @@ export default function find(side) {
     part.i = i
     let j = i
     while (j + 1 < nodes.length && nodes[j + 1].at < end) j++
+    // WHY: a match can begin or end with the space of a line break, beside the text of a node.
+    const offset = ({ node, at }, to) => Math.max(0, Math.min(to - at, node.length))
     return new StaticRange({
       startContainer: nodes[i].node,
-      startOffset: start - nodes[i].at,
+      startOffset: offset(nodes[i], start),
       endContainer: nodes[j].node,
-      endOffset: end - nodes[j].at,
+      endOffset: offset(nodes[j], end),
     })
   }
   function rectOf({ place }) {
@@ -277,8 +283,18 @@ export default function find(side) {
 
   function draw() {
     const cut = side.state.chats.get(now?.id)?.omitted
-    const words = asked && !found.length ? (cut ? t.findNoneShown : t.findNone) : `${on + 1}/${found.length}`
-    if (count.textContent !== words) count.textContent = words
+    const none = asked && !found.length
+    const words = none ? (cut ? t.findNoneShown : t.findNone) : `${on + 1}/${found.length}`
+    if (count._words !== words) {
+      count._words = words
+      count.title = none ? words : ''
+      // WHY: a narrow panel has no room for the whole sentence beside the word being typed; its tip says it.
+      count.replaceChildren(
+        ...(none && cut
+          ? [el('span', { class: 'f-find-long' }, words), el('span', { class: 'f-find-short' }, t.findNone)]
+          : [words]),
+      )
+    }
     before.disabled = next.disabled = !found.length
     paintOne()
   }
@@ -401,7 +417,8 @@ export default function find(side) {
         if (!ev.repeat) open()
       } else if (ev.key === 'Escape' && isOpen()) {
         // WHY: a list that is open closes first, also the one of the question field.
-        if (side.now.open || at.getAttribute?.('aria-expanded') === 'true') return
+        const opens = at.getAttribute?.('aria-expanded') === 'true' && !at.classList.contains('f-find-open')
+        if (side.now.open || opens) return
         ev.preventDefault()
         ev.stopPropagation()
         close()

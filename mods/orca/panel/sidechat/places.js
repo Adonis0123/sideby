@@ -166,7 +166,7 @@ export function createPlaces(side) {
     remember()
     side.shell.draw()
     if (here && side.shell.node.contains(document.activeElement)) return
-    if (focus || document.hasFocus()) side.composer.input.focus({ preventScroll: true })
+    if (focus || document.hasFocus()) side.composer.takeFocus()
   }
   /** ADR-0150: the user began something here while the other session was read: it is offered, not opened. */
   function offered(session) {
@@ -241,7 +241,7 @@ export function createPlaces(side) {
       void side.answerer.readAnswerers(subject().session)
       void refresh()
       side.shell.draw()
-      side.composer.input.focus({ preventScroll: true })
+      side.composer.takeFocus()
       return
     }
     const got = await side.sync.readEnded()

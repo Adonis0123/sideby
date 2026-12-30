@@ -122,6 +122,16 @@
   color: var(--c-faint);
 }
 
+.c-line > :is(span) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+
+.c-part {
+  display: inline-block;
+}
+
 :where(.c-tail) > .c-line {
   margin-top: 16px;
 }

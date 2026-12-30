@@ -186,10 +186,11 @@ export function createDraw(side) {
       }
       case 'table': {
         const into = el('tbody')
-        const head = el('thead', null, el('tr', null, cells('th', n.children[0], table(n, about))))
+        const head = el('thead')
         return {
           node: el('div', { class: 'md-table-wrap' }, el('table', { class: 'md-table' }, head, into)),
           into,
+          head,
         }
       }
       case 'tableRow':
@@ -223,9 +224,18 @@ export function createDraw(side) {
     }
     return block
   }
+  /** WHY: an address that comes after a table can make a link of words in its head too. */
+  function putHead(block, row, about) {
+    const key = keyOf(row, about)
+    if (block.headKey === key) return
+    block.headKey = key
+    block.head.replaceChildren(el('tr', null, cells('th', row, about)))
+  }
   function update(block, n, about) {
     if (n.type === 'list' && n.ordered) block.node.style.paddingInlineStart = numberRoom(n)
-    put(block.into, block.kids, kidsOf(n), 0, insideOf(n, about))
+    const inside = insideOf(n, about)
+    if (block.head) putHead(block, n.children[0], inside)
+    put(block.into, block.kids, kidsOf(n), 0, inside)
   }
   function grow(block, n, about) {
     if (block.kind !== kindOf(n, about)) return false

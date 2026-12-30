@@ -48,7 +48,7 @@ export function createFiles(side) {
     }))
     s.files = [...s.files, ...added]
     side.composer.drawComposer()
-    if (current() === s) side.composer.input.focus({ preventScroll: true })
+    if (current() === s) side.composer.takeFocus()
     for (const [i, x] of added.entries()) void readFile(x, list[i])
   }
   const pieces = []
@@ -146,7 +146,7 @@ export function createFiles(side) {
       loadThumb(got.file, '')
     } else if (got.file) to.fileError = { code: 'too-many-files' }
     side.composer.drawComposer()
-    if (current() === to) side.composer.input.focus({ preventScroll: true })
+    if (current() === to) side.composer.takeFocus()
   }
 
   /** ADR-0161: one picture at a time is read back from sideby, only once it is in sight; it shows by its name until then. */
@@ -283,7 +283,8 @@ export function createFiles(side) {
     }
   }
 
-  const canTake = () => side.now.shown && Boolean(current()) && !side.now.trouble
+  const canTake = (at) =>
+    side.now.shown && Boolean(current()) && !side.now.trouble && !side.composer.otherField(at)
   const brings = (ev) => [...(ev.dataTransfer?.types ?? [])].includes('Files')
   const dropping = (on) => side.shell.node.classList.toggle('dropping', on)
   function openAdd() {
@@ -346,7 +347,7 @@ export function createFiles(side) {
   function wire() {
     // WHY: on the document: after a click beside the box nothing in this view has the focus, and the paste goes to the page.
     document.addEventListener('paste', (ev) => {
-      if (!canTake() || (ev.target !== document.body && !side.shell.node.contains(ev.target))) return
+      if (!canTake(ev.target) || (ev.target !== document.body && !side.shell.node.contains(ev.target))) return
       const files = pastedFiles(ev.clipboardData)
       if (!files.length) return
       ev.preventDefault()
@@ -357,8 +358,9 @@ export function createFiles(side) {
       side.shell.node.addEventListener(type, (ev) => {
         if (!brings(ev)) return
         ev.preventDefault()
-        ev.dataTransfer.dropEffect = canTake() ? 'copy' : 'none'
-        dropping(canTake())
+        const takes = canTake(ev.target)
+        ev.dataTransfer.dropEffect = takes ? 'copy' : 'none'
+        dropping(takes)
       })
     side.shell.node.addEventListener('dragleave', (ev) => {
       if (!side.shell.node.contains(ev.relatedTarget)) dropping(false)
@@ -367,7 +369,7 @@ export function createFiles(side) {
       dropping(false)
       if (!brings(ev)) return
       ev.preventDefault()
-      if (canTake()) addFiles(current(), [...ev.dataTransfer.files])
+      if (canTake(ev.target)) addFiles(current(), [...ev.dataTransfer.files])
     })
   }
   return { openAdd, chooseFiles, chooser, wire }

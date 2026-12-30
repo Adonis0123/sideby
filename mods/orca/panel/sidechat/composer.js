@@ -50,6 +50,15 @@ export function createComposer(side) {
     },
     icon('plus', 16),
   )
+  /** WHY: what is pasted, dropped or pressed in another text field of this view is that field's, never the question's. */
+  const otherField = (x) =>
+    x !== input &&
+    (x?.tagName === 'TEXTAREA' || (x?.tagName === 'INPUT' && x.getAttribute('type') === 'text'))
+  /** WHY: what ends after a while must not take the focus from such a field, or its next Enter would ask. */
+  function takeFocus() {
+    const at = document.activeElement
+    if (!side.shell.node.contains(at) || !otherField(at)) input.focus({ preventScroll: true })
+  }
   /** WHY: a button with one thing to do does it; only more than one is a menu. */
   const choices = () => side.all('attach').length > 1
   const node = el('div', { class: 'c-composer' })
@@ -185,5 +194,5 @@ export function createComposer(side) {
   const tellWho = (on) => {
     for (const button of [who, whose]) button.setAttribute('aria-expanded', String(on))
   }
-  return { node, drawComposer, input, plus, tellWho, who, wire }
+  return { node, drawComposer, input, otherField, takeFocus, plus, tellWho, who, wire }
 }

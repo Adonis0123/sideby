@@ -46,8 +46,8 @@
 }
 
 .sb-side .f-find-input {
-  flex: 1;
-  min-width: 0;
+  flex: 1 0 96px;
+  min-width: 96px;
   height: 20px;
   padding: 0;
   border: none;
@@ -63,8 +63,10 @@
 }
 
 .f-find-count {
-  flex-shrink: 0;
+  min-width: 0;
   max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   padding: 0 4px;
   font-size: var(--c-xs);
   line-height: 16px;
@@ -72,7 +74,12 @@
   color: var(--c-soft);
 }
 
+.f-find-short {
+  display: none;
+}
+
 .f-find-line {
+  flex-shrink: 0;
   width: 1px;
   height: 16px;
   margin: 0 2px;
@@ -100,6 +107,42 @@
 
 .f-find-btn:hover:not(:disabled) {
   background: var(--c-row-on);
+}
+
+@container panel (max-width: 367px) {
+  .f-find-count {
+    white-space: nowrap;
+  }
+
+  .f-find-long {
+    display: none;
+  }
+
+  .f-find-short {
+    display: inline;
+  }
+}
+
+/* WHY: the field keeps its 96px down to the narrowest panel, and what it found is still said in words beside it. */
+@container panel (max-width: 339px) {
+  .f-find-bar {
+    right: 8px;
+    gap: 2px;
+    max-width: calc(100% - 16px);
+    padding-inline: 6px;
+  }
+
+  .f-find-line {
+    display: none;
+  }
+
+  .f-find-count {
+    padding: 0 2px;
+  }
+
+  .f-find-btn {
+    width: 22px;
+  }
 }
 
 ::highlight(sc-find) {

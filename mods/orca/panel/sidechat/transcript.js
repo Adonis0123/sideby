@@ -114,14 +114,13 @@ export function createTranscript(side) {
   }
   function lineOf(s, turn, phase) {
     const tool = (turn.excerpt?.running ?? []).join(', ')
-    if (phase === 'reading')
-      return tool ? `${stageOf(s, turn)} · ${fill(t.runningTool, { tool })}` : stageOf(s, turn)
+    if (phase === 'reading') return [stageOf(s, turn), tool && fill(t.runningTool, { tool })]
     if (phase === 'slow') {
-      if (side.asking.stoppingNow(s)) return t.stopping
+      if (side.asking.stoppingNow(s)) return [t.stopping]
       const family = familyOf(turn)
-      return SLOW_TOOLS.includes(family) ? fill(t.slowTool, { tool: familyName(family) }) : t.slow
+      return [SLOW_TOOLS.includes(family) ? fill(t.slowTool, { tool: familyName(family) }) : t.slow]
     }
-    return tool ? fill(phase === 'streaming' ? t.runningTool : t.ranTool, { tool }) : ''
+    return [tool && fill(phase === 'streaming' ? t.runningTool : t.ranTool, { tool })]
   }
 
   /** WHY: as in Orca Chat the clock begins when the question was taken, and goes on until the last word is shown. */
@@ -185,9 +184,14 @@ export function createTranscript(side) {
       ),
     )
     const putLine = () => {
-      const line = lineOf(s, turn, phase)
+      const parts = lineOf(s, turn, phase).filter(Boolean)
+      const line = parts.join(' · ')
       v.line.hidden = !line
-      if (v.said.textContent !== line) v.said.textContent = line
+      if (v.said.textContent === line) return
+      // WHY: in a narrow panel what comes second goes to the next line whole, never its last word alone.
+      v.said.replaceChildren(
+        ...parts.flatMap((x, i) => (i ? [' · ', el('span', { class: 'c-part' }, x)] : [x])),
+      )
     }
     const waits = phase === 'reading' || phase === 'slow'
     // WHY: as in Orca Chat each stage of the wait is also read out; the line under an old question is not.

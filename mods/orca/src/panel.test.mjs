@@ -355,7 +355,7 @@ class FakeElement extends FakeNode {
   }
 }
 
-async function mountPanel(requestHandler, itsStorage, slowMs = 0) {
+async function mountPanel(requestHandler, itsStorage, slowMs = 0, itsOrca) {
   const clock = makeFakeClock()
   const intervals = []
   const heard = new Map()
@@ -374,6 +374,7 @@ async function mountPanel(requestHandler, itsStorage, slowMs = 0) {
     ResizeObserver: globalThis.ResizeObserver,
     MutationObserver: globalThis.MutationObserver,
     matchMedia: globalThis.matchMedia,
+    location: globalThis.location,
   }
 
   const root = new FakeElement('div')
@@ -453,6 +454,8 @@ async function mountPanel(requestHandler, itsStorage, slowMs = 0) {
       request: requestHandler,
     },
   }
+  // WHY: a spread would read `locale` once; it has to change while the panel runs.
+  Object.defineProperties(globalThis.orca, Object.getOwnPropertyDescriptors(itsOrca?.(clock) ?? {}))
 
   activeCleanup = () => {
     clock.clearAll()
@@ -1204,6 +1207,74 @@ const sideTurn = (more) => ({
   answer: '',
   ...more,
 })
+const KEPT_LOCALE = 'sideby.orcaPanel.locale'
+for (const [name, at, kept, chinese, reloads] of [
+  ['its language in time is used at once', 100, {}, true, 0],
+  ['late on a first start, the page starts again once', 3000, {}, false, 1],
+  ['late, the language kept from last time is used', 3000, { [KEPT_LOCALE]: 'zh' }, true, 0],
+  ['late with no storage, the page is not started again and again', 3000, null, false, 0],
+])
+  test(`Orca says its language after the panel loads: ${name} (ADR-0139)`, async (t) => {
+    const held = new Map(Object.entries(kept ?? {}))
+    const storage = {
+      getItem(key) {
+        if (!kept) throw new Error('no storage')
+        return held.get(key) ?? null
+      },
+      setItem(key, value) {
+        if (!kept) throw new Error('no storage')
+        held.set(key, String(value))
+      },
+    }
+    // WHY: the bug needs a system in another language than Orca; who runs this may have a Chinese one.
+    const system = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { language: 'en-US', languages: ['en-US'] },
+    })
+    t.after(() => Object.defineProperty(globalThis, 'navigator', system))
+    let locale = 'en-US'
+    let again = 0
+    const { root, clock } = await mountPanel(
+      async (method) => makeBaseResponses()[method] ?? { ok: true },
+      storage,
+      50,
+      (clock) => {
+        globalThis.location = { reload: () => again++ }
+        const heard = []
+        let started = false
+        // WHY: the files of the panel take as long as they take; Orca's time runs from when the panel first asks it.
+        const start = () => {
+          if (started) return
+          started = true
+          clock.setTimeout(() => {
+            locale = 'zh'
+            for (const fn of heard) fn({ colorScheme: 'light' })
+          }, at)
+        }
+        return {
+          get locale() {
+            start()
+            return locale
+          },
+          on(name, fn) {
+            start()
+            if (name === 'theme') heard.push(fn)
+            return { dispose() {} }
+          },
+          host: { call: () => new Promise(() => {}) },
+        }
+      },
+    )
+    assert.equal(/历史/.test(root.textContent), chinese)
+    assert.equal(again, 0)
+    for (let i = 0; i < 80; i++) {
+      clock.advance(50)
+      await flushMicrotasks(5)
+    }
+    assert.equal(again, reloads)
+  })
+
 /** ADR-0150: the Side chat tab on a running session; `replies` answer its requests, `asked` keeps them. */
 async function mountSide(replies, kept, { storage, saves = [], slowMs } = {}) {
   const base = makeBaseResponses()
@@ -3067,4 +3138,24 @@ test('a click after leaving counts also while the copy before it is still going 
   form.leave()
   await form.other(0)
   assert.deepEqual([form.uses.length, form.uses[1]?.again], [2, true], 'the other form too')
+})
+
+test('a file pasted or dropped in Find is not added to the draft, and Enter there asks nothing (ADR-0161)', async () => {
+  const side = await mountSide({ ask: () => ({ ok: false, code: 'busy' }) })
+  const field = side.root.querySelector('.f-find-input')
+  side.input.value = 'a draft that is not ready'
+  for (const fn of side.input.listeners.get('input')) fn({ target: side.input })
+  const focused = []
+  side.input.focus = () => focused.push('question')
+  globalThis.document.activeElement = field
+  const files = [Object.assign(new Blob(['abc']), { name: 'notes.txt' })]
+  const ev = (more) => ({ target: field, preventDefault() {}, stopPropagation() {}, ...more })
+  for (const fn of side.docListeners.get('paste'))
+    fn(ev({ clipboardData: { files, getData: () => 'notes.txt' } }))
+  const view = side.root.querySelector('.sb-side')
+  for (const type of ['dragover', 'drop'])
+    for (const fn of view.listeners.get(type)) fn(ev({ dataTransfer: { files, types: ['Files'] } }))
+  for (const fn of field.listeners.get('keydown')) fn(ev({ key: 'Enter' }))
+  await side.tick()
+  assert.deepEqual([side.of('attach'), side.of('ask'), focused], [[], [], []])
 })
