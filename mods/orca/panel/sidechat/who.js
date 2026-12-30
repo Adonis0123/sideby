@@ -18,7 +18,6 @@ export function createWho(side) {
     const { session } = subject()
     const s = current()
     const was = side.now.open
-    const { goes } = side.now
     const a = side.answerer.answerer(s)
     const held = answerers.get(whosKey(session))
     // WHY: what is known soon is waited for, so the list opens at its final size.
@@ -28,9 +27,7 @@ export function createWho(side) {
     ])
     void ready.then(nameAgain)
     await Promise.race([ready, new Promise((r) => setTimeout(r, MODELS_WAIT_MS))])
-    if (!side.now.shown || current() !== s || side.now.open !== was) return
-    // WHY: New can stay in the same empty chat, and it is still somewhere the user went on to.
-    if (side.now.goes !== goes || still?.() === false) return
+    if (!side.now.shown || current() !== s || side.now.open !== was || still?.() === false) return
     side.menus.openPop('who', whoRows(), t.who, true)
     const { pop } = side.menus
     const list = pop.querySelector('.c-who-rows')

@@ -8,6 +8,7 @@ const TYPING_MS = 120
 const FINAL = ['old', 'no-folder']
 /** ADR-0165: sideby takes no longer one. */
 const MAX_QUERY = 200
+const AGAIN_MS = 150
 
 export default function complete(side) {
   const { el, text: t, familyName, copyText } = side.host
@@ -113,13 +114,15 @@ export default function complete(side) {
   async function openList(run) {
     const mine = {}
     opening = mine
-    const still = () => opening === mine
+    // WHY: New can stay in the same empty chat, and it is still somewhere the user went on to.
+    const { goes } = side.now
+    const still = () => opening === mine && side.now.goes === goes
     let wanted = false
     try {
       await run(still)
     } finally {
       wanted = still()
-      if (wanted) opening = null
+      if (opening === mine) opening = null
     }
     if (!wanted) return
     listed = side.now.open
@@ -140,7 +143,11 @@ export default function complete(side) {
   const acts = [
     act('new', t.completeNew, () => side.places.fresh()),
     act('chats', t.completeChats, () => void openList(side.history.openChats)),
-    act('model', t.completeModel, () => void openList(side.who.openWho)),
+    act('model', t.completeModel, () => {
+      // WHY: the list can be there at once, and the second Enter of two quick ones would choose what stands first in it.
+      const later = new Promise((r) => setTimeout(r, AGAIN_MS))
+      void openList((still) => later.then(() => still() && side.who.openWho(still)))
+    }),
   ]
   const again = () => {
     if (now.sign === '@') askFiles()
