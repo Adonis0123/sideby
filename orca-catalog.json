@@ -16,9 +16,9 @@
       "categories": ["panels", "commands", "integrations"],
       "releases": [
         {
-          "version": "0.97.0",
-          "commit": "78c5f2d542946aa3450adf51adb438697684e3e7",
-          "contentHash": "e47d4af0499e168012ea2b1ebf0fabf9c5513a0ccf4a31eabd731c390161465a",
+          "version": "0.97.1",
+          "commit": "f2a9c74a8380bb1a14c14c12d3e2f51e6f5161b4",
+          "contentHash": "7c5b1607b60d6576752cfc0b040c8b8163cfed9482122d91aef7066e4868a969",
           "execution": "trusted-worker",
           "minimumOrca": "1.4.291",
           "name": "sideby Sessions",
@@ -75,7 +75,7 @@
             "icon": {
               "path": "mods/orca/assets/icon.png",
               "alt": "sideby Sessions",
-              "sha256": "43ebe37f1de82458e3403aba0f16cda74d40486c6dcfc1a520c60ad40b56038f",
+              "sha256": "0031176bc572a8f8667aa7f4d01a949431e2fff141f2054fd6f9a6100eac607a",
               "width": 256,
               "height": 256
             },
