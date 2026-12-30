@@ -23,10 +23,13 @@ export function createSay(side) {
     s.early = Boolean(s.early && s.draft.trim() && side.asking.busyHere())
     const { pickSaid: x } = s
     // WHY: it is about one answerer; with another one on screen by now it would say what is not so.
-    const holds = x && a && a.ref === x.now.ref && a.model === x.now.model && a.effort === x.now.effort
-    const said = holds
-      ? side.problems.sayChanges(x.from, x.now, x.other).map((y) => `${y}${t.fullStop.trim()}`)
-      : []
+    const holds = x?.now && a?.ref === x.now.ref && a.model === x.now.model && a.effort === x.now.effort
+    // WHY: two ids can have one name (`opus` and the version it stands for); on screen nothing changed then.
+    const { nameBy, sayEffort } = side.who
+    const model = holds && nameBy(x.from.ref, x.from.model) !== nameBy(a.ref, a.model)
+    const effort = holds && sayEffort(x.from.effort) !== sayEffort(a.effort)
+    const other = [model && 'model', effort && 'effort'].filter(Boolean)
+    const said = side.problems.sayChanges(x?.from, a, other).map((y) => `${y}${t.fullStop.trim()}`)
     const switched = said.join(t.fullStop.slice(1))
     const line = (text) => text && el('p', { class: 'c-note', role: 'status' }, text)
     fillBox(sayBox, s, [s.pickError?.text, switched, cannot, before, s.early], () => [

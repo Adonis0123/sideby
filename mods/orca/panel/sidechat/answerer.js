@@ -56,7 +56,7 @@ export function createAnswerer(side) {
       ...(got.whole ? { read } : {}),
     }
   }
-  /** By service: who and what was on screen before another account was chosen, until sideby has said what holds. */
+  /** ADR-0161: by service, who and what was on screen before another account was chosen, until sideby has said what holds. */
   const switched = new Map()
   /**
    * ADR-0161: a choice is sent to sideby when it is made, one after the other; `next` is `{ account, model?, effort? }`,
@@ -95,16 +95,9 @@ export function createAnswerer(side) {
   /** WHY: only what sideby says after the choice was kept is what will answer; until then nothing is said to have changed. */
   function saySwitch(service) {
     const { from, s, session } = switched.get(service) ?? {}
-    const got = from && answerers.get(whosKey(session))
-    if (!got || got.failed || picks.has(service)) return
+    if (!from || picks.has(service)) return
     switched.delete(service)
-    const now = answerer(s, session)
-    const word = {
-      model: (x) => side.who.nameBy(x.ref, x.model),
-      effort: (x) => side.who.sayEffort(x.effort),
-    }
-    const other = now && Object.keys(word).filter((k) => word[k](from) !== word[k](now))
-    if (other?.length) s.pickSaid = { from, now, other }
+    if (!answerers.get(whosKey(session))?.failed) s.pickSaid = { from, now: answerer(s, session) }
   }
   /** WHY: ADR-0156: a click on what holds already is the look a question waited for after a whole answer failed. */
   function stay() {
@@ -166,7 +159,6 @@ export function createAnswerer(side) {
           const held = answerers.get(key)
           if (got.ok) answerers.set(key, { source: { ref: account, family, known: false }, ...followed(got) })
           else if (held) answerers.set(key, { ...held, failed: true })
-          for (const service of switched.keys()) saySwitch(service)
           if (side.now.shown) {
             side.composer.drawComposer()
             if (side.now.open?.kind === 'who') side.who.drawWho()
