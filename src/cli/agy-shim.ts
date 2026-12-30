@@ -30,6 +30,7 @@ import {
 } from '../core/orca-chat.ts'
 import { bindOrcaChatIfAbsent, lookupOrcaChatBinding, readOrcaStoreMeta } from '../core/orca-chat-bindings.ts'
 import { claimOrcaBlankLaunchIntent, claimOrcaChatIntent } from '../core/orca-chat-launch.ts'
+import { isOrcaChatSwitchedToAgy } from '../core/orca-chat-record.ts'
 import {
   findRealAgyBin,
   formatTaggedChatTitle,
@@ -680,7 +681,14 @@ export async function runAgyShim(
 
   // Unbound Chat: confirm it is newly created before applying target or writing a binding (ADR-0096 F02).
   const checkNew = await confirmNewUnboundOrcaChat(paths.stateDir, sessionId, rawArgs, env, deps.inspectOrca)
-  if (!checkNew.confirmed) {
+  // WHY: a Chat switched here from another AI has replies but no Antigravity conversation, so it is picked for like a
+  // new one (ADR-0096). Its first prompt and title are older than this launch: no launch intent, no auto-tag.
+  const switched =
+    (checkNew.confirmed || checkNew.priorHistory) &&
+    !agyFamily.resumedSession?.(rawArgs) &&
+    isolatedSlot !== null &&
+    (await isOrcaChatSwitchedToAgy(isolatedSlot.slotDir, sessionId))
+  if (!checkNew.confirmed && !switched) {
     const mainAcc = allAccounts.find((a) => a.isMain)
     // WHY: recover only when Orca positively confirmed prior history (never on transient inspect failures or
     // incomplete snapshots) AND the isolated slot physically holds a conversation DB with no foreign owner links.
@@ -724,24 +732,26 @@ export async function runAgyShim(
       return spawner(realAgy, mainLaunch.args, mainLaunch.env)
     }
     io.err(
-      `sideby: Orca Chat ${sessionId} is unconfirmed (${checkNew.reason}); not applying default target or guessing an account.`,
+      `sideby: Orca Chat ${sessionId} is unconfirmed (${checkNew.reason}); not applying default target or guessing an account. Start a new Chat in Orca to go on.`,
     )
     return 1
   }
 
   // WHY: check for a matching one-shot prompt-hash or blank-launch intent before falling back to `config.orca.target` or `auto` (ADR-0098).
-  const intent = checkNew.firstUserPrompt
-    ? await claimOrcaChatIntent(paths.stateDir, checkNew.firstUserPrompt, {
-        ...(checkNew.firstUserShortened ? { shortened: true } : {}),
+  const fresh = checkNew.confirmed && !switched ? checkNew : null
+  const intent = fresh?.firstUserPrompt
+    ? await claimOrcaChatIntent(paths.stateDir, fresh.firstUserPrompt, {
+        ...(fresh.firstUserShortened ? { shortened: true } : {}),
         now: now(),
       })
     : null
-  const blankIntent = intent
-    ? null
-    : await claimOrcaBlankLaunchIntent(paths.stateDir, {
-        ...(env.PWD ? { cwd: env.PWD } : {}),
-        now: now(),
-      })
+  const blankIntent =
+    intent || !fresh
+      ? null
+      : await claimOrcaBlankLaunchIntent(paths.stateDir, {
+          ...(env.PWD ? { cwd: env.PWD } : {}),
+          now: now(),
+        })
   const isAiTask = Boolean(intent?.aiTask)
 
   // WHY: resolve from claimed intent, pinned config.orca.target, or `auto` cached quota (zero stdin, zero blocking /usage).
@@ -806,9 +816,9 @@ export async function runAgyShim(
   }
   // WHY: best-effort opt-in auto-tag runs concurrently with `agy acp` only when a brand-new Chat creates its binding (ADR-0096).
   let autoTagTask: Promise<unknown> = Promise.resolve()
-  if (config.orca?.autoTag && bindRes.created && checkNew.initialTitle) {
+  if (config.orca?.autoTag && bindRes.created && fresh?.initialTitle) {
     const accountLabel = resolveShimAccountLabel(boundAccount, allAccounts, config)
-    const formatted = formatTaggedChatTitle(checkNew.initialTitle, accountLabel)
+    const formatted = formatTaggedChatTitle(fresh.initialTitle, accountLabel)
     if (formatted.ok && formatted.changed) {
       autoTagTask = tagOrcaChat(env, sessionId, formatted.title, deps.inspectOrca).catch(() => {})
     }

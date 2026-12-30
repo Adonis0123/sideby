@@ -1,7 +1,7 @@
 // WHY: ADR-0096 tests for `runAgyShim`, `sideby orca` subcommands + schema validation, and Doctor `orca.*` warnings.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { describe, it } from 'node:test'
@@ -13,6 +13,8 @@ import {
   readOrcaChatBinding,
   writeOrcaSetupMeta,
 } from '../core/orca-chat-bindings.ts'
+import { writeOrcaChatIntent } from '../core/orca-chat-launch.ts'
+import { isOrcaChatSwitchedToAgy } from '../core/orca-chat-record.ts'
 import { orcaShimDir } from '../core/orca-shim.ts'
 import { quotaStoreFile, writeQuotaStore } from '../core/quota-store.ts'
 import { agyFamily } from '../families/agy/index.ts'
@@ -594,6 +596,123 @@ describe('sideby orca CLI, agy-shim, and Doctor (ADR-0096)', () => {
         1,
       )
       assert.equal(await readOrcaChatBinding(stateDir, 'chat-iso-other-owner', 'agy'), null)
+
+      // WHY: a Chat switched here from another AI shows that AI's replies but never held an Antigravity conversation, so
+      // it starts and binds without a launch intent or a tag; any other record, slot or a resume flag stays refused.
+      const { DatabaseSync } = await import('node:sqlite')
+      const dbFile = h.path('Library/Application Support/orca/agent-session-domain.db')
+      const orcaDb = new DatabaseSync(dbFile)
+      orcaDb.exec(`PRAGMA journal_mode = WAL;
+        CREATE TABLE agent_session_records (session_id TEXT PRIMARY KEY, record_json TEXT NOT NULL);
+        CREATE TABLE agent_session_past_conversations (session_id TEXT, provider TEXT, native_id TEXT)`)
+      const configFile = h.path('.config/sideby/config.json')
+      const savedConfig = await readFile(configFile, 'utf8').catch(() => null)
+      const parsedConfig = JSON.parse(savedConfig ?? '{}')
+      await h.write(
+        '.config/sideby/config.json',
+        JSON.stringify({ ...parsedConfig, orca: { ...parsedConfig.orca, autoTag: true } }),
+      )
+      const intentDir = join(stateDir, 'orca-chat', 'intents')
+      await writeOrcaChatIntent(stateDir, { prompt: 'earlier question', account: 'agy:002' })
+      const intents = (await readdir(intentDir)).sort()
+      assert.ok(intents.length > 0)
+      const handoff = { providerHandoff: { fromProvider: 'codex' }, providerHandleChain: [] as unknown }
+      const cases: Array<
+        [string, object, boolean, { held?: true; other?: true; past?: true; resume?: true; userOnly?: true }?]
+      > = [
+        ['switched-new', handoff, true],
+        ['switched-user-only', handoff, true, { userOnly: true }],
+        ['switched-elsewhere', { ...handoff, providerHandleChain: [{}] }, false],
+        ['switched-null-chain', { ...handoff, providerHandleChain: null }, false],
+        ['switched-object-from', { ...handoff, providerHandoff: { fromProvider: {} } }, false],
+        ['switched-never', { providerHandleChain: [] }, false],
+        ['switched-held', handoff, false, { held: true }],
+        ['switched-other-slot', handoff, false, { other: true }],
+        ['switched-and-back', handoff, false, { past: true }],
+        ['switched-resume', handoff, false, { resume: true }],
+      ]
+      for (const [id, record, starts, opt = {}] of cases) {
+        const name = createHash('sha256')
+          .update(opt.other ? 'another-chat' : id)
+          .digest('hex')
+          .slice(0, 32)
+        const slot = `Library/Application Support/orca/agy-sessions/${name}`
+        await h.mkdir(`${slot}/conversations`)
+        if (opt.held) await h.write(`${slot}/conversations/c.db.migrating`, 'sqlite')
+        orcaDb
+          .prepare('INSERT INTO agent_session_records VALUES (?, ?)')
+          .run(id, JSON.stringify({ schemaVersion: 2, provider: 'antigravity', ...record }))
+        if (opt.past)
+          orcaDb
+            .prepare('INSERT INTO agent_session_past_conversations VALUES (?, ?, ?)')
+            .run(id, 'antigravity', 'x')
+        const before = spawned.length
+        const renames: string[] = []
+        const code = await runAgyShim(
+          [
+            'acp',
+            '--gemini-dir',
+            h.path('.gemini'),
+            '--app-data-dir',
+            `../${slot}`,
+            ...(opt.resume ? ['--resume', '11111111-2222-4333-8444-555555555555'] : []),
+          ],
+          io,
+          {
+            env: {
+              ...h.env,
+              ORCA_STRUCTURED_SESSION: '1',
+              ORCA_AGENT_SESSION_ID: id,
+              ORCA_USER_DATA_PATH: h.path('Library/Application Support/orca'),
+            },
+            spawnHost: spawner,
+            inspectOrca: {
+              findBin: async () => '/usr/local/bin/orca',
+              run: async (bin, args) => {
+                if (args[0] === 'chat') renames.push(args.join(' '))
+                if (args[0] !== 'agent' || args[1] !== 'read') return fakeOrcaClean.run(bin, args)
+                return {
+                  exitCode: 0,
+                  stdout: JSON.stringify({
+                    ok: true,
+                    result: {
+                      kind: 'chat',
+                      agent: 'antigravity',
+                      limited: false,
+                      entries: [
+                        { kind: 'message', role: 'user', text: 'earlier question' },
+                        ...(opt.userOnly
+                          ? []
+                          : [{ kind: 'message', role: 'assistant', text: 'reply from the other AI' }]),
+                        { kind: 'error', text: 'Antigravity stopped before it finished starting.' },
+                      ],
+                    },
+                  }),
+                }
+              },
+            },
+          },
+        )
+        assert.equal(code, starts ? 0 : 1, id)
+        assert.equal(spawned.length - before, starts ? 1 : 0, id)
+        assert.equal((await readOrcaChatBinding(stateDir, id, 'agy')) !== null, starts, id)
+        assert.deepEqual(renames, [], id)
+        assert.deepEqual((await readdir(intentDir)).sort(), intents, id)
+      }
+      const closedId = 'switched-new'
+      const closedSlot = h.path(
+        `Library/Application Support/orca/agy-sessions/${createHash('sha256').update(closedId).digest('hex').slice(0, 32)}`,
+      )
+      assert.equal(await isOrcaChatSwitchedToAgy(closedSlot, closedId), true)
+      orcaDb.close()
+      assert.equal(await isOrcaChatSwitchedToAgy(closedSlot, closedId), false)
+      assert.deepEqual(
+        (await readdir(h.path('Library/Application Support/orca'))).filter((f) => /-(wal|shm)$/.test(f)),
+        [],
+      )
+      await rm(intentDir, { recursive: true, force: true })
+      if (savedConfig === null) await rm(configFile, { force: true })
+      else await writeFile(configFile, savedConfig)
 
       // WHY: non-default `--gemini-dir` (e.g. Orca managed account home) must still pass straight through untouched.
       const foreignArgs = [

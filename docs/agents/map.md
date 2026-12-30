@@ -60,6 +60,7 @@ src/
 │                   history.ts, history-index.ts (SQLite index, ADR-0042), history-group.ts, history-project.ts (which Project a folder is, for every list, ADR-0154),
 │                   history-open.ts (`history open`, ADR-0098), project-categories.ts (plugin categories, ADR-0044),
 │                   orca-chat.ts (Orca Chat CLI adapter, ADR-0088), orca-chat-bindings.ts (sticky `agy` Chat bindings, ADR-0091/0096),
+│                   orca-chat-record.ts (read-only: was a Chat switched to Antigravity from another AI, ADR-0096),
 │                   orca-chat-launch.ts (prompt-hash intents & Chat launch, ADR-0098), orca-start.ts (the New AI session menu and `orca open --here`, ADR-0153), orca-shim.ts (opt-in `agy` PATH shim, ADR-0096),
 │                   orca-terminals.ts (session terminal lookup, ADR-0101), orca-open.ts (`orca open`, ADR-0111),
 │                   orca-launch-link.ts (Orca Launch Links, ADR-0114/0115), orca-plugin.ts (Orca sideby-sessions plugin sync, ADR-0119),
