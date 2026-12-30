@@ -50,6 +50,7 @@ export function createComposer(side) {
     },
     icon('plus', 16),
   )
+  input.addEventListener('focus', () => void side.answerer.readAhead())
   /** WHY: the words of the question for a feature that completes them; `from` and `to` are the same with nothing selected. */
   const box = {
     caret: () => ({ from: input.selectionStart, to: input.selectionEnd }),
@@ -83,7 +84,13 @@ export function createComposer(side) {
       if (ev.key !== 'Enter' || ev.shiftKey) return false
       ev.preventDefault()
       // WHY: ADR-0150: a question goes by a key the user pressed for it, never by one still held from an answer given elsewhere.
-      if (!ev.repeat) submit()
+      if (ev.repeat) return true
+      const s = current()
+      if (!side.asking.busyHere()) submit()
+      else if (s.draft.trim()) {
+        s.early = true
+        drawComposer()
+      }
       return true
     },
   })

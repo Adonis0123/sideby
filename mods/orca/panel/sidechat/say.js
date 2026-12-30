@@ -9,16 +9,22 @@ export function createSay(side) {
   const sayBox = el('div', { class: 'c-say' })
   /** WHY: only what sideby read out of the bytes says what a file is; until then it has no type here. */
   const blind = (s, a) => a?.images === false && s.files.some(side.draft.isPicture)
+  /** ADR-0163: which earlier questions sideby tells the next one about. */
+  const goesAlong = (x) =>
+    x.status === 'done' || x.steps?.length > 0 || (x.status === 'stopped' && Boolean(x.answer?.trim()))
   /** ADR-0161: whether earlier questions, which go along with the next one, have pictures this account cannot see. */
   const blindBefore = (s, a) =>
     a?.images === false &&
-    (chats.get(s.id)?.turns ?? []).some((x) => x.status === 'done' && x.files?.some(side.draft.isPicture))
+    (chats.get(s.id)?.turns ?? []).some((x) => goesAlong(x) && x.files?.some(side.draft.isPicture))
   /** ADR-0161: what stands in the way of the next question, above the box: a choice not kept, a picture nobody would see. */
   function drawSay(s, a) {
     const cannot = blind(s, a) ? fill(t.blindText, { tool: familyName(a.family) }) : ''
     const before = !cannot && blindBefore(s, a) ? fill(t.blindBefore, { tool: familyName(a.family) }) : ''
-    fillBox(sayBox, s, [s.pickError?.text, cannot, before], () => [
+    s.early = Boolean(s.early && s.draft.trim() && side.asking.busyHere())
+    const line = (text) => text && el('p', { class: 'c-note', role: 'status' }, text)
+    fillBox(sayBox, s, [s.pickError?.text, s.pickSaid, cannot, before, s.early], () => [
       s.pickError && el('p', { class: 'c-note warn', role: 'alert' }, s.pickError.text),
+      line(!s.pickError && s.pickSaid),
       cannot &&
         el(
           'div',
@@ -35,7 +41,8 @@ export function createSay(side) {
             t.other,
           ),
         ),
-      before && el('p', { class: 'c-note', role: 'status' }, before),
+      line(before),
+      line(s.early && t.stillBusy),
     ])
   }
   function drawVendor(s, a) {
