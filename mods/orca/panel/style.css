@@ -3993,10 +3993,11 @@ mark {
 /* ADR-0162: one height for every text, so a button that comes or goes moves nothing. */
 .k-foot-line {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  height: 46px;
-  padding: 0 12px;
+  gap: 6px 8px;
+  min-height: 46px;
+  padding: 6px 12px;
   font-size: 11.5px;
   line-height: 1.4;
   color: var(--sb-muted-fg);
@@ -4009,15 +4010,24 @@ mark {
 }
 
 .k-foot-say {
-  flex: 1;
+  flex: 1 1 136px;
   min-width: 0;
   animation: k-in 160ms var(--sb-ease);
 }
 
 /* WHY: one class, so that `.sb-skills *` still stops it where the user wants less motion. */
-.k-over {
+.k-foot-acts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   flex-shrink: 0;
+  margin-left: auto;
   animation: k-in 160ms var(--sb-ease);
+}
+
+.k-over,
+.k-recopy {
+  flex-shrink: 0;
 }
 
 @keyframes k-in {

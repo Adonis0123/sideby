@@ -315,7 +315,7 @@ This workflow has the id `mine` and comes first in the list. Without `flowName`,
 In Orca, click a skill anywhere in the panel. What happens depends on what is in front:
 
 - **An AI in a terminal** of the workspace in front: the call, such as `/deploy`, appears at your cursor. sideby does not press Enter, and you go on typing. Click more skills to add more.
-- **An Orca Chat**: the call is copied, as Orca lets no plugin type there. Skills you click one after another are copied together, so [one paste brings them all](#several-skills-in-a-chat).
+- **An Orca Chat**: when your version of Orca offers `chat.insertInput` to the plugin, the skill goes straight into the Chat's input and focuses it; otherwise the call is copied, and skills you click one after another are copied together so [one paste brings them all](#several-skills-in-a-chat).
 - **Something else**, such as a file or a web page: the call is copied, and you paste it where you want it.
 
 When the AI is asking you something, or sideby finds no place to type, the call is copied and the row says why.
@@ -326,18 +326,16 @@ In the panel, a click on a call copies it.
 
 ### Several skills in a Chat
 
-1. Click the skills in the order you want them. Each row gets a green mark with a check and its number. A second click on the same skill does not add it again.
-2. Click into the Chat's input and paste once: `/review /deploy`.
-3. In a Chat of Claude Code, Codex or Antigravity CLI, press Tab. When Orca's list is open and marks your last skill, Tab turns it into a skill label and sends nothing. Enter does the same only while that list is open: without it, Enter sends the message.
+1. Click the skills in the order you want them. Each row gets a green mark with a check and its number. Click a marked row again to remove it and renumber the rest.
+2. Click into the Chat's input and paste once: `/review /deploy `. The copied text ends with a space, so no menu blocks the Chat and you can keep typing right away without pressing Tab.
 
-When you leave the panel, to paste or for anything else, the next click starts a new set, so nothing is pasted twice. **Start over** at the bottom does the same without leaving.
+Your picked skills stay marked while you click into the Chat or another window, so you can come back to add or remove one, or click **Copy** at the bottom if you copied something else meanwhile. The set clears automatically once the Chat starts its next turn, when you switch to another Chat, or when you click **Clear** (or press Escape).
 
 Good to know:
 
-- Only the last skill becomes a label. The ones before it stay text. Codex loads every skill you name, label or not. Claude Code starts the skill at the very beginning of a message and hands it the rest as its text.
-- In Claude Code and Antigravity CLI, press Tab after every paste, or a second paste sticks to the first. Type a space before you paste behind a word. In an empty input, type nothing first: Claude Code starts a skill only at the very beginning. In Codex you need neither, as the text starts with a space of its own.
-- Names the Chat uses for its own commands, such as `plan` or `clear`, stay text too, as Tab would run that command. The line at the bottom leaves out Tab then. Enter runs the command when it stands alone in the input.
-- A skill you added after the Chat started may be missing from Orca's list. Look at the entry it marks before you press Tab or Enter: it can be another skill whose name starts the same. When no list opens, the skill stays text, and Enter sends it.
+- In Claude Code and Antigravity CLI, paste at the very start of your message: neither AI starts leading `/name` skills when text stands before them. In Codex the copied text starts with a space of its own and works anywhere in the message.
+- If a single skill shares its name with a built-in Chat command such as `/clear`, type your prompt after `/clear ` before pressing Enter: Orca trims trailing spaces on send and runs a bare `/clear` as a Chat command.
+- When you pick two or more skills in a Claude Code Chat and any skill after the first is in **Only when you call it**, sideby adds its `SKILL.md` path beside that call (`/deploy (~/.agents/skills/deploy/SKILL.md)`) so Claude Code loads every picked skill instead of only the first.
 
 On **Running** in Orca, a session that waits for your next prompt also offers up to three skills you use most at that point. One click there **sends** the skill to that session.
 
@@ -409,7 +407,7 @@ Three things to know:
 | Codex | Still sees it | Still sees it |
 | Grok Build | Still sees it | Does not see it |
 | pi | Still sees it | Does not see it |
-| Antigravity CLI | Still sees it | Still sees it |
+| Antigravity CLI | Still sees it | Does not see it |
 
 Codex can turn a skill off for one session, but then `$release-notes` does nothing either. A skill that you cannot call is of no use, so sideby leaves it on. For Grok Build, pi and Antigravity CLI, sideby has no switch for one session that keeps the skill callable. The lists say which AI still sees a skill.
 

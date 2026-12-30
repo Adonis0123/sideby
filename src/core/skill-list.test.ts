@@ -15,6 +15,11 @@ test('one row per skill, its hint from the file or the description, and nothing 
     ])
     await h.write('.agents/skills/broken/SKILL.md', 'no header\n')
     await h.write('.agents/skills/folder/SKILL.md', skillText('called'))
+    await h.write(
+      '.agents/skills/manual-own/SKILL.md',
+      skillText('manual-own', 'disable-model-invocation: true\n'),
+    )
+    await h.write('.gemini/antigravity-cli/settings.json', '{}\n')
     await h.mkdir('.agents/skills/not-a-skill')
     await h.mkdir('.claude/skills')
     for (const n of ['deploy', 'broken'])
@@ -38,6 +43,9 @@ test('one row per skill, its hint from the file or the description, and nothing 
     assert.deepEqual(row('deploy')?.origins, ['~/.claude/skills/deploy', '~/.agents/skills/deploy'])
     assert.equal(row('lint')?.hint, 'marker lint')
     assert.equal(row('called')?.say, 'by its folder')
+    assert.equal(row('manual-own')?.manualBy, 'own')
+    assert.equal(row('manual-own')?.families.agy?.hides, true)
+    assert.equal(row('manual-own')?.families.codex?.hides, false)
     assert.equal(row('broken')?.hint, undefined)
     assert.deepEqual(row('broken')?.families.codex, { state: 'missing', why: 'header' })
     assert.equal(row('broken')?.families.claude?.invocation, '/broken')
@@ -47,7 +55,7 @@ test('one row per skill, its hint from the file or the description, and nothing 
 
     const claude = await rt.skillList({ dir: h.path('app'), family: 'claude' })
     assert.deepEqual(claude.skills.map((s) => s.name).sort(), ['broken', 'deploy'])
-    assert.equal(claude.elsewhere, 3)
+    assert.equal(claude.elsewhere, 4)
     assert.deepEqual(diffSnapshots(before, await snapshot(h.home)), [])
 
     await h.write('.config/sideby/skill-hints.json', '{ not json')

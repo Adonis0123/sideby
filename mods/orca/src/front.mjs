@@ -41,8 +41,15 @@ export function frontOf(snap, terminals) {
   const tabs = Array.isArray(snap?.tabs) ? snap.tabs.filter((t) => t && t.id === snap.activeTabId) : []
   const tab = tabs[0]
   if (tabs.length !== 1 || !tab.id || tab.type !== snap.activeTabType) return { kind: 'other' }
-  if (tab.type === 'agent-session')
-    return { kind: 'chat', agent: tab.agent, ...(tab.isActive === true ? { session: tab.sessionId } : {}) }
+  if (tab.type === 'agent-session') {
+    const pane = tab.terminal ?? tab.paneKey
+    return {
+      kind: 'chat',
+      agent: tab.agent,
+      ...(tab.isActive === true ? { session: tab.sessionId } : {}),
+      ...(tab.isActive === true && typeof pane === 'string' ? { pane } : {}),
+    }
+  }
   if (tab.type !== 'terminal') return { kind: 'other' }
   // WHY: a status that names no agent is one that has ended; no status at all leaves it to sideby's own listing.
   const agent = tab.agentStatus ? (tab.agentStatus.agentType ?? '') : undefined

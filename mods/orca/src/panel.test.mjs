@@ -355,7 +355,7 @@ class FakeElement extends FakeNode {
   }
 }
 
-async function mountPanel(requestHandler, itsStorage, slowMs = 0) {
+async function mountPanel(requestHandler, itsStorage, slowMs = 0, host = undefined) {
   const clock = makeFakeClock()
   const intervals = []
   const heard = new Map()
@@ -445,6 +445,7 @@ async function mountPanel(requestHandler, itsStorage, slowMs = 0) {
 
   globalThis.orca = {
     locale: 'en',
+    ...(host ? { host } : {}),
     on() {},
     plugin: {
       on(name, fn) {
@@ -952,15 +953,17 @@ test('the panel says which copy to switch off only while both are on (ADR-0160)'
   }
 })
 
-async function mountSkills({ chat = true, family = 'claude', names = ['draft', 'plan', 'ship'] } = {}) {
+async function mountSkills({ chat = true, family = 'claude', names = ['draft', 'plan', 'ship'], host } = {}) {
   const base = makeBaseResponses()
   const both = (name) => ({ claude: `/${name}`, codex: `$${name}` })
+  const chatKey = chat ? 'c1' : ''
   const list = {
     ok: true,
     ranked: true,
     place: '/work/app',
     family,
     chat,
+    chatKey,
     skills: names.map((name) => ({ name, calls: both(name), hint: name, used: false })),
     flow: [],
     recent: [],
@@ -968,21 +971,30 @@ async function mountSkills({ chat = true, family = 'claude', names = ['draft', '
   const uses = []
   const view = {
     uses,
-    front: { family, chat, taken: [] },
-    answer: (name) => ({ say: 'chat', family, tab: true, taken: [name] }),
+    front: { family, chat, chatKey, taken: [] },
+    answer: (name) => ({ say: 'chat', family, chatKey, taken: [name] }),
   }
-  const { root, clock, windowListeners } = await mountPanel(async (method, params) => {
-    if (method === 'skills.list') return list
-    if (method === 'skills.front') return view.front
-    if (method !== 'skills.use' && method !== 'skills.copy') return base[method] ?? { ok: true }
-    uses.push({ method, ...params })
-    return view.answer(params.name, method)
-  })
+  const { root, clock, heard, windowListeners } = await mountPanel(
+    async (method, params) => {
+      if (method === 'skills.list') return list
+      if (method === 'skills.front') return view.front
+      if (!['skills.use', 'skills.copy', 'skills.recopy', 'skills.clear'].includes(method))
+        return base[method] ?? { ok: true }
+      uses.push({ method, ...params })
+      if (method === 'skills.clear') return { ok: true, taken: [], apart: false }
+      return view.answer(params?.name, method, params)
+    },
+    undefined,
+    0,
+    host,
+  )
   const settle = () => flushMicrotasks(20)
   root.querySelectorAll('.sb-seg-btn')[2].click()
   await settle()
   return {
     ...view,
+    root,
+    heard,
     set: (more) => Object.assign(view, more),
     settle,
     clock,
@@ -1008,39 +1020,262 @@ async function mountSkills({ chat = true, family = 'claude', names = ['draft', '
       for (const fn of input.listeners.get('input')) fn({ target: input })
       await settle()
     },
+    async pressKey(key, target, extra = {}) {
+      const ev = {
+        key,
+        target,
+        stopped: false,
+        preventDefault() {},
+        stopPropagation() {
+          this.stopped = true
+        },
+        ...extra,
+      }
+      for (let cur = target; cur && !ev.stopped; cur = cur.parentNode)
+        for (const fn of cur.listeners?.get('keydown') ?? []) fn(ev)
+      await settle()
+    },
   }
 }
 
-test('the line at the bottom of a Chat says what helps: nothing to click, picked, a failed copy, gone (ADR-0162)', async () => {
+test('the line at the bottom of a Chat keeps picked skills across blur, supports Copy and Clear, and omits Tab (ADR-0162, ADR-0164)', async () => {
   const at = await mountSkills()
   const open = () => at.foot().className.includes('open')
   assert.ok(open())
+  assert.match(at.text(), /Click to copy.*click again to remove/)
+  assert.doesNotMatch(at.text(), /Tab/)
   await at.search('zzzz')
   assert.ok(!open(), 'nothing to click, so nothing about clicking')
   await at.search('')
   await at.tap(0)
-  assert.match(at.text(), /1 skill picked.*press Tab/)
+  assert.match(at.text(), /1 skill picked — paste in the Chat\..*paste at the very start/)
   await at.search('zzzz')
   assert.ok(open(), 'what was picked is still there to paste')
   await at.search('')
-  at.set({ answer: () => ({ say: 'not-copied', family: 'claude', tab: true, taken: ['draft'] }) })
+  at.set({ answer: () => ({ say: 'not-copied', family: 'claude', taken: ['draft'] }) })
   await at.tap(1)
-  assert.match(at.text(), /1 skill picked.*press Tab/)
+  assert.match(at.text(), /1 skill picked/)
   at.leave()
-  assert.match(at.text(), /press Tab every time.*space first/)
+  assert.equal(at.badge(0).textContent, '1', 'blur keeps the picked set')
+  assert.match(at.text(), /1 skill picked/)
 
-  at.set({ answer: (name) => ({ say: 'chat', family: 'codex', tab: true, apart: true, taken: [name] }) })
+  at.set({ answer: () => ({ say: 'chat', family: 'claude', taken: ['draft'] }) })
+  at.root.querySelector('.k-recopy').click()
+  await at.settle()
+  assert.equal(at.root.querySelector('.k-recopy').textContent, 'Copied')
+  assert.equal(at.uses.at(-1)?.method, 'skills.recopy')
+
+  at.set({ answer: () => ({ say: 'not-copied', family: 'claude', taken: ['draft'] }) })
+  at.root.querySelector('.k-recopy').click()
+  await at.settle()
+  assert.equal(at.root.querySelector('.k-recopy').textContent, 'Try again')
+  assert.match(at.text(), /Couldn't copy\. Click again\./)
+  assert.equal(at.root.querySelector('.k-live').textContent, "Couldn't copy. Click again.")
+  assert.equal(at.badge(0).textContent, '1')
+
+  const fresh = await mountSkills()
+  await fresh.tap(0)
+  fresh.root.querySelector('.k-recopy').click()
+  await fresh.settle()
+  assert.equal(fresh.root.querySelector('.k-live').textContent, 'Copied')
+  fresh.set({ answer: () => ({ say: 'not-copied', family: 'claude', taken: ['draft'] }) })
+  fresh.root.querySelector('.k-recopy').click()
+  await fresh.settle()
+  assert.equal(
+    fresh.root.querySelector('.k-live').textContent,
+    "Couldn't copy. Click again.",
+    'failed recopy announces failure even while prior row Copied timer is still active',
+  )
+  const heldRecopy1 = deferred()
+  const heldShip1 = deferred()
+  fresh.set({
+    answer: (_name, method) => (method === 'skills.recopy' ? heldRecopy1.promise : heldShip1.promise),
+  })
+  fresh.root.querySelector('.k-recopy').click()
+  void fresh.tap(2)
+  heldRecopy1.resolve({ say: 'chat', family: 'claude', taken: ['draft'] })
+  await fresh.settle()
+  heldShip1.resolve({ say: 'not-copied', family: 'claude', taken: ['draft'] })
+  await fresh.settle()
+  assert.equal(
+    fresh.root.querySelector('.k-live').textContent,
+    "Couldn't copy. Click again.",
+    'pending recopy success does not override newer row failure',
+  )
+  const heldRecopy2 = deferred()
+  const heldShip2 = deferred()
+  fresh.set({
+    answer: (_name, method) => (method === 'skills.recopy' ? heldRecopy2.promise : heldShip2.promise),
+  })
+  fresh.root.querySelector('.k-recopy').click()
+  void fresh.tap(1)
+  heldRecopy2.resolve({ say: 'not-copied', family: 'claude', taken: ['draft'] })
+  await fresh.settle()
+  heldShip2.resolve({ say: 'chat', family: 'claude', taken: ['draft', 'plan'] })
+  await fresh.settle()
+  assert.equal(fresh.root.querySelector('.k-live').textContent, 'Copied')
+  assert.equal(fresh.root.querySelector('.k-recopy').textContent, 'Copy')
+
+  await at.search('ship')
+  const usesBeforeEsc = at.uses.length
+  await at.pressKey('Escape', at.root.querySelector('.sb-skills input'), { isComposing: true, keyCode: 229 })
+  assert.equal(at.root.querySelector('.sb-skills input').value, 'ship', 'IME Escape leaves query intact')
+  assert.equal(at.uses.length, usesBeforeEsc)
+  await at.pressKey('Escape', at.rows()[0])
+  assert.equal(at.root.querySelector('.sb-skills input').value, '')
+  assert.equal(at.uses.length, usesBeforeEsc, 'Escape with an active query does not clear picks')
+  await at.pressKey('Escape', at.root.querySelector('.k-recopy'))
+  assert.equal(at.uses.at(-1)?.method, 'skills.clear')
+  assert.equal(at.badge(0).getAttribute('aria-hidden'), 'true')
+
+  at.set({ answer: (name) => ({ say: 'chat', family: 'codex', apart: true, taken: [name] }) })
   await at.tap(2)
-  at.leave()
-  assert.match(at.text(), /then press Tab\..*new set/)
+  assert.match(at.text(), /1 skill picked.*Click a picked row to remove it/)
+
+  at.root.querySelector('.k-over').click()
+  await at.settle()
+  assert.equal(at.uses.at(-1)?.method, 'skills.clear')
+  assert.equal(at.badge(2).getAttribute('aria-hidden'), 'true')
+
+  const slowRecopy = deferred()
+  at.set({ answer: () => ({ say: 'chat', family: 'claude', taken: ['draft', 'ship'] }) })
+  await at.tap(0)
+  assert.match(at.text(), /2 skills picked/)
+  at.set({ answer: () => slowRecopy.promise })
+  at.root.querySelector('.k-recopy').click()
+  await at.settle()
+  at.heard.get('skills.taken')({ taken: [], apart: false })
+  await at.settle()
+  assert.equal(at.badge(0).getAttribute('aria-hidden'), 'true', 'cleared when the Chat starts its turn')
+  slowRecopy.resolve({ say: 'chat', family: 'claude', taken: ['draft', 'ship'] })
+  await at.settle()
+  assert.equal(at.badge(0).getAttribute('aria-hidden'), 'true', 'stale reply after turn start is discarded')
 
   const nobody = await mountSkills({ family: '' })
-  assert.doesNotMatch(nobody.text(), /several/, 'no set where the AI is unknown')
+  assert.doesNotMatch(nobody.text(), /combine/, 'no set where the AI is unknown')
 })
 
-test('one row twice is one click for who stayed; after leaving the worker is asked, and a retry counts (ADR-0162)', async () => {
+test('chat.insertInput inserts directly, guards cold-start ordering, and falls back to copy on refusal (ADR-0164)', async () => {
+  const inserted = []
+  let impl = async (params) => {
+    inserted.push(params.skill)
+    return { inserted: 'skill' }
+  }
+  const host = {
+    has: (method) => method === 'chat.insertInput',
+    call: (method, params) => {
+      assert.equal(method, 'chat.insertInput')
+      return impl(params)
+    },
+  }
+  const at = await mountSkills({ host })
+  assert.equal(
+    at.foot().className.includes('open'),
+    false,
+    'no copy banner when chat.insertInput is available',
+  )
+  await at.tap(0)
+  at.leave()
+  await at.tap(0)
+  assert.deepEqual(inserted, ['draft'], '500 ms double-click guard holds across blur for direct insertion')
+  assert.equal(at.uses.at(-1)?.inserted, true, 'worker mirrors single call to clipboard in the background')
+  assert.equal(at.uses.at(-1)?.originFamily, 'claude')
+  at.front.chatKey = 'c2'
+  at.clock.advance(2100)
+  await at.settle()
+  await at.tap(0)
+  assert.deepEqual(
+    inserted,
+    ['draft', 'draft'],
+    'distinct Chat polled within 500 ms is not blocked by double-click guard',
+  )
+  assert.equal(
+    at.badge(0).getAttribute('aria-hidden'),
+    'true',
+    'no multi-select badge when inserted directly',
+  )
+
+  const cold = deferred()
+  impl = (params) => {
+    inserted.push(params.skill)
+    return cold.promise
+  }
+  await at.tap(1)
+  await at.tap(2)
+  assert.deepEqual(
+    inserted,
+    ['draft', 'draft', 'plan'],
+    'second click does not race ahead of cold first pick',
+  )
+  assert.match(at.says(2), /Inserting the previous skill/)
+  at.set({ answer: (_name, method) => (method === 'skills.copy' ? { say: 'copied' } : { say: null }) })
+  await at.other(2)
+  assert.equal(at.uses.at(-1)?.method, 'skills.copy')
+  cold.resolve({ inserted: 'skill' })
+  await at.settle()
+  assert.equal(
+    at.uses.at(-1)?.mirror,
+    false,
+    'older pending insertion does not overwrite a newer explicit copy',
+  )
+  assert.match(at.says(2), /Copied \$ship/)
+
+  const lateRefuse = deferred()
+  impl = () => lateRefuse.promise
+  await at.tap(2)
+  await at.other(1)
+  const usesBeforeLateRefuse = at.uses.length
+  lateRefuse.reject(Object.assign(new Error('gone'), { code: 'unavailable' }))
+  await at.settle()
+  assert.equal(
+    at.uses.length,
+    usesBeforeLateRefuse,
+    'late rejected insertion does not overwrite newer explicit copy via fallback',
+  )
+
+  at.set({ answer: (name) => ({ say: 'chat', family: 'claude', chatKey: 'c2', taken: [name] }) })
+  impl = async () => {
+    throw Object.assign(new Error('split'), { code: 'unavailable' })
+  }
+  await at.tap(2)
+  assert.equal(at.uses.at(-1)?.method, 'skills.use')
+  assert.equal(at.uses.at(-1)?.copyOnly, true, 'rejected insertion uses copy-only fallback bound to origin')
+  assert.equal(at.uses.at(-1)?.originChat, 'c2')
+  assert.equal(at.uses.at(-1)?.originFamily, 'claude')
+  assert.equal(
+    at.foot().className.includes('open'),
+    true,
+    'fallback set exposes Copy and Clear actions even while direct insertion stays armed',
+  )
+  assert.ok(at.root.querySelector('.k-recopy'))
+
+  let nowMs = Date.now()
+  const origNow = Date.now
+  Date.now = () => nowMs
+  try {
+    nowMs += 600
+    impl = async (params) => {
+      inserted.push(params.skill)
+      return { inserted: 'skill' }
+    }
+    await at.tap(0)
+    assert.deepEqual(inserted, ['draft', 'draft', 'plan', 'draft'], 'later clicks still use direct insertion')
+    assert.equal(at.foot().className.includes('open'), false, 'direct insertion clears fallback footer')
+
+    nowMs += 600
+    impl = async () => {
+      throw Object.assign(new Error('proposed'), { code: 'not_permitted' })
+    }
+    await at.tap(0)
+    assert.equal(at.foot().className.includes('open'), true, 'not_permitted switches panel to copy mode')
+  } finally {
+    Date.now = origNow
+  }
+})
+
+test('one row twice within 500 ms is one click; after leaving or 500 ms it counts, and selected text ignores clicks (ADR-0162, ADR-0164)', async () => {
   const term = await mountSkills({ chat: false })
-  term.set({ answer: () => ({ say: null, family: 'claude', tab: false, taken: [] }) })
+  term.set({ answer: () => ({ say: null, family: 'claude', taken: [] }) })
   await term.tap(0)
   term.leave()
   await term.tap(0)
@@ -1062,20 +1297,39 @@ test('one row twice is one click for who stayed; after leaving the worker is ask
   assert.deepEqual(sent(term), [false, true, false, true], 'also while it is typed')
 
   const chat = await mountSkills()
-  await chat.tap(0)
-  await chat.tap(0)
-  assert.equal(chat.uses.length, 1)
-  chat.leave()
-  await chat.tap(0)
-  assert.deepEqual(sent(chat), [false, true])
-  assert.notEqual(chat.uses[1].stay, chat.uses[0].stay)
-  chat.set({ answer: () => ({ say: 'not-copied', family: 'claude', tab: true, taken: ['draft'] }) })
-  await chat.tap(1)
-  await chat.tap(1)
-  assert.equal(chat.uses.length, 4, 'told to click again, the next click counts')
+  const now = Date.now()
+  const origDateNow = Date.now
+  Date.now = () => now
+  try {
+    await chat.tap(0)
+    await chat.tap(0)
+    assert.equal(chat.uses.length, 1)
+    chat.leave()
+    await chat.tap(0)
+    await chat.tap(0)
+    assert.deepEqual(
+      sent(chat),
+      [false, true],
+      'sends one again:true probe with same stay so worker deduplicates same-Chat focus bounce while allowing tab switches',
+    )
+    assert.equal(chat.uses[1].stay, chat.uses[0].stay, 'blur keeps the same stay')
+
+    const origSel = globalThis.window.getSelection
+    globalThis.window.getSelection = () => ({ isCollapsed: false, toString: () => 'picked hint' })
+    await chat.tap(2)
+    assert.equal(chat.uses.length, 2, 'selecting description text does not trigger a row click')
+    globalThis.window.getSelection = origSel
+
+    chat.set({ answer: () => ({ say: 'not-copied', family: 'claude', taken: ['draft'] }) })
+    await chat.tap(1)
+    await chat.tap(1)
+    assert.equal(chat.uses.length, 4, 'told to click again, the next click counts')
+  } finally {
+    Date.now = origDateNow
+  }
 })
 
-test('an answer that comes after the user left, or not at all, still leaves true words and numbers (ADR-0162)', async () => {
+test('an answer that comes after blur, or not at all, still leaves true words and numbers (ADR-0162, ADR-0164)', async () => {
   const at = await mountSkills()
   let go
   const later = (got) =>
@@ -1083,7 +1337,7 @@ test('an answer that comes after the user left, or not at all, still leaves true
       answer: () =>
         new Promise((done) => {
           go = async () => {
-            done({ say: 'chat', family: 'claude', tab: true, ...got })
+            done({ say: 'chat', family: 'claude', ...got })
             await at.settle()
           }
         }),
@@ -1097,37 +1351,24 @@ test('an answer that comes after the user left, or not at all, still leaves true
   )
   at.leave()
   await go()
-  assert.match(at.text(), /press Tab every time/, 'the first copy')
+  assert.match(at.text(), /1 skill picked/, 'the copy stays picked across blur')
   assert.equal(at.says(0), 'Copied')
 
-  at.clock.advance(7000)
-  at.set({ answer: (name) => ({ say: 'chat', family: 'claude', tab: true, taken: [name] }) })
-  await at.tap(0)
-  later({ taken: ['draft', 'ship'] })
-  await at.tap(2)
-  at.leave()
-  await go()
-  assert.deepEqual([at.says(0), at.says(2)], ['draft', 'Copied'], 'nothing was replaced')
-  assert.match(at.text(), /press Tab every time/)
-  assert.equal(at.badge(2).getAttribute('aria-hidden'), 'true', 'no number is read for what is not picked')
-  assert.equal(at.badge(2).getAttribute('aria-label'), null)
-
-  at.set({ answer: () => ({ say: 'copied', tab: false, taken: [] }) })
+  at.set({ answer: () => ({ say: 'copied', taken: [] }) })
   await at.other(1)
-  assert.doesNotMatch(at.text(), /Tab/, 'another form alone is there now')
+  assert.equal(at.badge(0).getAttribute('aria-hidden'), 'true', 'another form alone ends the set')
 
   const lost = await mountSkills()
-  lost.set({ answer: (name) => ({ say: 'chat', family: 'claude', tab: true, taken: [name] }) })
+  lost.set({ answer: (name) => ({ say: 'chat', family: 'claude', taken: [name] }) })
   await lost.tap(0)
   lost.set({
     answer: () => null,
-    front: { family: 'claude', chat: true, taken: ['draft', 'plan'], tab: false },
+    front: { family: 'claude', chat: true, taken: ['draft', 'plan'] },
   })
   await lost.tap(1)
   lost.clock.advance(2500)
   await lost.settle()
   assert.match(lost.text(), /2 skills picked/)
-  assert.doesNotMatch(lost.text(), /Tab/, 'Tab there runs a command')
 })
 
 test('taking a skill out of "Only when you call it" names only the AIs that see it again (ADR-0143)', async () => {
@@ -3181,7 +3422,7 @@ test('a click after leaving counts also while the copy before it is still going 
     'sent at once, with a word that it may be a double click',
   )
   assert.equal(at.uses[2].stay, at.uses[3].stay)
-  assert.notEqual(at.uses[2].stay, at.uses[1].stay)
+  assert.equal(at.uses[2].stay, at.uses[1].stay, 'blur keeps the set in the same stay')
   for (const go of free) go()
   await at.settle()
   assert.match(at.text(), /2 skills/)

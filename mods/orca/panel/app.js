@@ -1964,6 +1964,9 @@ function buildShell() {
     svgIcon,
     morph,
     request: (name, params) => orca.plugin.request(name, params),
+    insertSkill: orca?.host?.has?.('chat.insertInput')
+      ? (skill) => orca.host.call('chat.insertInput', { skill })
+      : null,
     zh: ZH,
     opened: (key, open) => {
       if (open !== undefined) {
@@ -6904,6 +6907,7 @@ async function init() {
     orca.plugin.on('agy.openPicker', () => openAgyPickerFromBar())
     orca.plugin.on('skills.open', () => openSkills(true))
     orca.plugin.on('skills.list', (list) => skills.take(list))
+    orca.plugin.on('skills.taken', (got) => skills.syncTaken(got))
     orca.plugin.on('sidechat.progress', (ev) => side.progress(ev))
     orca.plugin.on('sidechat.lost', (ev) => side.lost(ev.chats))
     orca.plugin.on('history.tools', (ev) => {

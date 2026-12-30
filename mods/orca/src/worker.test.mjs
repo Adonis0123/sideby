@@ -2627,7 +2627,7 @@ test('a click types the call of the AI in front and copies it after; anywhere el
     [{ agentStatus: { state: 'done' } }, 'no-host', 'focus term_a', 'copy /deploy '],
     [{ agentStatus: { agentType: 'codex', state: 'done' } }, 'copied', 'focus term_a', 'copy $deploy'],
     [{ terminal: 'term_b' }, 'copied', 'focus term_b', 'copy /deploy '],
-    [{ viewMode: 'chat' }, 'chat', 'copy /deploy'],
+    [{ viewMode: 'chat' }, 'chat', 'copy /deploy '],
   ]
   for (const [more, say, ...then] of moves) {
     snap = inFront(orcaTab())
@@ -2666,14 +2666,14 @@ test('a click types the call of the AI in front and copies it after; anywhere el
     await twice(() => {
       snap = inFront(orcaTab({ viewMode: 'chat' }))
     }),
-    [null, 'chat', 'chat', 'type term_a /deploy ', 'copy /deploy ', 'copy /deploy', 'copy /deploy'],
+    [null, 'chat', 'chat', 'type term_a /deploy ', 'copy /deploy ', 'copy /deploy ', 'copy /deploy '],
     'a Chat that came to the front since gets its own',
   )
   assert.deepEqual(
     await twice(() => {
       snap = inFront(orcaTab())
     }),
-    ['chat', null, null, 'copy /deploy', 'type term_a /deploy ', 'copy /deploy '],
+    ['chat', null, null, 'copy /deploy ', 'type term_a /deploy ', 'copy /deploy '],
     'nobody left a Chat but the user, so the first press in the terminal is a new click',
   )
   snap = inFront(orcaTab())
@@ -2716,9 +2716,9 @@ test('a click types the call of the AI in front and copies it after; anywhere el
     await ask('sessions.refresh')
     await only(orcaTab({ agentStatus: undefined }), want)
   }
-  await only(orcaTab({ viewMode: 'chat' }), ['chat', 'copy /deploy'])
+  await only(orcaTab({ viewMode: 'chat' }), ['chat', 'copy /deploy '])
   const chat = { type: 'agent-session', id: 'chat_a', agent: 'codex', isActive: true, sessionId: 's1' }
-  await only(chat, ['chat', 'copy  $deploy'])
+  await only(chat, ['chat', 'copy  $deploy '])
   await only({ type: 'browser', id: 'web' }, ['copied', 'copy /deploy '])
   assert.equal((await ask('skills.front')).cutOff, false)
   await only(null, ['copied', 'copy /deploy '])
@@ -2739,21 +2739,48 @@ test('a click types the call of the AI in front and copies it after; anywhere el
   )
 })
 
-test('skills clicked one after another in a Chat are one text, until the user leaves (ADR-0162)', async () => {
+test('skills clicked in a Chat stay picked, toggle on a second click, end with a space, and carry Claude manual paths (ADR-0162, ADR-0164)', async () => {
   let clip = 'nothing yet'
+  const writes = []
   let works = true
+  let pauseCopy = null
+  let pauseTabs = null
+  let pauseList = null
+  let tabsGone = false
+  let screenText = null
+  let omitShip = false
+  let currentWs = 'ws-1'
   let tab
-  const chat = (agent, sessionId) => {
-    tab = { type: 'agent-session', id: `tab_${sessionId}`, agent, isActive: true, sessionId }
+  const chat = (agent, sessionId, id = `tab_${sessionId}`, extra = {}) => {
+    tab = { type: 'agent-session', id, agent, isActive: true, sessionId, ...extra }
   }
   chat('claude', 's1')
-  const call = (sign, name) => ({ state: 'listed', invocation: `${sign}${name}` })
+  const call = (sign, name, more = {}) => ({ state: 'listed', invocation: `${sign}${name}`, ...more })
   const both = (name) => ({ name, families: { claude: call('/', name), codex: call('$', name) } })
+  const manual = (name) => ({
+    name,
+    manual: true,
+    manualBy: 'own',
+    origins: [`~/.agents/skills/${name}`],
+    families: { claude: call('/', name, { manual: true, hides: true }), codex: call('$', name) },
+  })
   const skills = [
     both('draft'),
     both('plan'),
     both('deploy'),
     both('ship'),
+    manual('first-m'),
+    manual('second-m'),
+    manual('third-m'),
+    {
+      name: 'visible-shared',
+      manualBy: 'user',
+      origins: ['~/.claude/skills/visible-shared'],
+      families: {
+        claude: call('/', 'visible-shared', { hides: false }),
+        codex: call('$', 'visible-shared', { hides: false }),
+      },
+    },
     { name: 'sql', families: { codex: call('$', 'sql') } },
     { name: 'draft-grok', families: { claude: call('/', 'draft-grok'), grok: call('/', 'draft-grok') } },
   ]
@@ -2763,72 +2790,528 @@ test('skills clicked one after another in a Chat are one text, until the user le
     readOrcaCliAgents: async () => [],
     platform: 'darwin',
     copyText: async (t) => {
-      if (works) clip = t
+      if (pauseCopy) await pauseCopy
+      if (works) {
+        clip = t
+        writes.push(t)
+      }
       return works
     },
-    readScreen: async () => null,
+    readScreen: async () => screenText,
+    addSkill: async ({ name }) => ({ ok: true, data: { text: `/${name} ` } }),
+    skillTyped: async () => ({ ok: true }),
     skillUsage: async () => ({ ok: true, data: { calls: {} } }),
-    listSkills: async () => ({ ok: true, data: { skills } }),
-    readTabs: async () => inFront(tab),
+    listSkills: async () => {
+      if (pauseList) await pauseList
+      return {
+        ok: true,
+        data: { skills: omitShip ? skills.filter((s) => s.name !== 'ship') : skills },
+      }
+    },
+    readTabs: async () => {
+      if (pauseTabs) await pauseTabs
+      return tabsGone ? null : inFront(tab)
+    },
     pollIntervalMs: 0,
   })
   const terminals = [{ id: 'term_a' }]
   const host = mockHost({
     results: {
-      'workspace.readContext': { workspaceId: 'ws-1', branch: 'main', displayName: 'app', terminals },
+      'workspace.readContext': () => ({
+        workspaceId: currentWs,
+        branch: 'main',
+        displayName: 'app',
+        terminals,
+      }),
+      'workspace.list': () => ({
+        workspaces: [
+          { id: 'ws-1', hostId: 'local', path: '/work/a' },
+          { id: 'ws-2', hostId: 'local', path: '/work/b' },
+        ],
+      }),
       'agents.list': { agents: [] },
       'terminal.focus': { focused: true },
     },
   })
   activeWorker = await mountWorker(main, { host })
-  const click = async (name, stay = 'one') => {
-    const { say, taken } = await ask('skills.use', { name, stay })
+  const click = async (name, stay = 'one', more = {}) => {
+    const { say, taken } = await ask('skills.use', { name, stay, ...more })
     return [say, clip, ...taken]
   }
   const three = await Promise.all(['ship', 'draft', 'deploy'].map((name) => click(name)))
-  assert.equal(clip, '/ship /draft /deploy', 'one text, in the order of the clicks')
+  assert.equal(clip, '/ship /draft /deploy ', 'one text in click order, with a trailing space')
   assert.deepEqual(three[2], ['chat', clip, 'ship', 'draft', 'deploy'])
   assert.deepEqual(
     await click('draft'),
-    ['chat', '/ship /draft /deploy', 'ship', 'draft', 'deploy'],
-    'not twice',
+    ['removed', '/ship /deploy ', 'ship', 'deploy'],
+    'a second click removes that skill and renumbers the rest',
   )
-  assert.deepEqual((await ask('skills.front', { stay: 'one' })).taken, ['ship', 'draft', 'deploy'])
+  assert.deepEqual((await ask('skills.front', { stay: 'one' })).taken, ['ship', 'deploy'])
   assert.deepEqual((await ask('skills.front', { stay: 'two' })).taken, [])
 
-  assert.deepEqual(await click('draft', 'two'), ['chat', '/draft', 'draft'], 'the user was away')
+  clip = 'other copy'
+  const recopied = await ask('skills.recopy', { stay: 'one' })
+  assert.deepEqual([recopied.say, clip, recopied.taken], ['chat', '/ship /deploy ', ['ship', 'deploy']])
+
+  await click('ship')
+  const countBeforeEmpty = writes.length
+  assert.deepEqual(
+    await click('deploy'),
+    ['removed', '/deploy ', ...[]],
+    'last unpick does not write empty string',
+  )
+  assert.equal(writes.length, countBeforeEmpty)
+
+  await click('first-m', 'm')
+  await click('second-m', 'm')
+  await click('third-m', 'm')
+  assert.equal(
+    clip,
+    '/first-m /second-m (~/.agents/skills/second-m/SKILL.md) /third-m (~/.agents/skills/third-m/SKILL.md) ',
+    '2..N hidden Claude skills carry their SKILL.md path',
+  )
+  await click('first-m', 'm')
+  assert.equal(
+    clip,
+    '/second-m /third-m (~/.agents/skills/third-m/SKILL.md) ',
+    'when #1 is removed, the new #1 becomes a bare leading call',
+  )
+  await ask('skills.clear')
+  await click('draft', 'm')
+  await click('visible-shared', 'm')
+  assert.equal(
+    clip,
+    '/draft /visible-shared ',
+    'explicit claude.hides === false never adds a SKILL.md path even when manualBy is set',
+  )
+
+  await ask('skills.clear')
+  assert.deepEqual((await ask('skills.front', { stay: 'm' })).taken, [])
+
+  assert.deepEqual(await click('draft', 'two'), ['chat', '/draft ', 'draft'])
+  assert.deepEqual(
+    await click('draft', 'two', { again: true }),
+    ['chat', '/draft ', 'draft'],
+    'same-Chat again:true bounce deduplicates instead of toggling off',
+  )
   works = false
-  assert.deepEqual(await click('ship', 'two'), ['not-copied', '/draft', 'draft'], 'what failed is not taken')
+  assert.deepEqual(await click('ship', 'two'), ['not-copied', '/draft ', 'draft'], 'what failed is not taken')
   works = true
-  assert.deepEqual(await click('deploy', 'two'), ['chat', '/draft /deploy', 'draft', 'deploy'])
+  assert.deepEqual(await click('deploy', 'two'), ['chat', '/draft /deploy ', 'draft', 'deploy'])
+
+  const realUuid = '00000000-0000-4000-8000-000000000001'
+  const realPane = `structured-agent-session-${realUuid}:11e594f4-8195-4c10-a301-5d0bf0447a22`
+  chat('claude', realUuid, 'slot-1')
+  await click('draft', 'two')
+  await activeWorker.emit('agent.status.changed', {
+    workspaceId: 'ws-1',
+    paneKey: realPane,
+    sessionId: 'native-7',
+    state: 'working',
+    receivedAt: 1,
+  })
+  await activeWorker.emit('agent.status.changed', {
+    workspaceId: 'ws-1',
+    paneKey: realPane,
+    sessionId: 'native-7',
+    state: 'done',
+    receivedAt: 2,
+  })
+  assert.deepEqual(
+    await click('ship', 'two'),
+    ['chat', '/ship ', 'ship'],
+    'structured-agent-session-<id>:<leaf> clears prior set despite provider sessionId mismatch',
+  )
+  await activeWorker.emit('agent.status.changed', {
+    workspaceId: 'ws-1',
+    paneKey: realPane,
+    state: 'working',
+    receivedAt: 3,
+  })
+  assert.deepEqual(
+    (await ask('skills.front', { stay: 'two' })).taken,
+    [],
+    'structured-agent-session-<id>:<leaf> without sessionId also clears',
+  )
+
+  chat('claude', 's_cold', 'tab_cold', { chatStatus: { state: 'working', updatedAt: 10 } })
+  await click('draft', 'two')
+  await activeWorker.emit('agent.status.changed', {
+    workspaceId: 'ws-1',
+    paneKey: 'structured-agent-session-s_cold:leaf-1',
+    sessionId: 'native-cold',
+    state: 'working',
+    receivedAt: 11,
+  })
+  assert.deepEqual(
+    (await ask('skills.front', { stay: 'two' })).taken,
+    ['draft'],
+    'cold-cache working tab keeps pick across repeat working event',
+  )
+  chat('claude', 's_cold', 'tab_cold', { chatStatus: { state: 'done', updatedAt: 12 } })
+  assert.deepEqual((await ask('skills.front', { stay: 'two' })).taken, ['draft'])
+  chat('claude', 's_cold', 'tab_cold', { chatStatus: { state: 'working', updatedAt: 13 } })
+  assert.deepEqual(
+    (await ask('skills.front', { stay: 'two' })).taken,
+    [],
+    'newer main-agent chatStatus polls reconcile done -> working despite cached state',
+  )
+  await click('draft', 'two')
+  await activeWorker.emit('agent.status.changed', {
+    workspaceId: 'ws-1',
+    paneKey: 'structured-agent-session-s_cold:leaf-1',
+    state: 'working',
+    mainAgent: { state: 'done', stateStartedAt: 14 },
+    receivedAt: 14,
+  })
+  await click('ship', 'two')
+  await activeWorker.emit('agent.status.changed', {
+    workspaceId: 'ws-1',
+    paneKey: 'structured-agent-session-s_cold:leaf-1',
+    state: 'working',
+    mainAgent: { state: 'working', stateStartedAt: 15 },
+    receivedAt: 15,
+  })
+  assert.deepEqual(
+    (await ask('skills.front', { stay: 'two' })).taken,
+    [],
+    'child-only activity does not block clearing on the next main turn',
+  )
+
+  await activeWorker.emit('agent.status.changed', {
+    workspaceId: 'ws-1',
+    paneKey: 'structured-agent-session-s1:leaf-1',
+    state: 'done',
+    receivedAt: 19,
+  })
+  chat('claude', 's1')
+  await click('draft', 'two')
+  let releaseCopy
+  pauseCopy = new Promise((r) => {
+    releaseCopy = r
+  })
+  const pendingRecopy = ask('skills.recopy', { stay: 'two' })
+  await new Promise((r) => setTimeout(r, 5))
+  await activeWorker.emit('agent.status.changed', {
+    workspaceId: 'ws-1',
+    paneKey: 'structured-agent-session-s1:leaf-1',
+    state: 'working',
+    receivedAt: 20,
+  })
+  releaseCopy()
+  pauseCopy = null
+  await pendingRecopy
+  assert.deepEqual(
+    (await ask('skills.front', { stay: 'two' })).taken,
+    [],
+    'late recopy write does not undo turn clear',
+  )
+  await activeWorker.emit('agent.status.changed', {
+    workspaceId: 'ws-1',
+    paneKey: 'structured-agent-session-s1:leaf-1',
+    state: 'done',
+    receivedAt: 21,
+  })
+  pauseCopy = new Promise((r) => {
+    releaseCopy = r
+  })
+  const pendingFirst = click('draft', 'two')
+  const queuedSecond = click('ship', 'two')
+  await new Promise((r) => setTimeout(r, 5))
+  await activeWorker.emit('agent.status.changed', {
+    workspaceId: 'ws-1',
+    paneKey: 'structured-agent-session-s1:leaf-1',
+    state: 'working',
+    receivedAt: 22,
+  })
+  releaseCopy()
+  pauseCopy = null
+  assert.deepEqual((await pendingFirst).slice(2), [])
+  assert.deepEqual((await queuedSecond).slice(2), [], 'queued second click before turn start is also dropped')
+  assert.deepEqual(
+    (await ask('skills.front', { stay: 'two' })).taken,
+    [],
+    'clicks queued before turn start are dropped',
+  )
+  await activeWorker.emit('agent.status.changed', {
+    workspaceId: 'ws-1',
+    paneKey: 'structured-agent-session-s1:leaf-1',
+    state: 'done',
+    receivedAt: 23,
+  })
+  let releaseTabs
+  pauseTabs = new Promise((r) => {
+    releaseTabs = r
+  })
+  const pendingTabRead = click('draft', 'two')
+  await new Promise((r) => setTimeout(r, 5))
+  await activeWorker.emit('agent.status.changed', {
+    workspaceId: 'ws-1',
+    paneKey: 'structured-agent-session-s1:leaf-1',
+    state: 'working',
+    receivedAt: 24,
+  })
+  releaseTabs()
+  pauseTabs = null
+  assert.deepEqual(
+    (await pendingTabRead).slice(2),
+    [],
+    'click spanning initial tab read across turn start is dropped',
+  )
+  await activeWorker.emit('agent.status.changed', {
+    workspaceId: 'ws-1',
+    paneKey: 'structured-agent-session-s1:leaf-1',
+    state: 'done',
+    receivedAt: 25,
+  })
+
+  chat('claude', 's1')
+  pauseCopy = new Promise((r) => {
+    releaseCopy = r
+  })
+  const firstInA = click('draft', 'two')
+  await new Promise((r) => setTimeout(r, 5))
+  chat('claude', 's2')
+  assert.deepEqual((await ask('skills.front', { stay: 'two' })).taken, [])
+  releaseCopy()
+  pauseCopy = null
+  assert.deepEqual(
+    (await firstInA).slice(2),
+    [],
+    'confirmed switch during first write suppresses reply selection',
+  )
+  chat('claude', 's1')
+  assert.deepEqual(await click('ship', 'two'), ['chat', '/ship ', 'ship'])
+  chat('claude', 's2')
+  await ask('skills.list')
+  chat('claude', 's1')
+  assert.deepEqual(
+    (await ask('skills.front', { stay: 'two' })).taken,
+    [],
+    'confirmed switch seen via skills.list also clears prior set',
+  )
+
+  chat('claude', 's1')
+  await click('draft', 'two')
+  pauseTabs = new Promise((r) => {
+    releaseTabs = r
+  })
+  const heldRecopy = ask('skills.recopy', { stay: 'two' })
+  await new Promise((r) => setTimeout(r, 5))
+  const cleared = ask('skills.clear')
+  pauseTabs = null
+  const pickedAfterClear = click('ship', 'two')
+  releaseTabs()
+  await Promise.all([heldRecopy, cleared])
+  assert.deepEqual((await pickedAfterClear).slice(2), ['ship'], 'first pick after Clear is preserved')
+  assert.deepEqual(await click('deploy', 'two'), ['chat', '/ship /deploy ', 'ship', 'deploy'])
+  await ask('skills.clear')
+
+  let releaseList
+  currentWs = 'ws-2'
+  chat('claude', 's_ws2_a', 'tab_ws2_a')
+  await ask('skills.list', { again: true })
+  pauseTabs = new Promise((r) => {
+    releaseTabs = r
+  })
+  const slowListFromA = ask('skills.list', { again: true })
+  await new Promise((r) => setTimeout(r, 5))
+  pauseList = new Promise((r) => {
+    releaseList = r
+  })
+  pauseTabs = null
+  chat('claude', 's_ws2_b', 'tab_ws2_b')
+  assert.deepEqual((await click('ship', 'two')).slice(2), ['ship'])
+  releaseTabs()
+  await new Promise((r) => setTimeout(r, 5))
+  releaseList()
+  pauseList = null
+  await slowListFromA
+  assert.deepEqual(
+    await click('deploy', 'two'),
+    ['chat', '/ship /deploy ', 'ship', 'deploy'],
+    'late list response from earlier Chat does not clear newer Chat selection',
+  )
+  currentWs = 'ws-1'
+  await ask('skills.clear')
+
+  chat('claude', 's_cold_first', 'tab_cold_first', {
+    chatStatus: { state: 'working', mainAgent: { state: 'working', stateStartedAt: 1 }, updatedAt: 10 },
+  })
+  pauseCopy = new Promise((r) => {
+    releaseCopy = r
+  })
+  const coldFirstPick = click('draft', 'two')
+  await new Promise((r) => setTimeout(r, 5))
+  await activeWorker.emit('agent.status.changed', {
+    workspaceId: 'ws-1',
+    paneKey: 'structured-agent-session-s_cold_first:leaf-9',
+    state: 'working',
+    mainAgent: { state: 'working', stateStartedAt: 1 },
+    receivedAt: 11,
+  })
+  releaseCopy()
+  pauseCopy = null
+  assert.deepEqual((await coldFirstPick).slice(2), ['draft'], 'already-running cold turn retains first pick')
+  assert.deepEqual(await click('ship', 'two'), ['chat', '/draft /ship ', 'draft', 'ship'])
+
+  chat('claude', 's_snap_turn', 'tab_snap_turn', { chatStatus: { state: 'done', updatedAt: 1 } })
+  await click('draft', 'two')
+  chat('claude', 's_snap_turn', 'tab_snap_turn', { chatStatus: { state: 'working', updatedAt: 2 } })
+  assert.deepEqual(
+    await click('ship', 'two'),
+    ['chat', '/ship ', 'ship'],
+    'click discovering snapshot transition drops pre-turn pick while keeping new pick',
+  )
+  assert.deepEqual(await click('deploy', 'two'), ['chat', '/ship /deploy ', 'ship', 'deploy'])
+  await ask('skills.clear')
+
+  chat('claude', 's1')
+  await click('draft', 'two')
+  tabsGone = true
+  assert.equal((await ask('skills.front', { stay: 'two' })).cutOff, true)
+  tabsGone = false
+  assert.deepEqual(
+    (await ask('skills.front', { stay: 'two' })).taken,
+    ['draft'],
+    'missing snapshot keeps set',
+  )
+  chat('claude', 's2')
+  assert.deepEqual((await ask('skills.front', { stay: 'two' })).taken, [])
+  chat('claude', 's1')
+  assert.deepEqual(
+    (await ask('skills.front', { stay: 'two' })).taken,
+    [],
+    'returning to Chat A does not revive old set',
+  )
+  assert.deepEqual(await click('ship', 'two'), ['chat', '/ship ', 'ship'])
+  tab = {
+    type: 'terminal',
+    id: 't_term',
+    terminal: 'term_a',
+    isActive: true,
+    viewMode: 'terminal',
+    parentLayout: {},
+    agentStatus: { agentType: 'claude', state: 'waiting' },
+  }
+  assert.deepEqual((await ask('skills.front', { stay: 'two' })).taken, [])
+  chat('claude', 's1')
+  assert.deepEqual(
+    (await ask('skills.front', { stay: 'two' })).taken,
+    [],
+    'visiting terminal also discards old Chat set',
+  )
+
+  const originKey = (await ask('skills.front', { stay: 'two' })).chatKey
+  const callsBeforeFallback = host.calls.length
+  screenText = '❯ '
+  tab = {
+    type: 'terminal',
+    id: 't_term',
+    terminal: 'term_a',
+    isActive: true,
+    viewMode: 'terminal',
+    parentLayout: {},
+    agentStatus: { agentType: 'claude', state: 'idle' },
+  }
+  const termFallback = await ask('skills.use', {
+    name: 'draft',
+    stay: 'two',
+    copyOnly: true,
+    originChat: originKey,
+    originFamily: 'claude',
+  })
+  screenText = null
+  assert.deepEqual([termFallback.say, termFallback.taken, clip], ['paste', [], '/draft '])
+  assert.equal(
+    host.calls
+      .slice(callsBeforeFallback)
+      .some((c) => c.method === 'terminal.sendText' || c.method === 'terminal.focus'),
+    false,
+    'rejected Chat insertion never types into or focuses a terminal',
+  )
+  chat('claude', 's2')
+  const chatBFallback = await ask('skills.use', {
+    name: 'draft',
+    stay: 'two',
+    copyOnly: true,
+    originChat: originKey,
+    originFamily: 'claude',
+  })
+  assert.deepEqual([chatBFallback.say, chatBFallback.taken], ['paste', []])
+  assert.deepEqual((await ask('skills.front', { stay: 'two' })).taken, [], 'does not merge into another Chat')
+
+  // ADR-0164: an unsent `+ New Chat` gets its sessionId once its first message is sent, ending that set.
+  chat('claude', undefined, 'tab_new')
+  await click('draft', 'two')
+  assert.deepEqual((await ask('skills.front', { stay: 'two' })).taken, ['draft'])
+  chat('claude', 's_new', 'tab_new')
+  assert.deepEqual((await ask('skills.front', { stay: 'two' })).taken, [])
 
   chat('codex', 's2')
   assert.deepEqual((await ask('skills.front', { stay: 'two' })).taken, [], 'another Chat')
-  assert.deepEqual(await click('ship', 'two'), ['chat', ' $ship', 'ship'], 'a space keeps it apart in Codex')
-  assert.deepEqual(await click('draft', 'two'), ['chat', ' $ship $draft', 'ship', 'draft'])
+  assert.deepEqual(await click('ship', 'two'), ['chat', ' $ship ', 'ship'], 'a space keeps it apart in Codex')
+  assert.deepEqual(await click('draft', 'two'), ['chat', ' $ship $draft ', 'ship', 'draft'])
+  const codexDirect = await ask('skills.use', { name: 'deploy', stay: 'two', inserted: true })
+  await new Promise((done) => setTimeout(done, 5))
+  assert.deepEqual(
+    [codexDirect.say, codexDirect.taken, clip],
+    [null, [], ' $deploy '],
+    'Codex Chat mirror keeps spaces',
+  )
   chat('claude', 's1')
-  assert.deepEqual(await click('draft', 'two'), ['chat', '/draft', 'draft'])
+  assert.deepEqual(await click('draft', 'two'), ['chat', '/draft ', 'draft'])
   assert.deepEqual(await click('sql', 'two'), ['no-skill', '$sql'], 'not an AI that has it: copied alone')
-  assert.deepEqual(await click('draft', 'two'), ['chat', '/draft', 'draft'])
+  assert.deepEqual(await click('draft', 'two'), ['chat', '/draft ', 'draft'])
+  works = false
+  const directFailCopy = await ask('skills.use', { name: 'ship', stay: 'two', inserted: true })
+  await new Promise((done) => setTimeout(done, 5))
+  assert.deepEqual([directFailCopy.say, directFailCopy.taken], [null, []])
+  assert.deepEqual(
+    (await ask('skills.front', { stay: 'two' })).taken,
+    [],
+    'inserted:true clears prior set even if clipboard mirror fails',
+  )
+  works = true
+  await click('draft', 'two')
+  omitShip = true
+  await ask('skills.list', { again: true })
+  await ask('skills.use', { name: 'ship', stay: 'two', inserted: true, mirror: false })
+  omitShip = false
+  await ask('skills.list', { again: true })
+  assert.deepEqual(
+    await click('plan', 'two'),
+    ['chat', '/plan ', 'plan'],
+    'inserted:true clears prior set even when inserted skill is no longer listed',
+  )
+  await ask('skills.use', { name: 'draft', stay: 'two', inserted: true, originFamily: 'codex' })
+  await new Promise((done) => setTimeout(done, 5))
+  assert.equal(clip, ' $draft ', 'inserted:true formats mirror for originFamily even after front moved')
+  clip = '$kept'
+  await click('draft', 'two')
+  clip = '$kept'
+  await ask('skills.use', { name: 'ship', stay: 'two', inserted: true, mirror: false })
+  await new Promise((done) => setTimeout(done, 5))
+  assert.equal(clip, '$kept', 'mirror:false skips stale clipboard mirror')
+  assert.deepEqual((await ask('skills.front', { stay: 'two' })).taken, [])
+  await click('draft', 'two')
+  const direct = await ask('skills.use', { name: 'ship', stay: 'two', inserted: true })
+  await new Promise((done) => setTimeout(done, 5))
+  assert.deepEqual(
+    [direct.say, direct.taken, clip],
+    [null, [], '/ship '],
+    'chat.insertInput mirrors single copy and clears set',
+  )
+  await click('draft', 'two')
   await ask('skills.copy', { name: 'ship', family: 'codex' })
   assert.deepEqual((await ask('skills.front', { stay: 'two' })).taken, [], 'no longer on the clipboard')
-  assert.deepEqual(await click('deploy', null), ['chat', '/deploy'], 'an older panel gets one at a time')
-
-  const tabFor = async (name) => (await ask('skills.use', { name, stay: 'three' })).tab
-  assert.equal(await tabFor('draft'), true)
-  assert.deepEqual(
-    [await tabFor('plan'), clip],
-    [false, '/draft /plan '],
-    'Tab there runs the command of that name',
-  )
-  chat('codex', 's2')
-  assert.deepEqual([await tabFor('plan'), clip], [true, ' $plan'])
+  assert.deepEqual(await click('deploy', null), ['chat', '/deploy '], 'an older panel gets one at a time')
 
   chat('grok', 's3')
   assert.deepEqual(
     await click('draft-grok', 'two'),
     ['chat', '/draft-grok ', 'draft-grok'],
-    'not tried there',
+    'trailing space everywhere in Chats',
   )
   tab = orcaTab()
   assert.deepEqual(await click('draft', 'two'), ['paste', '/draft '], 'a terminal takes one at a time')
@@ -2878,19 +3361,19 @@ test('what is taken is what the clipboard holds, whatever comes between the clic
   await start()
   reads = 1
   const cold = await use('draft', 'a')
-  assert.deepEqual([cold.say, clip, cold.taken], ['chat', '/draft', ['draft']], 'one look for one click')
+  assert.deepEqual([cold.say, clip, cold.taken], ['chat', '/draft ', ['draft']], 'one look for one click')
   const unread = await use('ship', 'a')
-  assert.deepEqual([unread.say, clip, unread.taken], ['not-copied', '/draft', ['draft']])
+  assert.deepEqual([unread.say, clip, unread.taken], ['not-copied', '/draft ', ['draft']])
   reads = Number.POSITIVE_INFINITY
   await ask('skills.list')
   names = ['ship', 'plan']
   await ask('skills.list')
   const kept = await use('ship', 'a')
-  assert.deepEqual([clip, kept.taken], ['/draft /ship', ['draft', 'ship']], 'as many as the rows count')
+  assert.deepEqual([clip, kept.taken], ['/draft /ship ', ['draft', 'ship']], 'as many as the rows count')
 
   works = false
   const failed = await use('plan', 'a')
-  assert.deepEqual([failed.say, failed.tab, clip], ['not-copied', true, '/draft /ship'], 'Tab still helps')
+  assert.deepEqual([failed.say, clip, failed.taken], ['not-copied', '/draft /ship ', ['draft', 'ship']])
   works = true
 
   names = ['draft', 'ship', 'plan']
@@ -2906,11 +3389,11 @@ test('what is taken is what the clipboard holds, whatever comes between the clic
   await new Promise((done) => setTimeout(done, 5))
   release()
   await other
-  assert.deepEqual([(await next).taken, clip], [['draft'], '/draft'], 'the other form ended the set')
+  assert.deepEqual([(await next).taken, clip], [['draft'], '/draft '], 'the other form ended the set')
 
   tab = { type: 'agent-session', id: 'chat_b', agent: 'claude' }
   assert.deepEqual((await ask('skills.front', { stay: 'b' })).taken, [], 'a Chat that names no session')
-  assert.deepEqual([(await use('ship', 'b')).taken, clip], [['ship'], '/ship'])
+  assert.deepEqual([(await use('ship', 'b')).taken, clip], [['ship'], '/ship '])
 })
 
 test('clicks in a Chat count in the order they were made, and a set holds one way to write a call (ADR-0162)', async () => {
@@ -2967,7 +3450,7 @@ test('clicks in a Chat count in the order they were made, and a set holds one wa
   await tick()
   go()
   assert.equal((await other).say, 'copied')
-  assert.deepEqual([(await third).taken, copied], [['deploy'], ['/draft', '$plan', '/deploy']])
+  assert.deepEqual([(await third).taken, copied], [['deploy'], ['/draft ', '$plan', '/deploy ']])
 
   let done = false
   write = new Promise((free) => {
@@ -3004,7 +3487,7 @@ test('clicks in a Chat count in the order they were made, and a set holds one wa
   await tick()
   go()
   await Promise.all([first, second])
-  assert.equal(clip, ' $plan', 'as the Chat now in front writes it')
+  assert.equal(clip, ' $plan ', 'as the Chat now in front writes it')
 
   tab = { type: 'agent-session', id: 'chat_b' }
   const alone = await use('draft', 'b')
@@ -3079,7 +3562,7 @@ test('the clipboard keeps the last click, and a skill of another workspace is no
   folder = 'b'
   assert.equal((await ask('skills.use', { name: 'mine' })).say, 'not-copied')
   assert.equal((await ask('skills.use', { name: 'both' })).say, 'chat')
-  assert.deepEqual(copied, ['$mine-a', ' $both-b'])
+  assert.deepEqual(copied, ['$mine-a', ' $both-b '])
   folder = 'c'
   fails = true
   assert.equal((await ask('skills.use', { name: 'both' })).say, 'not-copied')

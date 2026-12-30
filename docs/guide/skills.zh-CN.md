@@ -315,7 +315,7 @@ AI 会用 `sideby skills list` 查你的 skill，在 `workflows/` 里写一个�
 在 Orca 面板里，任何地方的 skill 都能点。结果取决于前面是什么：
 
 - **当前工作区终端里的 AI**：`/deploy` 这样的写法出现在光标处。sideby 不按回车，你接着打字。要用几个 skill 就点几个。
-- **Orca Chat**：只复制写法，因为 Orca 不让插件在那里打字。连着点的几个 skill 会一起复制，[粘贴一次就全部带上](#在-chat-里用几个-skill)。
+- **Orca Chat**：当所用 Orca 版本向插件开放 `chat.insertInput` 时，点击会直接把 skill 填进 Chat 输入框并聚焦；否则会复制写法，连着点的几个 skill 会一起复制，[粘贴一次就全部带上](#在-chat-里用几个-skill)。
 - **别的内容**，比如文件或网页：只复制写法，由你粘贴到需要的地方。
 
 AI 正在问你，或 sideby 找不到输入的地方时，只复制，这一行会写明原因。
@@ -326,18 +326,16 @@ AI 正在问你，或 sideby 找不到输入的地方时，只复制，这一行
 
 ### 在 Chat 里用几个 skill
 
-1. 按想要的顺序点 skill。点过的行右边会有一个绿色标记，里面是对勾和序号。同一个 skill 再点一次，不会加第二份。
-2. 点进 Chat 的输入框，粘贴一次：`/review /deploy`。
-3. 在 Claude Code、Codex、Antigravity CLI 的 Chat 里，再按 Tab。Orca 的列表打开着、选中的是你最后点的 skill 时，按 Tab 它就变成 skill 标签，什么都不会发送。只有列表开着的时候，回车才和 Tab 一样；列表没开，按回车就把消息发出去了。
+1. 按想要的顺序点 skill。点过的行右边会有一个绿色标记，里面是对勾和序号。再点一次已选的行会取消它，其余序号自动重排。
+2. 点进 Chat 的输入框，粘贴一次：`/review /deploy `。复制的文字末尾自带空格，不会弹出遮挡画面的列表，也不用按 Tab，粘贴后可以直接接着打字。
 
-离开面板后（去粘贴，或做别的事），下一次点击从头开始，所以不会重复粘贴。底部的「**重新开始**」效果一样，不用离开面板。
+切去输入框或别的窗口时，已选标记都会保留，随时可以回来加选或取消；如果中途复制过别的内容，点底部的「**复制**」就能重新复制整组。当该 Chat 发出消息进入下一轮、切换到别的 Chat，或点「**清空**」（也可按 Escape）时，已选组会自动清空。
 
 另外要知道：
 
-- 只有最后一个会变成标签，前面几个是文字。Codex 会加载你写到的每个 skill，是不是标签都一样。Claude Code 启动写在消息最开头的 skill，并把后面的内容当作它的文字。
-- 在 Claude Code 和 Antigravity CLI 里，每次粘贴后都按 Tab，不然第二次粘贴会和第一次连在一起。要粘贴在一个词后面时，先打一个空格。输入框是空的就什么都别打：Claude Code 只启动写在最开头的 skill。Codex 不用管这两点，复制的文字前面自带一个空格。
-- 和 Chat 自己的命令同名的 skill，比如 `plan`、`clear`，也保持文字，因为按 Tab 会执行那条命令。这时底部那一行不提 Tab。输入框里只有它一个时，按回车会执行那条命令。
-- Chat 打开之后才装的 skill，Orca 的列表里可能没有。按 Tab 或回车前看一眼选中的是哪一个：可能是另一个开头相同的 skill。列表没有打开时，它就是文字，按回车会直接发送。
+- 在 Claude Code 和 Antigravity CLI 里，请把它们粘贴在消息最开头：前面已经有文字时，这两个 AI 都不会启动开头的 `/name` skill。Codex 复制的文字前面自带空格，贴在消息任何位置都能生效。
+- 如果只选了一个与 Chat 内置命令同名的 skill（比如 `clear`），请在 `/clear ` 后面先打上提问文字再按回车：Orca 发送时会去掉末尾空格，单独发送 `/clear` 会触发内置清空会话命令。
+- 在 Claude Code 的 Chat 里选了两个以上 skill，且排在后面的有「**只在你点的时候用**」的 skill 时，sideby 会在该写法旁附上它的 `SKILL.md` 路径（`/deploy (~/.agents/skills/deploy/SKILL.md)`），确保每个选中的 skill 都被加载，而不是只有第一个生效。
 
 在 Orca 的「运行中」里，等你下一条提问的会话还会给出最多 3 个你这时最常用的 skill。点那里的 skill 会**直接发送**给那个会话。
 
@@ -409,7 +407,7 @@ Let the AI use one too: sideby skills manual <name> --off
 | Codex | 仍会看到 | 仍会看到 |
 | Grok Build | 仍会看到 | 看不到 |
 | pi | 仍会看到 | 看不到 |
-| Antigravity CLI | 仍会看到 | 仍会看到 |
+| Antigravity CLI | 仍会看到 | 看不到 |
 
 Codex 可以在一次会话里关掉某个 skill，但关掉后 `$release-notes` 也不起作用了。你叫不动的 skill 没有用，所以 sideby 不关它。在 Grok Build、pi 和 Antigravity CLI 里，sideby 也没有按会话的开关，能对 AI 隐藏 skill 又让你叫得动。清单里会写明哪个 AI 仍会看到它。
 

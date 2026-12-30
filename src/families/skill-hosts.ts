@@ -138,8 +138,9 @@ export const SKILL_HOSTS: readonly SkillHostRow[] = [
     needs: 'description',
     honours: { manual: true, hidden: false },
   },
-  // ADR-0135: the commands Antigravity CLI 1.6.4 announced over `agy acp` in a throwaway HOME, 2026-12-25, for the main
-  // and a second app data folder; `/name` from its changelog. The folders beside the Account's are the machine's own.
+  // ADR-0135, ADR-0164: the commands Antigravity CLI 1.6.4 announced over `agy acp` in a throwaway HOME, 2026-12-25, for
+  // the main and a second app data folder; `/name` from its changelog; `disable-model-invocation: true` honoured in 1.6.5
+  // (2026-12-30). The folders beside the Account's are the machine's own.
   {
     family: 'agy',
     user: (p) => [
@@ -151,7 +152,7 @@ export const SKILL_HOSTS: readonly SkillHostRow[] = [
     project: ['.agents/skills'],
     invoke: (name) => `/${name}`,
     needs: 'frontmatter',
-    honours: { manual: false, hidden: false },
+    honours: { manual: true, hidden: false },
     // ADR-0136: Antigravity CLI 1.6.4, 2026-12-25. Orca reports no draft for it, so the box decides.
     box: (lines, anyTurn) =>
       !anyTurn && says(lines, 'esc to cancel') ? 'busy' : boxAt(lines, LINE, /^\s*>/, AGY_EMPTY, LINE),
