@@ -1630,12 +1630,14 @@ test('a choice is kept when it is made and holds in every tab; one that was not 
   }
 
   // WHY: the list of `/model` waits a moment for its names; it must not come up over what the user went on to.
-  for (const [then, shown] of [
+  const lists = [deferred().promise, { ok: true, models: [{ id: 'm1' }] }]
+  const ways = [
     [() => {}, true],
     [(next) => key(next, 'Escape'), false],
     [(next) => next.root.querySelector('.c-strip .ic-btn').click(), false],
-  ]) {
-    const next = await mountSide({ models: () => deferred().promise })
+  ]
+  for (const [then, shown, models] of lists.flatMap((x) => ways.map((way) => [...way, x]))) {
+    const next = await mountSide({ models: () => models })
     Object.assign(next.input, { selectionStart: 6, selectionEnd: 6, setSelectionRange() {} })
     const type = (value) => {
       next.input.value = value
