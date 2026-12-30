@@ -422,7 +422,7 @@
     }
   },
   "tests": {
-    "total": 969,
+    "total": 971,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/leak-check.test.ts": 1,
@@ -509,7 +509,7 @@
       "src/core/orca-open.test.ts": 2,
       "src/core/orca-plugin-catalog.test.ts": 6,
       "src/core/orca-shim.test.ts": 2,
-      "src/core/orca-start.test.ts": 2,
+      "src/core/orca-start.test.ts": 3,
       "src/core/pick-commands.test.ts": 1,
       "src/core/probe.test.ts": 2,
       "src/core/progress.test.ts": 4,
@@ -559,7 +559,7 @@
       "src/desktop/app.test.ts": 4,
       "src/families/agy/deliver.test.ts": 5,
       "src/families/agy/history.test.ts": 3,
-      "src/families/agy/index.test.ts": 9,
+      "src/families/agy/index.test.ts": 10,
       "src/families/agy/live-sessions.test.ts": 6,
       "src/families/agy/mod.test.ts": 3,
       "src/families/agy/usage.test.ts": 1,
@@ -1279,6 +1279,12 @@
         "reason": "ADR-0163: side chats act with the session's permissions: who may say yes, what mode runs, and that nothing goes on after Stop",
         "from": 1634,
         "to": 1642
+      },
+      {
+        "date": "2026-12-30",
+        "reason": "ADR-0164: reproduce wrong quota numbers (a main account used in Orca read as idle; an old reading shown as 100% left)",
+        "from": 969,
+        "to": 971
       }
     ]
   },

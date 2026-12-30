@@ -23472,11 +23472,7 @@ function settingsGroups(leave) {
       const label = t('set.quotaCheck', { host: c.title })
       // The first row is where the palette takes the user.
       const mark = checks.length ? (el) => el : (el) => fm('checks', el)
-      const note =
-        c.blocked ||
-        (c.onlyWhenActive
-          ? t('set.quotaCheckActive', { min: c.everyMinutes, max: c.everyMinutes + (c.jitterMinutes || 0) })
-          : '')
+      const note = c.blocked || (c.onlyWhenActive ? t('set.quotaCheckActive') : '')
       checks.push(
         mark(
           h(

@@ -53,6 +53,8 @@ export const START_TEXT = {
 export const START_FRESH_MS = 20_000
 const START_STALE_MS = 5 * 60_000
 const FIRST_WAIT_MS = 2_000
+const LOOK_MS = 2_000
+const LOOKS = 30
 
 // WHY: an older sideby answers Antigravity's Chat routing alone, and that must still show. Without the routing its Chats
 // have no list here: a click on a row would mean something else than it does in that list.
@@ -200,6 +202,7 @@ export function createStartView({
   where,
   kept,
   keep,
+  takeChat,
 }) {
   let families = []
   let readAt = 0
@@ -215,6 +218,9 @@ export function createStartView({
   let shown = ''
   let answers = 0
   let triedAt = 0
+  let checking = []
+  let looks = 0
+  let lookTimer = null
 
   // WHY: an answer to a start is about the workspace and the opening of the menu it was asked in (ADR-0160). Each
   // change of the workspace in front and each opening of the menu is one more step, and what was asked in an earlier
@@ -263,14 +269,25 @@ export function createStartView({
   }
   const take = (res) => {
     if (!Array.isArray(res?.families)) return false
-    const same = JSON.stringify(families) === JSON.stringify(res.families)
+    const newer = Boolean(res.orcaChat) && takeChat(res.orcaChat)
+    const before = JSON.stringify([families, checking])
     families = res.families
+    follow(Array.isArray(res.checking) ? res.checking : [])
+    const same = !newer && JSON.stringify([families, checking]) === before
     readAt = Date.now()
     answers++
     const was = failed
     failed = ''
     unsupported = false
     return !same || Boolean(was)
+  }
+
+  // WHY: ADR-0164 sideby is asking for newer numbers, so the menu shows them as they come, for a minute at most.
+  function follow(asked) {
+    clearTimeout(lookTimer)
+    looks = asked.length ? looks + 1 : 0
+    checking = looks <= LOOKS ? asked : []
+    if (checking.length) lookTimer = setTimeout(() => void read(true), LOOK_MS)
   }
 
   function read(force = false) {
@@ -288,6 +305,7 @@ export function createStartView({
         // WHY: a refresh that answered meanwhile is newer than what this read found.
         if (answers !== before) return
         const first = !readAt
+        if (!Array.isArray(res?.families)) follow([])
         if (res?.unsupported) {
           unsupported = true
           failed = ''
@@ -540,10 +558,12 @@ export function createStartView({
       problem = null
       problemShown.text = ''
       shown = ''
+      looks = 0
       void read()
     },
     family: (id) => families.find((x) => x.family === id),
     refreshing: () => refreshing,
+    checking: (id) => checking.includes(id),
     // WHY: opened before its first answer the menu would hold one AI and then grow; a slow answer holds it up this long at most.
     settled: () =>
       Boolean(readAt || failed || unsupported || (triedAt && Date.now() - triedAt > FIRST_WAIT_MS)),

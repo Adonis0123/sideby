@@ -5252,9 +5252,37 @@ export default function activate(orca) {
   })
 
   const startText = (v) => (typeof v === 'string' ? v.trim() : '')
-  orca.panels.handle('start.choices', () => deps.start('choices', {}, controller.signal))
-  orca.panels.handle('start.refresh', (input) =>
-    deps.start('refresh', { family: startText(input?.family) }, controller.signal),
+  /** ADR-0164: newer Antigravity numbers go to the kept snapshot, the status bar and every open panel at once. */
+  async function takeOrcaChat(rawChat) {
+    const orcaChat = projectOrcaChat(rawChat)
+    lastOrcaChats = rawChat
+    lastOrcaChatsAt = Date.now()
+    if (lastSnapshot && !disposed) {
+      lastSnapshot = { ...lastSnapshot, orcaChat, updatedAt: Date.now() }
+      lastSnapshotJson = JSON.stringify({
+        sessions: lastSnapshot.sessions,
+        workspaceName: lastSnapshot.workspaceName,
+        workspacePath: lastSnapshot.workspacePath ?? null,
+        orcaChat: lastSnapshot.orcaChat,
+        error: lastSnapshot.error,
+      })
+      await updateStatusBar(lastSnapshot)
+      orca.panels.post('sessions.updated', lastSnapshot)
+    }
+    return orcaChat
+  }
+  async function withOrcaChat(res) {
+    if (!res?.orcaChat) return res
+    const { orcaChat: rawChat, ...rest } = res
+    const same = JSON.stringify(projectOrcaChat(rawChat)) === JSON.stringify(lastSnapshot?.orcaChat)
+    return { ...rest, orcaChat: same ? lastSnapshot.orcaChat : await takeOrcaChat(rawChat) }
+  }
+
+  orca.panels.handle('start.choices', async () =>
+    withOrcaChat(await deps.start('choices', {}, controller.signal)),
+  )
+  orca.panels.handle('start.refresh', async (input) =>
+    withOrcaChat(await deps.start('refresh', { family: startText(input?.family) }, controller.signal)),
   )
   orca.panels.handle('start.signIn', (input) =>
     deps.start('signIn', { account: startText(input?.account) }, controller.signal),
@@ -5285,24 +5313,8 @@ export default function activate(orca) {
     }
     const rawChat = res.data.orcaChat
     const orcaChat = rawChat
-      ? projectOrcaChat(rawChat)
+      ? await takeOrcaChat(rawChat)
       : (lastSnapshot?.orcaChat ?? { supported: false, agyAccountCount: 0 })
-    if (rawChat) {
-      lastOrcaChats = rawChat
-      lastOrcaChatsAt = Date.now()
-    }
-    if (lastSnapshot && !disposed) {
-      lastSnapshot = { ...lastSnapshot, orcaChat, updatedAt: Date.now() }
-      lastSnapshotJson = JSON.stringify({
-        sessions: lastSnapshot.sessions,
-        workspaceName: lastSnapshot.workspaceName,
-        workspacePath: lastSnapshot.workspacePath ?? null,
-        orcaChat: lastSnapshot.orcaChat,
-        error: lastSnapshot.error,
-      })
-      await updateStatusBar(lastSnapshot)
-      orca.panels.post('sessions.updated', lastSnapshot)
-    }
     return {
       ok: true,
       orcaChat,

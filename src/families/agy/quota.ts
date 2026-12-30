@@ -10,9 +10,11 @@
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { readFile, rm, stat } from 'node:fs/promises'
-import { delimiter, join } from 'node:path'
+import { readdir, readFile, rm, stat } from 'node:fs/promises'
+import { delimiter, dirname, join } from 'node:path'
 import { ownedFolder, writeFileAtomic } from '../../core/fs-safe.ts'
+import { mapLimit } from '../../core/live-sessions-procs.ts'
+import { IN_USE_MS } from '../../core/quota-fetch.ts'
 import type { Account, QuotaFetch, QuotaFetchContext, QuotaResult, QuotaWindow } from '../../types.ts'
 import { AGY_FORCE_FILE_TOKEN_VAR, agySelectArgs } from './layout.ts'
 
@@ -333,26 +335,49 @@ const AGY_ACTIVITY_PATHS = [
 ] as const
 
 /** WHY: agy -p /usage touches only logs/cache; conversation files update only on real turns, giving a zero-cost activity signal (ADR-0092). */
-export async function agyLastActivityAt(account: Pick<Account, 'dir'>): Promise<number | undefined> {
-  const times = await Promise.all(
-    AGY_ACTIVITY_PATHS.map((p) =>
-      stat(join(account.dir, p)).then(
-        (s) => s.mtimeMs,
-        () => Number.NaN,
-      ),
-    ),
-  )
-  const valid = times.filter(Number.isFinite)
-  return valid.length ? Math.max(...valid) : undefined
+export async function agyLastActivityAt(
+  account: Pick<Account, 'dir'> & { isMain?: boolean },
+): Promise<number | undefined> {
+  const own = await newestMtime(AGY_ACTIVITY_PATHS.map((p) => join(account.dir, p)))
+  if (!account.isMain || (own !== undefined && Date.now() - own < IN_USE_MS)) return own
+  const slots = await orcaSlotActivityAt(dirname(dirname(account.dir)))
+  return own === undefined || (slots !== undefined && slots > own) ? slots : own
+}
+
+async function newestMtime(files: readonly string[]): Promise<number | undefined> {
+  let newest: number | undefined
+  await mapLimit(files, 64, async (file) => {
+    const at = (await stat(file).catch(() => null))?.mtimeMs
+    if (at !== undefined && (newest === undefined || at > newest)) newest = at
+  })
+  return newest
+}
+
+/**
+ * WHY: ADR-0164 an Orca Chat of the Main Account keeps its conversation in Orca's own `agy-sessions/<id>`, not in the
+ * Account's folder, so the Account looked idle while its Chats used it up. Only modification times are read.
+ */
+async function orcaSlotActivityAt(home: string): Promise<number | undefined> {
+  const orca =
+    process.platform === 'darwin'
+      ? join(home, 'Library', 'Application Support', 'orca')
+      : process.platform === 'win32'
+        ? join(home, 'AppData', 'Roaming', 'orca')
+        : join(home, '.config', 'orca')
+  const root = join(orca, 'agy-sessions')
+  const slots = await readdir(root).catch(() => [] as string[])
+  return newestMtime(slots.flatMap((id) => AGY_ACTIVITY_PATHS.map((p) => join(root, id, p))))
 }
 
 export const agyQuotaFetch: QuotaFetch = {
-  everyMinutes: 30,
-  jitterMinutes: 15,
+  // WHY: ADR-0164 a 5-hour window went from 59% to used up between two asks 30 to 45 minutes apart.
+  everyMinutes: 15,
+  activeEveryMinutes: 5,
+  jitterMinutes: 5,
   onlyWhenActive: true,
   serialGapMs: 3_000,
   lastActivityAt: agyLastActivityAt,
   summary:
-    'Antigravity CLI asks Google for its quota only after local activity (every 30–45 minutes, one account at a time) or on manual refresh',
+    'Antigravity CLI asks Google for its quota only after local activity (every 5 minutes while the account is in use, one account at a time) or on refresh',
   fetch: fetchAgyQuota,
 }

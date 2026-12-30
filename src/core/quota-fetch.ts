@@ -136,9 +136,11 @@ export async function pacedFetch(
 ): Promise<QuotaFetch> {
   const short = fq.activeEveryMinutes
   if (!hint.lastActive || !(typeof short === 'number' && short > 0 && short < fq.everyMinutes)) return fq
+  // WHY: ADR-0164 the long interval ends only after its jitter, so a login that comes into use inside it is paced too.
+  const longest = fq.everyMinutes + (fq.jitterMinutes ?? 0)
   const between = (at: number) => {
     const age = now.getTime() - at
-    return age >= short * 60_000 && age < fq.everyMinutes * 60_000
+    return age >= short * 60_000 && age < longest * 60_000
   }
   const keptAt = Date.parse(kept?.attemptedAt ?? '')
   const localAt = local?.status === 'ok' ? Date.parse(local.observedAt) : Number.NaN
@@ -147,7 +149,13 @@ export async function pacedFetch(
   const since = used === undefined ? Number.NaN : now.getTime() - used
   if (!(since < IN_USE_MS && since >= -60_000)) return fq
   // A view of `fq`, not a copy: a plugin's `fetch` may live on a prototype and use `this`.
-  return Object.create(fq, { everyMinutes: { value: short, enumerable: true } }) as QuotaFetch
+  return Object.create(fq, {
+    everyMinutes: { value: short, enumerable: true },
+    // WHY: ADR-0164 the spread shrinks with the interval, or 5 minutes could still become 10.
+    ...(fq.jitterMinutes
+      ? { jitterMinutes: { value: (fq.jitterMinutes * short) / fq.everyMinutes, enumerable: true } }
+      : {}),
+  }) as QuotaFetch
 }
 
 /** How far apart two reset times of one window may be: `/usage` gives minutes, the status line seconds (ADR-0085). */

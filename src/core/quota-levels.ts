@@ -79,9 +79,10 @@ export function quotaIsStale(
 ): boolean {
   const at = Date.parse(quota.observedAt)
   if (quota.fetchError || !Number.isFinite(at) || at - now > 60_000) return true
-  if (now - at <= 3600_000) return false
+  if (now - at <= 900_000) return false
   const used = lastUseAt ? Date.parse(lastUseAt) : Number.NaN
-  return !(Number.isFinite(used) && used - at <= 600_000)
+  // WHY: ADR-0164 a 5-hour window can fill in half an hour, so use after the reading makes it old before the hour is up.
+  return Number.isFinite(used) ? used - at > 600_000 : now - at > 3600_000
 }
 
 /** How old one Quota window's number is, by the one rule the Panel, the CLI and the Menu Bar Item share (ADR-0073). */
@@ -91,8 +92,8 @@ export interface WindowAge {
   /** Where it was read from: its own source, else the Quota's. */
   source: string
   /**
-   * Old: the latest ask failed, the time cannot be read or lies ahead, or it is over an hour old and this computer
-   * has used the login since, or its Usage cannot be read (`quotaIsStale`, ADR-0051).
+   * Old: the latest ask failed, the time cannot be read or lies ahead, it is over 15 minutes old and this computer
+   * has used the login since, or over an hour old and its Usage cannot be read (`quotaIsStale`, ADR-0051, ADR-0164).
    */
   stale: boolean
   /** Over an hour old, but this computer has not used the login since: the number stands. */

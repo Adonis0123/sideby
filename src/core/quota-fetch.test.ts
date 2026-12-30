@@ -975,6 +975,9 @@ test('the interval is activeEveryMinutes while the login was used in the last 5 
       const paced = await pacedFetch(fq, store(12), null, usedAt(18), now)
       assert.equal(paced.fetch, fq.fetch)
       assert.equal(paced.summary, 'test')
+      const spread: QuotaFetch = { ...fq, jitterMinutes: 5 }
+      const late = await pacedFetch(spread, store(2), null, usedAt(18), now)
+      assert.deepEqual([late.everyMinutes, late.jitterMinutes], [5, 5 / 3], 'also inside the spread')
     },
   )
   await inCase('a login in use is asked again after 5 minutes, an idle one after 15', async () => {

@@ -17,7 +17,7 @@ import { defProblems } from '../../plugins/check.ts'
 import { createRuntime } from '../../runtime.ts'
 import type { FamilyDef } from '../../types.ts'
 import { AGY_FORCE_FILE_TOKEN_VAR, AGY_OAUTH_TOKEN_FILE, agyFamily, agyPlugin } from './index.ts'
-import { AGY_QUOTA_ARGS, agyQuota, agyQuotaFetch, fetchAgyQuota } from './quota.ts'
+import { AGY_QUOTA_ARGS, agyLastActivityAt, agyQuota, agyQuotaFetch, fetchAgyQuota } from './quota.ts'
 
 const builtins = [{ plugin: agyPlugin, version: '0.1.0', description: '', defaultEnabled: true }]
 const MAIN = '.gemini/antigravity-cli'
@@ -437,8 +437,9 @@ describe('Antigravity CLI quota (ADR-0048)', () => {
     assert.doesNotMatch(JSON.stringify(q), /Gemini Flash|description/)
     assert.equal(agyQuota(signedOut, '2026-10-21T08:00:00.000Z'), null)
     assert.equal(agyQuotaFetch.onlyWhenActive, true)
-    assert.equal(agyQuotaFetch.everyMinutes, 30)
-    assert.equal(agyQuotaFetch.jitterMinutes, 15)
+    assert.equal(agyQuotaFetch.everyMinutes, 15)
+    assert.equal(agyQuotaFetch.activeEveryMinutes, 5)
+    assert.equal(agyQuotaFetch.jitterMinutes, 5)
     assert.equal(agyQuotaFetch.serialGapMs, 3_000)
     const allOff = structuredClone(usage)
     for (const g of allOff.command.data.groups)
@@ -448,6 +449,17 @@ describe('Antigravity CLI quota (ADR-0048)', () => {
       observedAt: '2026-10-21T08:00:00.000Z',
       source: 'agy /usage',
       windows: [],
+    })
+  })
+
+  it('counts a Chat in Orca as use of the Main Account, and of no other (ADR-0164)', async () => {
+    await withFakeHome(async (h) => {
+      const dir = h.path(MAIN)
+      const orca = process.platform === 'darwin' ? 'Library/Application Support/orca' : '.config/orca'
+      await h.write(`${orca}/agy-sessions/slot1/conversation_summaries.db`, 'x')
+      const at = await agyLastActivityAt({ dir, isMain: true })
+      assert.ok(at !== undefined && Date.now() - at < 60_000)
+      assert.equal(await agyLastActivityAt({ dir, isMain: false }), undefined)
     })
   })
 

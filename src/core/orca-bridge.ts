@@ -39,6 +39,7 @@ import { orcaPanes, sessionKey } from './orca-terminals.ts'
 import { type OrcaTurns, orcaTurns, turnOf } from './orca-turns.ts'
 import { tildify } from './paths.ts'
 import type { ProjectCategories } from './project-categories.ts'
+import { quotaAsking as quotaBeingAsked } from './quota-fetch.ts'
 import { withRuns } from './run-link.ts'
 import { chatReplies, withAttention } from './session-attention.ts'
 import { readHandoffChains } from './session-handoffs.ts'
@@ -93,6 +94,8 @@ const CATEGORIES_MAX_MS = 300_000
 const TOOL_SCAN_MAX_HITS = 100
 const TOOL_SCAN_MAX_MS = 120_000
 const ORCA_QUOTA_REFRESH_COOLDOWN_MS = 30_000
+const DUE_ASK_GAP_MS = 10_000
+const DUE_ASK_WAIT_MS = 1_500
 // WHY: Orca forwards at most 200 posts per 10 s to a panel; side answers take half of that at most, all together (ADR-0150).
 const SIDE_TICK_MS = 100
 const SIDE_MAX_EVENTS = 100
@@ -521,6 +524,32 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
     if (life !== quotaLife) return { cooledDown: true }
     return { cooledDown: false, at: new Date(quotaAskedAt.get(family) ?? nowFn()).toISOString() }
   }
+
+  // WHY: ADR-0164 the picker shows kept numbers at once; where nothing but Orca is open, no one else asked for newer ones.
+  let dueAskedAt = Number.NEGATIVE_INFINITY
+  const askDueQuotas = async (rt: Runtime): Promise<void> => {
+    if (Date.now() - dueAskedAt < DUE_ASK_GAP_MS) return
+    dueAskedAt = Date.now()
+    const due = [...rt.families.values()].filter((f) => f.fetchQuota && !f.noHandoff)
+    const started = Promise.all(due.map((f) => rt.handoff(f.id, { fetch: 'background' }).catch(() => null)))
+    // WHY: a Family with nothing kept waits seconds for its first answer; the menu does not.
+    await Promise.race([started, new Promise((r) => setTimeout(r, DUE_ASK_WAIT_MS).unref())])
+  }
+
+  // WHY: ADR-0164 Antigravity's rows, the button and the status bar show these; without them they kept older numbers.
+  const agyChats = async (rt: Runtime) => {
+    if (!rt.families.has('agy')) return {}
+    const orcaChat = await rt.orcaResolveChats([]).catch(() => undefined)
+    return orcaChat ? { orcaChat } : {}
+  }
+
+  const quotaChecking = async (rt: Runtime) => [
+    ...new Set(
+      (await rt.accounts())
+        .filter((a) => quotaBeingAsked(rt.paths.stateDir, a.family, a.name))
+        .map((a) => a.family),
+    ),
+  ]
 
   function recordLive(listed: LiveSessionsResult): Set<string> {
     const ids = new Set<string>()
@@ -1123,9 +1152,14 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
         }
       }
 
-      case 'start.choices':
+      case 'start.choices': {
         await freshConfig(rt)
-        return startChoices(rt)
+        const asked = askDueQuotas(rt)
+        const [choices, chats] = await Promise.all([startChoices(rt), agyChats(rt)])
+        await asked
+        const checking = await quotaChecking(rt)
+        return { ...choices, ...chats, ...(checking.length ? { checking } : {}) }
+      }
 
       case 'start.open': {
         const target = str(params, 'target')
@@ -1160,7 +1194,7 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
         const family = str(params, 'family')
         if (!family || !rt.families.has(family)) throw new Error('"family" must name an AI sideby knows')
         const asked = await refreshFamilyQuota(rt, family)
-        return { ...(await startChoices(rt)), cooledDown: asked.cooledDown }
+        return { ...(await startChoices(rt)), ...(await agyChats(rt)), cooledDown: asked.cooledDown }
       }
 
       case 'sessions.restart': {
