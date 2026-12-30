@@ -188,7 +188,8 @@ export function createTranscript(side) {
     // WHY: what stands below an answer waits for its last words, so it does not come above them and move.
     const phase = v.shown < v.source.length ? 'streaming' : now
     const growing = phase === 'reading' || phase === 'slow' || phase === 'streaming'
-    const want = growing && turn.ask && !over.has(turn.ask.id) ? turn.ask : null
+    // WHY: not `growing`: the last words still come in after an answer ended, and what it asked for is over by then.
+    const want = turn.status === 'answering' && turn.ask && !over.has(turn.ask.id) ? turn.ask : null
     const asks = side.draft.askKey(turn)
     if (v.asks !== asks) {
       v.asks = asks
