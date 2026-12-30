@@ -24,6 +24,7 @@ const GAP_MS = 350
 const FRONT_QUIET_MS = 1_500
 const SAID_MS = 1_800
 const MOVE_MS = 160
+const POP_PX = 416
 /** WHY: where the focus goes when the button it stood on is not there after its press. */
 const GIVE_NEXT = { save: 'copy', drop: 'no', no: 'drop', yes: 'drop' }
 const MODELS_WAIT_MS = 150
@@ -122,6 +123,7 @@ export const SIDE_TEXT = {
     removeAsk: 'Remove it? This cannot be undone.',
     cancel: 'Cancel',
     chooseSession: 'Choose a session for the side chat',
+    looking: 'Looking for your sessions…',
     running: 'Running',
     ended: 'Ended, with side chats',
     noSessionTitle: 'No session is running',
@@ -139,6 +141,8 @@ export const SIDE_TEXT = {
     newest: 'Newest',
     omitted: 'The {n} oldest questions are not shown.',
     copy: 'Copy',
+    copyQuestion: 'Copy question',
+    wrap: 'Wrap lines',
     copied: 'Copied',
     copyFailed: "Couldn't copy. Try again.",
     who: 'Who answers',
@@ -172,6 +176,7 @@ export const SIDE_TEXT = {
     ownModel: 'This account always uses the model in its own settings.',
     modelType: 'Type a model name',
     modelDefault: 'Default model',
+    effortDefault: 'Default',
     low: 'Low',
     medium: 'Medium',
     high: 'High',
@@ -400,6 +405,7 @@ export const SIDE_TEXT = {
     removeAsk: '删除后无法恢复，确定吗？',
     cancel: '取消',
     chooseSession: '选一个会话来侧聊',
+    looking: '正在找你的会话…',
     running: '运行中',
     ended: '已结束，有过侧聊',
     noSessionTitle: '没有正在运行的会话',
@@ -417,6 +423,8 @@ export const SIDE_TEXT = {
     newest: '最新',
     omitted: '最早的 {n} 个问题没有显示。',
     copy: '复制',
+    copyQuestion: '复制问题',
+    wrap: '自动换行',
     copied: '已复制',
     copyFailed: '没复制成功，再试一次。',
     who: '谁来回答',
@@ -450,6 +458,7 @@ export const SIDE_TEXT = {
     ownModel: '这个账号始终用它自己设置里的模型。',
     modelType: '输入模型名',
     modelDefault: '默认模型',
+    effortDefault: '默认',
     low: '低',
     medium: '中',
     high: '高',
@@ -699,23 +708,100 @@ export const isRowOf = (row, session) =>
   row.sessionId === session.sessionId &&
   (row.account === session.accountLabel || row.account === session.account)
 
-/** WHY: a mark whose other half is still on its way would show as a star or a backtick and then vanish. */
+/** WHY: a sign in code is code. The fence the last line of `text` stands in, '' where it closes one, undefined outside code. */
+function fenceAtEnd(text) {
+  let fence = ''
+  let inside = false
+  for (const line of text.split('\n')) {
+    inside = Boolean(fence)
+    if (!fence) fence = /^\s*(`{3,}|~{3,})/.exec(line)?.[1] ?? ''
+    else if (line.trim().startsWith(fence)) fence = ''
+  }
+  return inside || fence ? fence : undefined
+}
+/**
+ * WHY: a mark whose other half is still on its way would show as a star or a backtick and then vanish. As in Orca Chat it
+ * is closed for now, so words are bold from the start and none grows wider when the other half comes.
+ */
 function untilClosed(text) {
+  const from = text.lastIndexOf('\n') + 1
+  const fence = fenceAtEnd(text)
+  const mark = text.slice(from).trim()
+  if (fence !== undefined) return mark && fence.startsWith(mark) ? text.slice(0, from) : text
   const table = /(?:^|\n)((?:\|[^\n]*\n)*)(\|[^\n]*)?$/.exec(text)
   if (table?.[0].includes('|')) {
     const [, rows, last = ''] = table
     const head = rows.split('\n').length < 3
     if (head || last) return text.slice(0, text.length - last.length - (head ? rows.length : 0))
   }
-  const from = text.lastIndexOf('\n') + 1
   let line = text.slice(from)
   if (/^\s*(#{1,6}|[-*+>]|\d+[.)]|\*{1,2}|`{1,2}|_{1,2})\s*$/.test(line)) return text.slice(0, from)
-  for (const mark of ['**', '`']) {
-    if (/^\s*```/.test(line) || line.split(mark).length % 2) continue
+  for (const mark of ['`', '**']) {
+    if (line.replace(/`[^`]*`/g, '').split(mark).length % 2) continue
     const at = line.lastIndexOf(mark)
-    line = line.slice(0, at) + line.slice(at + mark.length)
+    line = line.slice(at + mark.length).trim() ? line.trimEnd() + mark : line.slice(0, at)
   }
   return text.slice(0, from) + line
+}
+
+/** WHY: Lucide shapes as Orca Chat draws them (Orca 1.4.323), for what `svgIcon` has no shape or another one for. */
+const LUCIDE = {
+  message:
+    'M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z',
+  alert: 'M2 12a10 10 0 1 0 20 0a10 10 0 1 0-20 0M12 8v4M12 16h.01',
+  copy: 'M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2zM4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2',
+  wrap: 'm16 16-3 3 3 3M3 12h14.5a1 1 0 0 1 0 7H13M3 19h6M3 5h18',
+  up: 'm5 12 7-7 7 7M12 19V5',
+  down: 'M12 5v14m7-7-7 7-7-7',
+  square: 'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z',
+  terminal: 'm7 11 2-2-2-2M11 13h4M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z',
+  user: 'M7 8a5 5 0 1 0 10 0a5 5 0 1 0-10 0M20 21a8 8 0 0 0-16 0',
+}
+const LANGS = {
+  bash: 'Shell',
+  css: 'CSS',
+  diff: 'Diff',
+  go: 'Go',
+  html: 'HTML',
+  java: 'Java',
+  javascript: 'JavaScript',
+  js: 'JavaScript',
+  json: 'JSON',
+  jsx: 'JSX',
+  markdown: 'Markdown',
+  md: 'Markdown',
+  mjs: 'JavaScript',
+  py: 'Python',
+  python: 'Python',
+  rb: 'Ruby',
+  rs: 'Rust',
+  rust: 'Rust',
+  sh: 'Shell',
+  shell: 'Shell',
+  sql: 'SQL',
+  swift: 'Swift',
+  ts: 'TypeScript',
+  tsx: 'TSX',
+  typescript: 'TypeScript',
+  yaml: 'YAML',
+  yml: 'YAML',
+  zsh: 'Shell',
+}
+/** WHY: the pace and the fade of a growing answer in Orca Chat (Orca 1.4.323): each piece is shown over 350 ms. */
+const REVEAL_MS = 350
+const REVEAL_STEP_MS = 60
+const FADE_MS = 300
+/** WHY: what fades in as an answer grows: words, and links and code, which come as one piece. */
+const COMES = ['c-word-in', 'c-chip-in']
+/** WHY: a word is held until it is whole; text without spaces, such as Chinese, comes sign by sign. */
+const ENDS_WORD = /[\s\u2e80-\ud7ff\uf900-\uffef]/
+function wordEnd(text, at) {
+  let end = Math.floor(at)
+  while (end < text.length && !ENDS_WORD.test(text[end])) end++
+  if (end < text.length) return end
+  end = Math.floor(at)
+  while (end > 0 && !ENDS_WORD.test(text[end - 1])) end--
+  return end
 }
 
 const MAC = /mac/i.test(globalThis.navigator?.platform ?? '')
@@ -829,7 +915,14 @@ export function createSideView({
     return got ?? { ok: false, code: 'lost', error: '' }
   }
 
-  const icon = (name, size = 13) => svgIcon(name, size)
+  const icon = (name, size = 13) => {
+    const svg = svgIcon(name, size)
+    if (!LUCIDE[name]) return svg
+    const path = document.createElementNS(svg.namespaceURI, 'path')
+    path.setAttribute('d', LUCIDE[name])
+    svg.replaceChildren(path)
+    return svg
+  }
   const iconButton = (name, label, onclick, extra = {}) =>
     el(
       'button',
@@ -844,9 +937,15 @@ export function createSideView({
   const thread = el('div', { class: 'c-thread', role: 'log', tabindex: '-1', 'aria-live': 'off' })
   const newest = el(
     'button',
-    { class: 'c-newest', type: 'button', tabindex: '-1', onclick: () => toEnd(true) },
-    icon('chevDown', 12),
-    t.newest,
+    {
+      class: 'c-newest',
+      type: 'button',
+      tabindex: '-1',
+      title: t.newest,
+      'aria-label': t.newest,
+      onclick: () => toEnd(true),
+    },
+    icon('down', 16),
   )
   const input = el('textarea', {
     class: 'c-input',
@@ -867,6 +966,14 @@ export function createSideView({
   })
   const who = el('button', {
     class: 'c-who',
+    type: 'button',
+    title: t.whoTip,
+    'aria-haspopup': 'dialog',
+    onclick: () => openWho(),
+  })
+  // WHY: Orca Chat says under the box where a message goes; here that is the account that answers.
+  const whose = el('button', {
+    class: 'c-whose',
     type: 'button',
     title: t.whoTip,
     'aria-haspopup': 'dialog',
@@ -909,27 +1016,26 @@ export function createSideView({
       onclick: () => (MAC ? togglePop('add', openAdd) : chooseFiles()),
       ...(MAC ? { 'aria-haspopup': 'dialog', 'aria-expanded': 'false' } : {}),
     },
-    icon('plus', 14),
+    icon('plus', 16),
   )
   const composer = el(
     'div',
     { class: 'c-composer' },
-    giveBox,
-    vendorBox,
-    sayBox,
-    el(
-      'div',
-      { class: 'c-box' },
-      quoteBox,
-      fileBox,
-      input,
-      el('div', { class: 'c-tools' }, el('div', { class: 'c-tools-in' }, plus, who), go),
-    ),
+    el('div', { class: 'c-over' }, giveBox, vendorBox, sayBox),
+    el('div', { class: 'c-box' }, quoteBox, fileBox, input, el('div', { class: 'c-tools' }, plus, who, go)),
+    el('div', { class: 'c-under' }, whose),
     chooser,
   )
   const foot = el('div', { class: 'c-foot' }, composer)
   const pop = el('div', { class: 'popover c-pop', hidden: true })
   const live = el('p', { class: 'k-live', role: 'status' })
+  // WHY: one node for all redraws, so its short wait before it shows is not begun again.
+  const lookView = el(
+    'div',
+    { class: 'c-empty c-load', role: 'status' },
+    el('span', { class: 'c-spin', 'aria-hidden': 'true' }),
+    el('p', { class: 'state-desc' }, t.looking),
+  )
   const main = el(
     'div',
     { class: 'c-main' },
@@ -958,8 +1064,14 @@ export function createSideView({
     return Boolean(s && (s.sending || answering(s.id)))
   }
 
+  /** WHY: with Orca's own font Chat uses the system's; a font the user chose for the app is used in Chat too. */
+  function takeFont() {
+    const font = getComputedStyle(document.documentElement).getPropertyValue('--orca-font-sans').trim()
+    node.style.setProperty('--c-font', !font || /^["']?Geist\b/.test(font) ? '' : font)
+  }
   function draw() {
     if (!shown) return
+    takeFont()
     const sub = subject()
     node.classList.toggle('bare', !sub || Boolean(trouble))
     drawBar()
@@ -1097,7 +1209,7 @@ export function createSideView({
               'aria-label': `${t.closeTab}: ${nameOf(id)}`,
               onclick: () => close(id),
             },
-            icon('clear', 11),
+            icon('clear', 12),
           ),
         ),
       )
@@ -1180,6 +1292,25 @@ export function createSideView({
   }
 
   const actions = (kids) => el('div', { class: 'c-acts' }, kids)
+  /** WHY: the button shows only the model; a screen reader is also told whose account and why, which stand below it. */
+  const unseen = (words) => el('span', { class: 'c-unseen' }, words)
+  const iconAct = (name, label, onclick, extra = {}) =>
+    el(
+      'button',
+      { class: 'c-act c-act-icon', type: 'button', title: label, 'aria-label': label, onclick, ...extra },
+      icon(name, 14),
+    )
+  const clock = new Intl.DateTimeFormat(t === SIDE_TEXT.zh ? 'zh-CN' : [], {
+    hour: 'numeric',
+    minute: '2-digit',
+  })
+  const clockOf = (at) =>
+    at &&
+    el(
+      'time',
+      { class: 'c-time', key: 'time', datetime: new Date(at).toISOString() },
+      clock.format(new Date(at)),
+    )
   const textButton = (label, onclick, extra = {}) =>
     el('button', { class: 'c-act', type: 'button', key: label, onclick, ...extra }, label)
 
@@ -1187,51 +1318,195 @@ export function createSideView({
   function turnView() {
     const q = el('div', { class: 'c-q' })
     const by = el('div', { class: 'c-by' })
-    const line = el('div', { class: 'c-line' })
-    const answer = el('div', { class: 'msg assistant c-a' })
+    const said = el('span')
+    const line = el('div', { class: 'c-line' }, icon('terminal', 14), said)
+    const copy = iconAct('copy', t.copyQuestion, () => copyShown(copy, v.question))
+    const asked = el('div', { class: 'c-q-acts' }, copy)
+    const answer = el('div', {
+      class: 'msg assistant c-a',
+      onanimationend: (ev) => ev.target.classList.remove(...COMES),
+    })
     const tail = el('div', { class: 'c-tail' })
-    return {
-      node: el('div', { class: 'c-turn' }, q, el('div', { class: 'c-reply' }, by, line, answer, tail)),
+    const v = {
+      node: el('div', { class: 'c-turn' }, q, asked, el('div', { class: 'c-reply' }, by, line, answer, tail)),
       q,
+      asked,
       by,
       line,
+      said,
       answer,
       tail,
       blocks: [],
+      shown: 0,
+      length: 0,
+      arrivals: [],
+      drawn: [],
+    }
+    return v
+  }
+
+  /**
+   * WHY: an answer comes in pieces of any size. As in Orca Chat each is shown word by word over a short time, and every
+   * word fades in; what was there when the thread was opened or came back to (`atOnce`) is shown at once.
+   */
+  function takeAnswer(v, text, growing, atOnce) {
+    const now = performance.now()
+    const from = v.source
+    v.source = text
+    v.growing = growing
+    if (from === undefined || atOnce || calm() || !text.startsWith(from)) {
+      settle(v)
+      v.shown = text.length
+    } else if (text.length > from.length) v.arrivals.push({ from: from.length, to: text.length, at: now })
+    if (v.shown < text.length) return step(v)
+    putAnswer(v, text, growing)
+    if (from !== text || atOnce) v.length = v.answer.textContent.length
+  }
+  /** WHY: a fade starts again whenever its node is moved or hidden, so a word that has come keeps nothing of it. */
+  function settle(v) {
+    v.arrivals = []
+    v.drawn = []
+    for (const x of COMES.flatMap((c) => [...v.answer.querySelectorAll(`.${c}`)]))
+      x.classList.remove(...COMES)
+  }
+  const settleAll = (s) => s?.turns.forEach(settle)
+  function step(v) {
+    const now = performance.now()
+    if (v.stepping && now - v.stepped < REVEAL_STEP_MS) return
+    v.stepped = now
+    let at = v.arrivals[0]?.from ?? v.source.length
+    let due = v.shown
+    for (const x of v.arrivals) {
+      const part = Math.min(1, (now - x.at) / REVEAL_MS)
+      at += (x.to - x.from) * part
+      if (part === 1) due = Math.max(due, x.to)
+    }
+    v.arrivals = v.arrivals.filter((x) => x.at + REVEAL_MS > now)
+    // WHY: the user can turn motion off while words come in.
+    const still = calm()
+    if (still) settle(v)
+    const shown = v.arrivals.length ? Math.max(due, wordEnd(v.source, at)) : v.source.length
+    if (shown > v.shown) {
+      v.shown = shown
+      const all = shown === v.source.length
+      putAnswer(v, v.source.slice(0, shown), v.growing || !all)
+      if (still) v.length = v.answer.textContent.length
+      else fade(v, now)
+      if (thread._of?.stick) toEnd(false)
+    }
+    const behind = v.shown < v.source.length
+    if (!behind) drawSoon()
+    if (!behind || v.stepping) return
+    v.stepping = true
+    const tick = () => {
+      if (v.shown >= v.source.length) v.stepping = false
+      else {
+        step(v)
+        requestAnimationFrame(tick)
+      }
+    }
+    requestAnimationFrame(tick)
+  }
+  /** WHY: the last block is built again with every step, so a word that is still coming in goes on from where it was. */
+  function fade(v, now) {
+    const total = v.answer.textContent.length
+    v.drawn = v.drawn.filter((x) => now - x.at < FADE_MS)
+    v.drawn.push({ at: now, from: Math.min(v.length, total) })
+    v.length = total
+    const walk = document.createTreeWalker(v.answer, NodeFilter.SHOW_TEXT)
+    const fresh = []
+    let start = total
+    for (let n = walk.lastChild(); n && start > v.drawn[0].from; n = walk.previousNode()) {
+      start -= n.length
+      fresh.push([n, start])
+    }
+    for (const [text, at] of fresh) {
+      if (text.parentElement.closest('.code-wrap, .c-word-in')) continue
+      const whole = text.parentElement.closest('a, code')
+      for (const x of v.drawn.toReversed()) {
+        const cut = x.from - at
+        if (cut >= text.length) continue
+        let word = whole
+        if (!whole) {
+          const part = cut > 0 ? text.splitText(cut) : text
+          word = el('span', { class: 'c-word-in' })
+          part.replaceWith(word)
+          word.append(part)
+        } else whole.classList.add('c-chip-in')
+        word.style.animationDelay = `${Math.round(x.at - now)}ms`
+        if (cut <= 0) break
+      }
     }
   }
 
+  const blocksOf = (text, growing) => mdBlocks(growing ? untilClosed(text) : text)
   function putAnswer(v, text, growing) {
     const now = `${growing} ${text.length}`
     if (v.text === text && v.now === now) return
     v.text = text
     v.now = now
-    const next = mdBlocks(growing ? untilClosed(text) : text)
+    const next = blocksOf(text, growing)
     let i = 0
     while (i < next.length && i < v.blocks.length && same(next[i], v.blocks[i].block)) i++
     const held = v.blocks[i]
     const b = next[i]
-    // WHY: a long code block is one text; adding to it costs the same at its end as at its start.
-    if (
-      held &&
-      b?.type === 'code' &&
-      held.block.type === 'code' &&
-      held.block.lang === b.lang &&
-      b.text.startsWith(held.block.text)
-    ) {
+    // WHY: a long code block is one text; adding to it costs the same at its end as at its start. Its buttons stay as they
+    // are, also when its closing fence takes a line end back.
+    if (held && b?.type === 'code' && held.block.type === 'code' && held.block.lang === b.lang) {
       const code = held.node.querySelector('pre code')
-      const more = b.text.slice(held.block.text.length)
-      if (code.lastChild) code.lastChild.appendData(more)
+      const more = b.text.startsWith(held.block.text) && b.text.slice(held.block.text.length)
+      if (more === false) code.textContent = b.text
+      else if (code.lastChild) code.lastChild.appendData(more)
       else code.append(more)
       held.block.text = b.text
       i++
     }
     for (const old of v.blocks.splice(i)) old.node.remove()
     for (; i < next.length; i++) {
-      const block = { block: next[i], node: mdBlockNode(next[i], []) }
+      const block = { block: next[i], node: blockNode(v, next[i]) }
       v.blocks.push(block)
       v.answer.append(block.node)
     }
+  }
+
+  /** WHY: as in Orca Chat the button itself says for a moment how it went. */
+  async function copyShown(btn, text) {
+    const done = await copyText(text)
+    live.textContent = done ? t.copied : t.copyFailed
+    btn.replaceChildren(icon(done ? 'check' : 'clear', 14))
+    clearTimeout(btn._back)
+    btn._back = setTimeout(() => btn.replaceChildren(icon('copy', 14)), SAID_MS)
+  }
+  /** WHY: the code block of the shared Markdown says its buttons in words; Orca Chat shows them as icons. */
+  function blockNode(v, b) {
+    const whole = { ...b }
+    const node = mdBlockNode(whole, [])
+    if (b.type !== 'code') return node
+    // WHY: what is shown can be some words behind; Copy gives the block as far as the answer has come.
+    Object.defineProperty(whole, 'text', {
+      get: () => blocksOf(v.source, v.growing)[v.blocks.findIndex((x) => x.node === node)]?.text ?? b.text,
+    })
+    const [name, given] = node.querySelector('.code-bar').children
+    name.textContent = LANGS[b.lang?.toLowerCase()] ?? b.lang ?? ''
+    // WHY: the button stays the shared one, with what it does when a copy fails; only its word becomes an icon.
+    const label = given.textContent
+    given.title = label
+    given.setAttribute('aria-label', label)
+    given.replaceChildren(icon('copy', 14))
+    const wrap = el(
+      'button',
+      {
+        class: 'code-copy',
+        type: 'button',
+        title: t.wrap,
+        'aria-label': t.wrap,
+        'aria-pressed': 'false',
+        onclick: () => wrap.setAttribute('aria-pressed', String(node.classList.toggle('wraps'))),
+      },
+      icon('wrap', 14),
+    )
+    given.parentNode.insertBefore(wrap, given)
+    return node
   }
 
   function lineOf(turn, phase) {
@@ -1391,7 +1666,12 @@ export function createSideView({
     return el(
       'div',
       { class: 'c-err', key: `err ${code}`, role: 'alert' },
-      el('div', { class: 'c-err-title' }, say((words ?? t.errors.any)[0])),
+      el(
+        'div',
+        { class: 'c-err-title' },
+        icon('alert', 16),
+        el('span', null, say((words ?? t.errors.any)[0])),
+      ),
       text && el('div', { class: 'c-err-text' }, say(text)),
       !err.done && commandsFor(err.kind, err).map(commandBox),
       err.kind === 'too-many' && el('div', { class: 'c-busy' }, [...wait].filter(answering).map(busyRow)),
@@ -1437,7 +1717,10 @@ export function createSideView({
   }
 
   function putTurn(s, v, turn, isLast) {
-    const phase = turn.sending ? 'reading' : sidePhase(turn, Date.now())
+    const now = turn.sending ? 'reading' : sidePhase(turn, Date.now())
+    takeAnswer(v, turn.answer ?? '', now === 'streaming', inView !== s)
+    // WHY: what stands below an answer waits for its last words, so it does not come above them and move.
+    const phase = v.shown < v.source.length ? 'streaming' : now
     const growing = phase === 'reading' || phase === 'slow' || phase === 'streaming'
     const files = turn.files ?? []
     const asks = JSON.stringify([turn.question, turn.quotes, files.map((x) => x.id)])
@@ -1458,6 +1741,12 @@ export function createSideView({
         turn.question.trim(),
       )
     }
+    v.question = turn.question
+    if (v.at !== turn.askedAt) {
+      v.at = turn.askedAt
+      v.asked.querySelector('time')?.remove()
+      v.asked.append(...[clockOf(turn.askedAt)].filter(Boolean))
+    }
     v.node.classList.toggle('growing', growing)
     const from = accountOf(turn.account)
     morph(
@@ -1476,26 +1765,26 @@ export function createSideView({
     )
     const line = lineOf(turn, phase)
     v.line.hidden = !line
-    if (v.line.textContent !== line) v.line.textContent = line
+    if (v.said.textContent !== line) v.said.textContent = line
     v.line.classList.toggle('wait', phase === 'reading' || phase === 'slow')
-    putAnswer(v, turn.answer ?? '', phase === 'streaming')
     const copied = s.copied === turn.id
     const copy =
       turn.answer &&
       !growing &&
-      textButton(copied ? (s.copyFailed ? t.copyFailed : t.copied) : t.copy, () => void copyAnswer(s, turn), {
-        key: 'copy',
-      })
+      iconAct(
+        copied ? (s.copyFailed ? 'clear' : 'check') : 'copy',
+        copied ? (s.copyFailed ? t.copyFailed : t.copied) : t.copyAnswer,
+        () => void copyAnswer(s, turn),
+        { key: 'copy' },
+      )
     morph(
       v.tail,
       el(
         'div',
         { class: 'c-tail' },
+        phase === 'streaming' &&
+          el('div', { class: 'c-line wait', key: 'now' }, el('span', null, t.answering)),
         // WHY: below the answer, so an answer that ends moves none of its lines.
-        !growing &&
-          turn.answer &&
-          turn.read &&
-          el('div', { class: 'c-note', key: 'from' }, turn.read === 'whole' ? t.fromWhole : t.fromPart),
         !growing &&
           turn.answer &&
           turn.unseen?.length > 0 &&
@@ -1534,7 +1823,12 @@ export function createSideView({
                 title: t.giveTip,
                 'data-give-open': '',
               }),
+            clockOf(turn.askedAt && Date.parse(turn.askedAt) + (turn.totalMs ?? 0)),
           ]),
+        !growing &&
+          turn.answer &&
+          turn.read &&
+          el('div', { class: 'c-note', key: 'from' }, turn.read === 'whole' ? t.fromWhole : t.fromPart),
         growing &&
           s.stopFailed === turn.id &&
           el('div', { class: 'c-note warn', key: 'stop', role: 'alert' }, t.stopFailed),
@@ -1548,10 +1842,12 @@ export function createSideView({
     for (const b of s.empty?.querySelectorAll('.c-example') ?? []) b.disabled = !boxEmpty(s)
   }
   const emptyWords = () => (stateOf(subject().session).tone === 'working' ? t.emptyText : t.emptyIdle)
+  const emptyMark = () => el('div', { class: 'c-empty-mark', 'aria-hidden': 'true' }, icon('message', 24))
   function empty() {
     return el(
       'div',
       { class: 'c-empty', key: 'empty' },
+      emptyMark(),
       el('div', { class: 'state-title' }, t.emptyTitle),
       el('p', { class: 'state-desc c-empty-text' }, emptyWords()),
       el(
@@ -1581,6 +1877,7 @@ export function createSideView({
     return el(
       'div',
       { class: 'c-empty', key: `trouble ${trouble}` },
+      emptyMark(),
       el('div', { class: 'state-title' }, title),
       el('p', { class: 'state-desc' }, text),
       command && commandBox(command),
@@ -1598,13 +1895,14 @@ export function createSideView({
     const rows = running()
     return el(
       'div',
-      { class: 'c-choose', key: 'choose' },
+      { class: rows.length || ended().length ? 'c-choose' : 'c-empty', key: 'choose' },
       rows.length
         ? [
             el('div', { class: 'state-title' }, t.chooseSession),
             el('div', { class: 'c-list' }, rows.map(sessionRow)),
           ]
         : [
+            emptyMark(),
             el('div', { class: 'state-title' }, t.noSessionTitle),
             el('p', { class: 'state-desc' }, t.noSessionText),
             el('button', { class: 'btn btn-primary', type: 'button', onclick: openHistory }, t.openHistory),
@@ -1614,11 +1912,16 @@ export function createSideView({
     )
   }
 
+  /** WHY: the side chat the user was looking at up to now; what came to another one in the meantime is no news to unfold. */
+  let inView = null
   function drawThread() {
     const s = trouble ? null : current()
     if (!s) {
       thread._of = null
-      thread.replaceChildren(trouble ? troubleView() : looking ? '' : chooseView())
+      settleAll(inView)
+      inView = null
+      if (trouble || !looking) thread.replaceChildren(trouble ? troubleView() : chooseView())
+      else if (thread.firstElementChild !== lookView) thread.replaceChildren(lookView)
       newest.classList.remove('on')
       return
     }
@@ -1633,6 +1936,7 @@ export function createSideView({
       if (last?.status === 'failed' && !last.answer && sameAsk(last, s.sending)) list.pop()
       list.push({ ...s.sending, id: 'sending', status: 'answering', sending: true })
     }
+    if (inView !== s) settleAll(inView)
     s.box ??= el('div', { class: 'c-turns' })
     const nodes = []
     if (chat?.omitted) nodes.push(el('div', { class: 'c-note' }, fill(t.omitted, { n: chat.omitted })))
@@ -1658,9 +1962,15 @@ export function createSideView({
       s.empty.querySelector('.c-empty-text').textContent = emptyWords()
       nodes.push(s.empty)
     }
-    if (nodes.length !== s.box.childNodes.length || nodes.some((n, i) => s.box.childNodes[i] !== n))
-      s.box.replaceChildren(...nodes)
+    const stays = new Set(nodes)
+    for (const x of [...s.box.childNodes]) if (!stays.has(x)) x.remove()
+    // WHY: what stays is not taken off the page, or the words of an answer would fade in once more.
+    for (const [i, x] of nodes.entries()) {
+      const there = s.box.childNodes[i] ?? null
+      if (there !== x) s.box.insertBefore(x, there)
+    }
     for (const id of [...s.turns.keys()]) if (!list.some((x) => x.id === id)) s.turns.delete(id)
+    inView = s
     if (thread._of !== s) {
       const old = thread._of && !calm() ? thread.firstElementChild : null
       const top = thread.scrollTop
@@ -2053,7 +2363,7 @@ export function createSideView({
         'div',
         { class: 'c-give taken' },
         changed,
-        el('span', { class: 'c-give-said' }, icon('check', 12), takenLine(kept, chats.get(s.id).session)),
+        el('span', { class: 'c-give-said' }, icon('check', 14), takenLine(kept, chats.get(s.id).session)),
         el('div', { class: 'c-give-acts' }, more),
       )
     const line = fill(t.giveLine, { cmd: `sideby sidechat take ${s.id}` })
@@ -2207,7 +2517,7 @@ export function createSideView({
                 ;(quoteBox.querySelectorAll('.c-quote-x')[i] ?? input).focus({ preventScroll: true })
               },
             },
-            icon('clear', 11),
+            icon('clear', 12),
           ),
         ),
       )
@@ -2235,7 +2545,7 @@ export function createSideView({
     const from = moves && !calm() ? box.getBoundingClientRect().height : null
     box._move?.cancel()
     box.inert = false
-    const size = (n) => ({ height: `${n}px`, overflow: 'clip' })
+    const size = (n) => ({ height: `${n}px`, minHeight: 0, overflow: 'clip' })
     if (card?.empties && from) {
       const move = box.animate([size(from), { ...size(0), opacity: 0 }], {
         duration: MOVE_MS,
@@ -2481,7 +2791,7 @@ export function createSideView({
             ;(fileBox.querySelectorAll('.c-file-x')[i] ?? input).focus({ preventScroll: true })
           },
         },
-        icon('clear', 10),
+        icon('clear', 12),
       ),
     )
   /** WHY: 90 pieces of a big file change one bar, not the row. */
@@ -2513,12 +2823,14 @@ export function createSideView({
       said && el('p', { class: 'c-note warn', key: 'bad', role: 'alert' }, said),
     )
     const chips = () => [...fileBox.querySelectorAll('.c-file')]
-    const was = new Map(moves && !calm() ? chips().map((x) => [x._key, x.offsetLeft]) : [])
+    const placeOf = (x) => [x.offsetLeft, x.offsetTop]
+    const was = new Map(moves && !calm() ? chips().map((x) => [x._key, placeOf(x)]) : [])
     grow(fileBox, moves, () => (moves ? morph(fileBox, next) : fileBox.replaceChildren(...next.childNodes)))
     for (const x of chips()) {
-      const by = (was.get(x._key) ?? x.offsetLeft) - x.offsetLeft
-      if (by)
-        x.animate([{ translate: `${by}px 0` }, { translate: '0 0' }], {
+      const to = placeOf(x)
+      const [left, top] = (was.get(x._key) ?? to).map((n, i) => n - to[i])
+      if (left || top)
+        x.animate([{ translate: `${left}px ${top}px` }, { translate: '0 0' }], {
           duration: MOVE_MS,
           easing: 'ease-out',
         })
@@ -2550,6 +2862,11 @@ export function createSideView({
     ].filter(Boolean)
     grow(sayBox, moves, () => sayBox.replaceChildren(...rows))
   }
+
+  // WHY: as in Orca Chat a click leaves the look of the box alone; who comes to it with Tab must see where the focus is.
+  for (const type of ['keydown', 'keyup'])
+    document.addEventListener(type, (ev) => ev.key === 'Tab' && node.classList.add('by-keys'), true)
+  document.addEventListener('pointerdown', () => node.classList.remove('by-keys'), true)
 
   const canTake = () => shown && Boolean(current()) && !trouble
   // WHY: on the document: after a click beside the box nothing in this view has the focus, and the paste goes to the page.
@@ -2647,17 +2964,36 @@ export function createSideView({
         'aria-haspopup': 'dialog',
       },
       a && familyBadge(a.family, a.ref),
-      el('span', { class: 'c-who-name' }, a?.label ?? (nobody ? t.who : '')),
+      a && unseen(`${a.label} `),
       // WHY: beside the tool's own mark the vendor's name only takes the room the version needs.
-      a && el('span', { class: 'c-who-model' }, sayModel({ ...a, model: a.model.replace(/^claude-/, '') })),
-      // WHY: who failed goes on for one question, which is neither of the two.
-      a &&
-        !a.fixed &&
-        el('span', { class: `c-who-mode${a.pinned ? ' pinned' : ''}` }, a.pinned ? t.pinned : t.following),
-      el('span', { class: 'c-chev', 'aria-hidden': 'true' }, icon('chevDown', 11)),
+      el(
+        'span',
+        { class: 'c-who-name' },
+        a ? a.model.replace(/^claude-/, '') || t.modelDefault : nobody ? t.who : '',
+      ),
+      a?.effort && [unseen(' · '), el('span', { class: 'c-who-model' }, t[a.effort] ?? a.effort)],
+      a && !a.fixed && unseen(` ${a.pinned ? t.pinned : t.following}`),
+      el('span', { class: 'c-chev', 'aria-hidden': 'true' }, icon('chevDown', 12)),
     )
     next._on = who._on
     morph(who, next)
+    const under = el(
+      'button',
+      {
+        class: 'c-whose',
+        type: 'button',
+        title: who.title,
+        'aria-haspopup': 'dialog',
+        'aria-expanded': String(open?.kind === 'who'),
+        disabled: !a,
+      },
+      a && icon('user', 12),
+      a && el('span', { class: 'c-whose-name' }, a.label),
+      // WHY: who failed goes on for one question, which is neither of the two.
+      a && !a.fixed && el('span', { class: 'c-whose-mode' }, a.pinned ? t.pinned : t.following),
+    )
+    under._on = whose._on
+    morph(whose, under)
     const away = a && a.service !== a.source
     const warns = away
       ? fill(a.api ? t.otherApi : t.otherUsed, { tool: familyName(a.family), account: a.label })
@@ -2681,7 +3017,7 @@ export function createSideView({
       go._word = word
       go.title = word
       go.setAttribute('aria-label', word)
-      go.replaceChildren(icon(busy ? 'stop' : 'send', 13))
+      go.replaceChildren(icon(busy ? 'square' : 'up', busy ? 14 : 16))
       go.classList.toggle('busy', busy)
     }
   }
@@ -3391,6 +3727,9 @@ export function createSideView({
     if (shown) void refresh()
   })
 
+  const tellWho = (on) => {
+    for (const button of [who, whose]) button.setAttribute('aria-expanded', String(on))
+  }
   let hideTimer = null
   function closePop(back = false) {
     if (!open) return
@@ -3408,19 +3747,23 @@ export function createSideView({
     if (back) (anchor?.isConnected ? anchor : input).focus({ preventScroll: true })
     drawBar()
     drawStrip()
-    who.setAttribute('aria-expanded', 'false')
+    tellWho(false)
     if (MAC) plus.setAttribute('aria-expanded', 'false')
   }
   function placePop() {
     if (!open) return
     const under = open.kind === 'chats' ? strip : bar
-    const up =
-      open.kind === 'who' ? composer.offsetHeight + 6 : open.kind === 'add' ? plus.offsetHeight + 20 : 0
+    const by = { who, add: plus }[open.kind]
+    const box = main.getBoundingClientRect()
+    const near = by?.getBoundingClientRect()
+    // WHY: as in Orca Chat a menu of the box stands right above its button and ends where the button ends.
+    const up = near ? box.bottom - near.top + 4 : 0
     pop.style.bottom = up ? `${up}px` : ''
+    pop.style.maxHeight = up ? `${box.height - up - 8}px` : ''
     pop.style.top = up ? '' : `${under.offsetTop + under.offsetHeight - 2}px`
-    // WHY: in a wide panel the box stands in the middle, away from the edge the other lists open at.
-    const { left } = main.getBoundingClientRect()
-    pop.style.left = open.kind === 'add' ? `${plus.getBoundingClientRect().left - left}px` : ''
+    pop.style.left = open.kind === 'add' ? `${near.left - box.left}px` : ''
+    const room = box.width - Math.min(POP_PX, box.width - 16) - 8
+    pop.style.right = open.kind === 'who' ? `${Math.max(8, Math.min(box.right - near.right, room))}px` : ''
   }
   function openPop(kind, body, label, up = false) {
     clearTimeout(hideTimer)
@@ -3698,7 +4041,7 @@ export function createSideView({
     if (!shown || current() !== s || open !== was) return
     openPop('who', whoRows(), t.who, true)
     pop.querySelector('.c-pick.on')?.focus({ preventScroll: true })
-    who.setAttribute('aria-expanded', 'true')
+    tellWho(true)
   }
   async function readModels(a) {
     const key = modelsKey(a)
@@ -3746,7 +4089,7 @@ export function createSideView({
         a.canAnswer &&
           a.usedPercent !== undefined &&
           el('span', { class: 'c-item-side' }, fill(t.used, { n: a.usedPercent })),
-        el('span', { class: 'c-tick', 'aria-hidden': 'true' }, isOn(a) && icon('check', 12)),
+        el('span', { class: 'c-tick', 'aria-hidden': 'true' }, isOn(a) && icon('check', 14)),
       )
     const follows = Boolean(set && !set.pinned)
     const follow = el(
@@ -3763,7 +4106,7 @@ export function createSideView({
       },
       el('span', { class: 'c-item-title' }, t.follow, el('span', { class: 'c-item-why' }, t.followNote)),
       got?.follow && el('span', { class: 'c-item-side' }, sayModel(got.follow)),
-      el('span', { class: 'c-tick', 'aria-hidden': 'true' }, follows && icon('check', 12)),
+      el('span', { class: 'c-tick', 'aria-hidden': 'true' }, follows && icon('check', 14)),
     )
     const all = got?.accounts ?? []
     // WHY: ADR-0150: an API session's own tool is another service too; one that cannot answer stands with its tool.
@@ -3791,7 +4134,12 @@ export function createSideView({
           others.map(row),
         ],
       ),
-      set?.pinned && el('p', { class: 'c-none c-kept-note', key: 'pinned' }, t.pinnedNote),
+      // WHY: the list stands on its lower end, so a note that is there at once throws every row above it up.
+      el(
+        'div',
+        { class: set?.pinned ? 'k-fold open' : 'k-fold', key: 'pinned' },
+        el('div', { class: 'k-fold-in' }, el('p', { class: 'c-none c-kept-note' }, t.pinnedNote)),
+      ),
       now && modelRows(now),
       now && got.whole && readRows(now, got.whole),
     ].filter(Boolean)
@@ -3836,6 +4184,80 @@ export function createSideView({
       el('p', { class: 'c-note' }, note),
     )
   }
+  let drag = null
+  /**
+   * WHY: as in Orca Chat the thumb follows the pointer. The levels are buttons, and only pressing one chooses: a press takes
+   * the one under it or, beside them, the nearest; a drag presses the one it was let go at, above or below the line none.
+   */
+  /** WHY: a press that was dragged or cancelled; the release or the click that may still come of it chooses nothing. */
+  const SPENT = { moved: true }
+  const slides = {
+    onpointerdown: (ev) => {
+      drag = ev.button ? null : { id: ev.pointerId, x: ev.clientX, y: ev.clientY, moved: false }
+    },
+    onpointermove: (ev) => {
+      if (drag?.id !== ev.pointerId || !ev.buttons) return
+      const track = ev.currentTarget
+      const along = Math.abs(ev.clientX - drag.x)
+      // WHY: a finger that goes more up or down than along the line scrolls the list.
+      if (!drag.moved && (along < 3 || along <= Math.abs(ev.clientY - drag.y))) return
+      if (!drag.moved) track.setPointerCapture(ev.pointerId)
+      drag.moved = true
+      const { at, stop, off } = stopAt(ev)
+      if (off) showLevel(track)
+      else showLevel(track, at, stop.textContent)
+    },
+    // WHY: a press that ends beside the line tells it nothing more, and must not be there for the next one to go on with.
+    onpointerleave: () => {
+      if (!drag?.moved) drag = null
+    },
+    onpointerup: (ev) => {
+      const held = drag?.moved && drag.id === ev.pointerId
+      if (held) drag = SPENT
+      else if (!drag?.moved) drag = null
+      if (!held || open?.kind !== 'who') return
+      const { stop, off } = stopAt(ev)
+      if (off) return showLevel(ev.currentTarget)
+      // WHY: a model typed before is chosen when its field loses the focus, and the level is for that one.
+      stop.focus({ preventScroll: true })
+      ev.currentTarget.classList.remove('drags')
+      if (stop.isConnected) stop.click()
+    },
+    // WHY: only the line goes back; a redraw would take a model name that is still being typed.
+    onpointercancel: (ev) => {
+      drag = SPENT
+      showLevel(ev.currentTarget)
+    },
+    onfocusin: (ev) => !ev.currentTarget.classList.contains('drags') && showLevel(ev.currentTarget),
+    onfocusout: (ev) => !ev.currentTarget.classList.contains('drags') && showLevel(ev.currentTarget),
+    onclick: (ev) => {
+      if (ev.detail && !drag?.moved && !ev.target.closest('.c-stop')) stopAt(ev).stop.click()
+      if (ev.detail) drag = null
+    },
+  }
+  /** WHY: 22 is the width of the thumb; the first and the last level lie under its middle at each end. */
+  function stopAt({ currentTarget: track, clientX, clientY }) {
+    const stops = [...track.querySelectorAll('.c-stop')]
+    const box = track.getBoundingClientRect()
+    const part = Math.max(0, Math.min(1, (clientX - box.left - 11) / (box.width - 22)))
+    const at = part * (stops.length - 1)
+    const row = track.parentNode.getBoundingClientRect()
+    return { at, stop: stops[Math.round(at)], off: clientY < row.top || clientY > row.bottom }
+  }
+  const litStop = () => pop.querySelector('.c-stop:focus-visible')?.textContent
+  /** WHY: without `at` the line says what is chosen, and its word the level the keyboard stands on. */
+  function showLevel(track, at, word) {
+    const stops = [...track.querySelectorAll('.c-stop')]
+    const to = at ?? stops.findIndex((x) => x.getAttribute('aria-checked') === 'true')
+    track.classList.toggle('none', to < 0)
+    track.classList.toggle('drags', at !== undefined)
+    track.style.setProperty('--c-at', String(Math.max(0, to)))
+    for (const [i, x] of stops.entries()) x.classList.toggle('past', i <= to + 0.01)
+    const now = track.parentNode.querySelector('.c-effort-now')
+    now.textContent = word ?? litStop() ?? now.getAttribute('data-now')
+  }
+  const sayEffort = (effort) => (effort ? (t[effort] ?? effort) : t.effortDefault)
+  const EFFORTS = ['', 'low', 'medium', 'high', 'xhigh', 'max']
   /** ADR-0150: the efforts a model can be asked with: none where its name already says one. */
   const effortsOf = (got, model) =>
     got?.models?.find((m) => m.id === model)?.efforts ??
@@ -3849,6 +4271,8 @@ export function createSideView({
     const got = models.get(modelsKey(now))
     const list = got?.models ?? []
     const efforts = effortsOf(got, now.model)
+    const on = efforts.indexOf(now.effort)
+    const word = got ? sayEffort(now.effort) : ''
     if (got?.ok && !got.efforts?.length && list.length < 2)
       return el('p', { class: 'c-none c-own', key: 'own' }, t.ownModel)
     const typed = !got?.ok || got.problem || !list.length
@@ -3906,7 +4330,7 @@ export function createSideView({
                 el(
                   'span',
                   { class: 'c-tick', 'aria-hidden': 'true' },
-                  m.id === now.model && icon('check', 12),
+                  m.id === now.model && icon('check', 14),
                 ),
               ),
             ),
@@ -3934,19 +4358,35 @@ export function createSideView({
           'div',
           { class: 'c-effort' },
           el('span', { class: 'c-field-name' }, t.effort),
+          // WHY: as in Orca Chat the word has the room of the longest one, so the line under a held pointer never moves.
+          el(
+            'span',
+            { class: 'c-effort-fit', 'aria-hidden': 'true' },
+            [...new Set([...EFFORTS, ...efforts].map(sayEffort))].map((x) => el('span', { 'data-fit': x })),
+            el('span', { class: 'c-effort-now', 'data-now': word }, litStop() ?? word),
+          ),
           el(
             'div',
-            { class: `c-seg${got ? '' : ' wait'}`, role: 'radiogroup', 'aria-label': t.effort },
-            efforts.map((e) =>
+            {
+              class: `c-slide${got ? '' : ' wait'}${on < 0 ? ' none' : ''}`,
+              role: 'radiogroup',
+              'aria-label': t.effort,
+              style: `--c-at:${Math.max(0, on)};--c-last:${Math.max(1, efforts.length - 1)}`,
+              ...(efforts.length ? slides : {}),
+            },
+            efforts.map((e, i) =>
               el(
                 'button',
                 {
-                  class: `c-seg-btn${e === now.effort ? ' on' : ''}`,
+                  class: `c-seg-btn c-stop${i <= on ? ' past' : ''}`,
                   key: e,
                   type: 'button',
                   role: 'radio',
+                  title: t[e] ?? e,
                   'aria-checked': String(e === now.effort),
-                  onclick: () => pin({ effort: e }),
+                  style: `--c-stop:${i}`,
+                  // WHY: the click of a pointer that was dragged; its level has been pressed already.
+                  onclick: (ev) => !(ev.detail && drag?.moved) && pin({ effort: e }),
                 },
                 t[e] ?? e,
               ),
@@ -4035,6 +4475,8 @@ export function createSideView({
       offers.hide()
       light(null)
       closePop()
+      settleAll(inView)
+      inView = null
       node.hidden = true
       tellBadge()
       clearTimeout(timer)

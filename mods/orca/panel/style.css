@@ -4293,12 +4293,152 @@ button.k-eye:hover,
   color: var(--sb-brand-text);
 }
 
+/*
+ * WHY: ===== Orca Chat values, begin =====
+ * Copied from Orca 1.4.323 (MIT, https://github.com/stablyai/orca at tag v1.4.323): `src/renderer/src/assets/main.css`
+ * (`--chat-*`) and `components/native-chat/`. Orca gives a panel its `--orca-*` variables but not these, so the
+ * same mixes are made from them here and follow the theme the user chose. To sync with a newer Orca, start with
+ * this block: colours, type, radii and curves. The sizes and distances of single parts stand in their rules below, the
+ * icon shapes and the pace of a growing answer in `sidechat.js` (`LUCIDE`, `REVEAL_MS`, `POP_PX`).
+ */
+@property --c-at {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+
+.sb-side {
+  --c-bg: var(--orca-background, #fff);
+  --c-text: var(--orca-foreground, #0a0a0a);
+  --c-soft: var(--orca-muted-foreground, #696969);
+  --c-accent: var(--orca-accent, #f5f5f5);
+  --c-canvas: color-mix(in srgb, var(--c-text) var(--c-canvas-mix), var(--c-bg));
+  --c-canvas-mix: 0%;
+  --c-fg: color-mix(in srgb, var(--c-text) 88%, var(--c-canvas));
+  --c-strong: color-mix(in srgb, var(--c-text) 98%, var(--c-canvas));
+  --c-faint: color-mix(in srgb, var(--c-soft) var(--c-faint-mix), var(--c-canvas));
+  --c-faint-mix: 100%;
+  --c-hint: color-mix(in srgb, var(--c-faint) var(--c-hint-mix), var(--c-canvas));
+  --c-hint-mix: 72%;
+  --c-user: color-mix(in srgb, var(--c-text) var(--c-user-mix), var(--c-canvas));
+  --c-user-mix: 4%;
+  --c-user-line: color-mix(in srgb, var(--c-text) var(--c-user-line-mix), transparent);
+  --c-user-line-mix: 7%;
+  --c-code: color-mix(in srgb, var(--c-text) var(--c-code-mix), var(--c-canvas));
+  --c-code-mix: 2%;
+  --c-code-fg: color-mix(in srgb, var(--c-text) 85%, var(--c-canvas));
+  --c-code-line: color-mix(in srgb, var(--c-text) 7%, transparent);
+  --c-chip: color-mix(in srgb, var(--c-text) var(--c-chip-mix), transparent);
+  --c-chip-mix: 6%;
+  --c-composer: color-mix(in srgb, var(--c-text) var(--c-composer-mix), var(--c-canvas));
+  --c-composer-mix: 0%;
+  --c-composer-line: color-mix(in srgb, var(--c-text) var(--c-composer-line-mix), transparent);
+  --c-composer-line-mix: 11%;
+  --c-off: color-mix(in srgb, var(--c-text) 12%, transparent);
+  --c-link-base: #0969da;
+  --c-link: color-mix(in srgb, var(--c-link-base) 70%, var(--c-text));
+  --c-select: color-mix(in srgb, var(--c-link-base) var(--c-select-mix), var(--c-canvas));
+  --c-select-mix: 30%;
+  --c-warn-base: #ca8a04;
+  --c-warn: color-mix(in srgb, var(--c-warn-base) 70%, var(--c-text));
+  --c-ring: color-mix(in srgb, var(--c-text) 50%, var(--c-canvas));
+  /* WHY: Orca paints its menus white at 82% or black at 72%, and gives a panel only its popover colour (#fff, #171717). */
+  --c-float: color-mix(in srgb, var(--orca-popover, #fff) 82%, transparent);
+  --c-float-line: rgb(0 0 0 / 0.14);
+  --c-float-shadow: 0 16px 36px rgb(0 0 0 / 0.24), inset 0 1px 0 rgb(255 255 255 / 0.14);
+  --c-row-on: var(--c-accent);
+  --c-menu-on: color-mix(in srgb, var(--c-text) 12%, transparent);
+  --c-scroll: color-mix(in srgb, var(--c-soft) 34%, transparent);
+  --c-tab-hover: color-mix(in srgb, var(--c-text) 5%, var(--c-bg));
+  --c-tab-on: color-mix(in srgb, var(--c-text) 14%, var(--c-bg));
+  --c-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+  --c-ease: cubic-bezier(0, 0, 0.2, 1);
+  --c-glide: cubic-bezier(0.22, 0.8, 0.3, 1);
+  --c-s: 13px;
+  --c-xs: 12px;
+  --c-2xs: 11px;
+  --c-line-s: 20px;
+  --c-r-card: 14px;
+  --c-r-lg: 10px;
+  --c-r-md: 8px;
+  --c-r-sm: 6px;
+  --c-gutter: 16px;
+  --c-inset: 5px;
+  --c-wide: 736px;
+}
+
+:where(html[data-sb-theme="dark"]) .sb-side {
+  --c-bg: var(--orca-background, #0a0a0a);
+  --c-text: var(--orca-foreground, #f0f0f0);
+  --c-soft: var(--orca-muted-foreground, #acacac);
+  --c-accent: var(--orca-accent, #404040);
+  --c-canvas-mix: 5%;
+  --c-faint-mix: 83%;
+  --c-hint-mix: 67%;
+  --c-user-mix: 7%;
+  --c-user-line-mix: 6%;
+  --c-code-mix: 3.5%;
+  --c-chip-mix: 10%;
+  --c-composer-mix: 4%;
+  --c-composer-line-mix: 9%;
+  --c-link-base: #4493f8;
+  --c-select-mix: 40%;
+  --c-warn-base: #eab308;
+  --c-float: rgb(from var(--orca-popover, #171717) calc(r - 23) calc(g - 23) calc(b - 23) / 0.72);
+  --c-float-line: rgb(255 255 255 / 0.14);
+  --c-float-shadow: 0 20px 44px rgb(0 0 0 / 0.42), inset 0 1px 0 rgb(255 255 255 / 0.04);
+  --c-row-on: color-mix(in srgb, var(--c-accent) 50%, transparent);
+  --c-menu-on: color-mix(in srgb, var(--c-text) 14%, transparent);
+  --c-tab-hover: color-mix(in srgb, var(--c-text) 6%, var(--c-bg));
+  --c-tab-on: color-mix(in srgb, var(--c-text) 20%, var(--c-bg));
+}
+
+/* WHY: ===== Orca Chat values, end ===== What the whole panel draws with, said again in these, inside Side chat only. */
+.sb-side {
+  --sb-surface: var(--c-canvas);
+  --sb-chrome: var(--c-canvas);
+  --sb-elevated: var(--c-bg);
+  --sb-muted: var(--c-accent);
+  --sb-fg: var(--c-fg);
+  --sb-fg-secondary: var(--c-fg);
+  --sb-muted-fg: var(--c-faint);
+  --sb-subtle-fg: var(--c-hint);
+  --sb-border: var(--orca-border, var(--c-composer-line));
+  --sb-border-strong: var(--c-composer-line);
+  --sb-input-border: var(--orca-input, var(--c-composer-line));
+  --sb-primary: var(--orca-primary, var(--c-text));
+  --sb-primary-hover: color-mix(in srgb, var(--sb-primary) 90%, transparent);
+  --sb-primary-active: color-mix(in srgb, var(--sb-primary) 80%, transparent);
+  --sb-primary-fg: var(--orca-primary-foreground, var(--c-bg));
+  --sb-brand-text: var(--c-fg);
+  --sb-brand-soft: var(--c-row-on);
+  --sb-brand-soft-strong: var(--c-row-on);
+  --sb-brand-border: var(--c-composer-line);
+  --sb-ring: var(--c-ring);
+  --sb-ring-halo: color-mix(in srgb, var(--orca-ring, var(--c-ring)) 50%, transparent);
+  --sb-hover: var(--c-row-on);
+  --sb-active: color-mix(in srgb, var(--c-text) 7%, transparent);
+  --sb-warn: var(--c-warn);
+  --sb-err: var(--orca-destructive, #e40014);
+  --sb-mono: var(--orca-font-mono, ui-monospace, Menlo, monospace);
+  --sb-ease: var(--c-ease);
+}
+
 .sb-side {
   position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
-  background: var(--sb-surface);
+  background: var(--c-canvas);
+  color: var(--c-fg);
+  scrollbar-color: var(--c-scroll) transparent;
+  font:
+    var(--c-s) / var(--c-line-s)
+    var(--c-font, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif);
+}
+
+.sb-side ::selection {
+  background: var(--c-select);
 }
 
 .c-main {
@@ -4334,8 +4474,8 @@ button.k-eye:hover,
 
 .c-bar {
   flex-shrink: 0;
-  height: 36px;
-  padding: 4px 6px;
+  height: 32px;
+  padding: 4px 8px 0;
 }
 
 .c-subject {
@@ -4343,10 +4483,10 @@ button.k-eye:hover,
   align-items: center;
   gap: 7px;
   width: 100%;
-  height: 28px;
-  padding: 0 6px;
+  height: 26px;
+  padding: 0 8px;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--c-r-md);
   background: transparent;
   text-align: left;
   cursor: pointer;
@@ -4354,7 +4494,7 @@ button.k-eye:hover,
 
 .c-subject:hover,
 .c-subject[aria-expanded="true"] {
-  background: var(--sb-hover);
+  background: var(--c-tab-hover);
 }
 
 .c-subject-title {
@@ -4362,8 +4502,8 @@ button.k-eye:hover,
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12.5px;
-  font-weight: 600;
+  font-size: var(--c-xs);
+  font-weight: 500;
 }
 
 .c-subject-acct {
@@ -4458,7 +4598,7 @@ button.k-eye:hover,
   display: flex;
   align-items: center;
   gap: 2px;
-  height: 34px;
+  height: 36px;
   padding: 0 8px;
   border-bottom: 1px solid var(--sb-border);
 }
@@ -4502,7 +4642,7 @@ button.k-eye:hover,
   min-width: 0;
   max-width: 148px;
   interpolate-size: allow-keywords;
-  border-radius: 6px;
+  border-radius: var(--c-r-md);
   color: var(--sb-muted-fg);
   transition: background-color 120ms var(--sb-ease);
   animation: c-tab-in 160ms var(--sb-ease);
@@ -4516,41 +4656,38 @@ button.k-eye:hover,
 }
 
 .c-tab:hover {
-  background: var(--sb-hover);
+  background: var(--c-tab-hover);
+  color: var(--c-text);
 }
 
 .c-tab.on {
-  background: var(--sb-muted);
-  color: var(--sb-fg);
+  background: var(--c-tab-on);
+  color: var(--c-text);
 }
 
 .c-tab-go {
   min-width: 0;
   height: 100%;
-  padding: 0 24px 0 9px;
+  padding: 0 24px 0 8px;
   overflow: hidden;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--c-r-md);
   background: transparent;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11.5px;
+  font-size: var(--c-xs);
   cursor: pointer;
 }
 
-.c-tab.on .c-tab-go {
-  font-weight: 500;
-}
-
 .c-tab.alone .c-tab-go {
-  padding-right: 9px;
+  padding-right: 8px;
 }
 
 .c-tab-end {
   position: absolute;
   right: 4px;
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   display: grid;
   place-items: center;
 }
@@ -4562,8 +4699,8 @@ button.k-eye:hover,
 .c-tab-x {
   display: grid;
   place-items: center;
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   padding: 0;
   border: none;
   border-radius: 4px;
@@ -4588,9 +4725,13 @@ button.k-eye:hover,
   display: none;
 }
 
+.c-strip .ic-btn {
+  border-radius: var(--c-r-md);
+}
+
 .c-spin {
-  width: 10px;
-  height: 10px;
+  width: 12px;
+  height: 12px;
   border: 1.5px solid var(--sb-border-strong);
   border-top-color: var(--sb-brand-text);
   border-radius: 50%;
@@ -4611,7 +4752,7 @@ button.k-eye:hover,
 
 .c-stage {
   position: relative;
-  flex: 1;
+  flex: 1 1 64px;
   min-height: 0;
   display: flex;
 }
@@ -4621,7 +4762,8 @@ button.k-eye:hover,
   min-width: 0;
   overflow: hidden auto;
   overflow-anchor: none;
-  padding: 12px 12px 16px;
+  padding: 40px calc(var(--c-gutter) + var(--c-inset)) 32px;
+  mask-image: linear-gradient(to top, transparent, black 24px);
   scrollbar-width: thin;
   outline: none;
 }
@@ -4638,33 +4780,66 @@ button.k-eye:hover,
 .c-choose,
 .c-composer {
   width: 100%;
-  max-width: 560px;
+  max-width: var(--c-wide);
   margin-inline: auto;
 }
 
 .c-turn + .c-turn {
-  margin-top: 20px;
+  margin-top: 16px;
 }
 
 .c-q {
   width: fit-content;
-  max-width: 88%;
-  margin: 0 0 12px auto;
-  padding: 6px 10px;
-  border-radius: 12px;
-  background: var(--sb-muted);
-  line-height: 1.5;
+  max-width: 80%;
+  margin: 0 0 0 auto;
+  padding: 10px 14px;
+  border: 1px solid var(--c-user-line);
+  border-radius: var(--c-r-card);
+  background: var(--c-user);
+  color: var(--c-strong);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.c-q-acts {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  height: 26px;
+  margin: 0 -5px 18px 0;
+  /* WHY: a margin here would be a gap the pointer crosses on its way from the question, and the row would fade there. */
+  padding-top: 2px;
+}
+
+/* WHY: as in Orca Chat: what can be done with a message waits for the pointer or the keyboard, except under the newest
+   answer and where nothing can hover. */
+@media (hover: hover) {
+  .c-q-acts,
+  .c-turn:where(:not(:nth-last-child(1 of .c-turn:has(.c-acts)))) .c-acts {
+    opacity: 0;
+    transition: opacity 150ms var(--c-ease);
+  }
+
+  .c-q-acts:is(:hover, :has(:focus-visible)),
+  .c-q:hover + .c-q-acts,
+  .c-reply:is(:hover, :has(:focus-visible)) .c-acts {
+    opacity: 1;
+  }
+}
+
+.c-time {
+  padding-inline: 4px;
+  font-size: var(--c-xs);
+  color: var(--c-faint);
 }
 
 .c-by {
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 20px;
-  font-size: 11px;
-  color: var(--sb-muted-fg);
+  min-height: 24px;
+  color: var(--c-faint);
 }
 
 .c-by-model {
@@ -4675,57 +4850,192 @@ button.k-eye:hover,
 
 .c-by-name {
   flex: none;
-  font-weight: 500;
-  color: var(--sb-fg-secondary);
 }
 
 .c-line {
-  margin-top: 2px;
-  font-size: 11.5px;
-  line-height: 18px;
-  color: var(--sb-muted-fg);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  margin-top: 8px;
+  color: var(--c-faint);
+}
+
+:where(.c-tail) > .c-line {
+  margin-top: 16px;
 }
 
 .c-line.wait::before {
   content: "";
-  display: inline-block;
-  width: 9px;
-  height: 9px;
-  margin-right: 6px;
-  vertical-align: -1px;
-  border: 1.5px solid var(--sb-border-strong);
-  border-top-color: var(--sb-brand-text);
-  border-radius: 50%;
-  animation: sbSpin 800ms linear infinite;
+  flex: 0 0 16px;
+  height: 16px;
+  background: var(--c-faint);
+  mask:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M21 12a9 9 0 1 1-6.219-8.56'/%3E%3C/svg%3E")
+    center / contain;
+  animation: sbSpin 1s linear infinite;
+}
+
+.c-line.wait > :is(svg) {
+  display: none;
+}
+
+.c-line.wait > :is(span) {
+  color: var(--c-fg);
 }
 
 .c-a.msg {
-  padding: 4px 0 0;
-  line-height: 1.6;
+  margin-top: 16px;
+  padding: 0;
+  font-size: var(--c-s);
+  line-height: var(--c-line-s);
+}
+
+.c-a:empty {
+  display: none;
+}
+
+.c-a > :is(p) {
+  margin: 10px 0;
+}
+
+.c-a > :is(ul, ol) {
+  margin: 10px 0;
+  padding-left: 20px;
+}
+
+.c-a :is(li) {
+  margin: 0 0 3px;
+}
+
+.c-a > .msg-h {
+  margin: 20px 0 10px;
+  font-size: 1.143em;
+  line-height: 1.25;
+}
+
+.c-a :is(b, strong) {
+  color: var(--c-strong);
+}
+
+.c-a :is(a) {
+  color: var(--c-link);
+  text-underline-offset: 2px;
+}
+
+.c-a :is(code) {
+  background: var(--c-chip);
+  font-size: 0.9em;
+  line-height: 1;
+}
+
+.c-a .code-wrap {
+  margin: 12px 0;
+  border-color: var(--c-code-line);
+  border-radius: var(--c-r-lg);
+  background: var(--c-code);
+}
+
+.c-a .code-bar {
+  gap: 2px;
+  height: 30px;
+  padding: 0 6px 0 12px;
+  border: none;
+  font-size: var(--c-xs);
+}
+
+.c-a .code-bar > :first-child {
+  margin-right: auto;
+}
+
+.c-a .code-copy {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: var(--c-r-md);
+  color: var(--c-faint);
+}
+
+.c-a .code-copy:is(:hover, [aria-pressed="true"]) {
+  background: var(--c-row-on);
+  color: var(--c-fg);
+}
+
+.c-a .code-wrap pre {
+  padding: 2px 14px 12px;
+  font-size: var(--c-xs);
+  line-height: 16px;
+  color: var(--c-code-fg);
+}
+
+.c-a .code-wrap pre code {
+  background: none;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.c-a .wraps pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.c-a .md-table {
+  font-size: inherit;
 }
 
 .c-a > :first-child {
   margin-top: 0;
 }
 
+.c-a > :last-child {
+  margin-bottom: 0;
+}
+
+.c-word-in {
+  animation: c-word-in 300ms var(--c-ease) both;
+}
+
+.c-chip-in {
+  animation: c-in 300ms var(--c-ease) both;
+}
+
+@keyframes c-word-in {
+  from {
+    color: transparent;
+  }
+}
+
 .c-acts {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 2px;
-  margin-top: 8px;
+  gap: 4px;
+  min-height: 20px;
+  margin: 8px 0 0 -5px;
 }
 
 .c-act {
+  display: inline-flex;
+  align-items: center;
   height: 24px;
-  padding: 0 7px;
+  padding: 0 8px;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--c-r-md);
   background: transparent;
-  color: var(--sb-muted-fg);
-  font-size: 11.5px;
+  color: var(--c-faint);
+  font-size: var(--c-xs);
   font-weight: 500;
   cursor: pointer;
+}
+
+/* WHY: the tone Orca gives these marks is enough for a shape (3:1), not for words (4.5:1). */
+.c-act-icon {
+  color: var(--c-hint);
+  justify-content: center;
+  width: 24px;
+  padding: 0;
 }
 
 .c-act:disabled {
@@ -4744,9 +5054,9 @@ button.k-eye:hover,
 
 .c-note {
   margin: 6px 0 0;
-  font-size: 11.5px;
-  line-height: 1.45;
-  color: var(--sb-muted-fg);
+  font-size: var(--c-xs);
+  line-height: 16px;
+  color: var(--c-faint);
   overflow-wrap: anywhere;
 }
 
@@ -4754,33 +5064,31 @@ button.k-eye:hover,
   color: var(--sb-warn);
 }
 
-/* WHY: the shade at an edge says that a code line goes on there; the inner layer covers it at that end. */
-.c-a .code-wrap pre {
-  background:
-    linear-gradient(to right, var(--sb-chrome) 30%, transparent) left / 28px 100% no-repeat local,
-    linear-gradient(to left, var(--sb-chrome) 30%, transparent) right / 28px 100% no-repeat local,
-    linear-gradient(to right, var(--sb-border-strong), transparent) left / 10px 100% no-repeat scroll,
-    linear-gradient(to left, var(--sb-border-strong), transparent) right / 10px 100% no-repeat scroll;
-}
-
 .c-err {
-  margin-top: 6px;
-  padding: 9px 11px 11px;
-  border-radius: 8px;
-  background: var(--sb-err-bg);
-  animation: c-in 160ms var(--sb-ease);
+  margin-top: 16px;
+  padding: 12px;
+  border: 1px solid var(--sb-border);
+  border-radius: var(--c-r-md);
+  background: color-mix(in srgb, var(--orca-muted, var(--c-accent)) 20%, transparent);
+  animation: c-in 150ms var(--c-ease);
 }
 
 .c-err-title {
-  font-weight: 600;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
   color: var(--sb-err);
 }
 
+.c-err-title > :is(svg) {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
 .c-err-text {
-  margin-top: 3px;
-  font-size: 11.5px;
-  line-height: 1.5;
-  color: var(--sb-fg-secondary);
+  margin-top: 4px;
+  padding-left: 24px;
+  color: var(--c-faint);
   overflow-wrap: anywhere;
 }
 
@@ -4805,7 +5113,8 @@ button.k-eye:hover,
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin-top: 9px;
+  margin-top: 8px;
+  padding-left: 24px;
 }
 
 @keyframes c-in {
@@ -4817,16 +5126,49 @@ button.k-eye:hover,
 .c-empty {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-  padding: 18px 2px 0;
-  animation: c-in 160ms var(--sb-ease);
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-height: 100%;
+  padding: 24px 0;
+  text-align: center;
+  animation: c-in 150ms var(--c-ease);
+}
+
+.c-thread:has(> .c-turns > .c-empty) {
+  padding-block: 0;
+}
+
+.c-turns:has(> .c-empty) {
+  height: 100%;
+}
+
+/* WHY: most of the time the answer is there sooner, and then nothing should flash. */
+.c-load {
+  animation: c-in 150ms 400ms var(--c-ease) both;
+}
+
+.c-empty-mark {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: var(--c-accent);
+  color: var(--orca-accent-foreground, var(--c-text));
+}
+
+.sb-side .state-title {
+  font-weight: 500;
+  color: var(--c-strong);
 }
 
 .c-empty .state-desc,
 .c-choose .state-desc {
-  max-width: 46ch;
+  max-width: 384px;
   margin: 0;
+  line-height: 16px;
+  text-wrap: balance;
 }
 
 .c-empty > .btn {
@@ -4841,24 +5183,28 @@ button.k-eye:hover,
 .c-examples {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: center;
   gap: 6px;
-  margin-top: 10px;
   max-width: 100%;
 }
 
 .c-example {
   max-width: 100%;
-  padding: 6px 10px;
+  min-height: 28px;
+  padding: 5px 12px;
   border: 1px solid var(--sb-border);
-  border-radius: 12px;
-  background: var(--sb-elevated);
-  color: var(--sb-fg);
-  font-size: 12px;
-  line-height: 1.4;
-  text-align: left;
+  border-radius: var(--c-r-lg);
+  background: var(--c-bg);
+  color: var(--c-fg);
+  box-shadow: var(--c-shadow);
+  font-size: var(--c-xs);
+  line-height: 16px;
   cursor: pointer;
-  transition: opacity 120ms var(--sb-ease);
+}
+
+:where(html[data-sb-theme="dark"]) .c-example {
+  border-color: var(--sb-input-border);
+  background: color-mix(in srgb, var(--sb-input-border) 30%, transparent);
 }
 
 .c-example:disabled {
@@ -4867,8 +5213,8 @@ button.k-eye:hover,
 }
 
 .c-example:hover:not(:disabled) {
-  border-color: var(--sb-brand-border);
-  background: var(--sb-brand-soft);
+  background: var(--c-accent);
+  color: var(--orca-accent-foreground, var(--c-text));
 }
 
 .c-choose {
@@ -4890,24 +5236,29 @@ button.k-eye:hover,
 .c-newest {
   position: absolute;
   left: 50%;
-  bottom: 8px;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 26px;
-  padding: 0 11px 0 8px;
-  border: 1px solid var(--sb-border-strong);
-  border-radius: 13px;
-  background: var(--sb-elevated);
-  font-size: 11.5px;
+  bottom: 12px;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--c-composer-line);
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--orca-popover, var(--c-bg)) 80%, transparent);
+  backdrop-filter: blur(12px);
+  box-shadow:
+    0 1px 3px 0 rgb(0 0 0 / 0.1),
+    0 1px 2px -1px rgb(0 0 0 / 0.1);
+  color: var(--orca-popover-foreground, var(--c-text));
   cursor: pointer;
   opacity: 0;
   visibility: hidden;
   translate: -50% 4px;
-  transition:
-    opacity 140ms var(--sb-ease),
-    translate 140ms var(--sb-ease),
-    visibility 140ms;
+}
+
+:where(html[data-sb-theme="dark"]) .c-newest {
+  border-color: rgb(255 255 255 / 0.18);
+  background: color-mix(in srgb, var(--orca-secondary, #262626) 95%, transparent);
 }
 
 .c-newest.on {
@@ -4916,9 +5267,32 @@ button.k-eye:hover,
   translate: -50% 0;
 }
 
+/* WHY: as in Orca Chat a low panel takes room from the question first, then from what stands above it. Each scrolls in
+   its own place, and the buttons under them stay in sight. */
 .c-foot {
-  flex-shrink: 0;
-  padding: 0 8px 8px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 8px var(--c-gutter) 16px;
+  overflow: hidden auto;
+}
+
+.c-composer {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.c-over,
+.c-quotes,
+.c-files {
+  min-height: 0;
+  overflow: hidden auto;
+  scrollbar-width: thin;
+}
+
+.c-over:has(.c-give-text) {
+  min-height: 48px;
 }
 
 .c-vendor {
@@ -4938,12 +5312,20 @@ button.k-eye:hover,
 .c-quotes {
   display: grid;
   gap: 4px;
+  min-height: var(--c-quotes-min);
 }
 
 /* WHY: an empty one has no height but still stands there, so the last line in it folds away instead of vanishing. */
 .c-quotes:not(:empty),
 .c-files:not(:empty) {
-  padding: 7px 7px 0;
+  padding: 6px 4px 8px;
+}
+
+/* WHY: what scrolls is cut at its padding, and a remove button stands 10px out of its file. */
+.c-files:not(:empty) {
+  min-height: var(--c-files-min);
+  margin: -4px -6px 0 0;
+  padding: 10px 10px 8px 4px;
 }
 
 /* WHY: the gap under the box is part of its height, so a height that moves never drops or adds it in one step. */
@@ -4989,25 +5371,34 @@ button.k-eye:hover,
 .c-file-row,
 .c-sent {
   display: flex;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
+}
+
+/* WHY: a remove button stands 10px out of its file, so rows closer than that would share a place to press. */
+.c-file-row {
+  flex-wrap: wrap;
+  row-gap: 10px;
 }
 
 .c-sent {
   flex-wrap: wrap;
-  margin-bottom: 6px;
+  margin-bottom: 8px;
 }
 
 .c-file {
   position: relative;
   flex: 0 1 auto;
-  min-width: 48px;
-  max-width: 150px;
-  height: 48px;
-  overflow: hidden;
-  border: 1px solid var(--sb-border-strong);
-  border-radius: 8px;
-  background: var(--sb-muted);
+  min-width: 56px;
+  max-width: 176px;
+  height: 56px;
+  border: 1px solid var(--sb-border);
+  border-radius: var(--c-r-md);
+  background: color-mix(in srgb, var(--c-accent) 40%, transparent);
+}
+
+.c-file-row > .c-file {
+  max-width: min(176px, calc(50% - 4px));
 }
 
 .c-file.own {
@@ -5023,10 +5414,25 @@ button.k-eye:hover,
 
 .c-file-img {
   display: block;
-  width: 46px;
-  height: 46px;
+  width: 54px;
+  height: 54px;
+  border-radius: 7px;
   object-fit: cover;
   animation: c-file-in 140ms var(--sb-ease);
+}
+
+.c-sent > .c-file {
+  min-width: 80px;
+  height: 80px;
+}
+
+.c-sent > .c-file:has(> .c-file-name) {
+  height: 40px;
+}
+
+.c-sent .c-file-img {
+  width: 78px;
+  height: 78px;
 }
 
 .c-file-name {
@@ -5034,13 +5440,9 @@ button.k-eye:hover,
   align-items: center;
   gap: 5px;
   height: 100%;
-  padding: 0 8px;
-  font-size: 11px;
-  color: var(--sb-fg-secondary);
-}
-
-.c-file.own > .c-file-name {
-  padding-right: 24px;
+  padding: 0 10px;
+  font-size: var(--c-xs);
+  color: var(--c-fg);
 }
 
 .c-file-name > :is(svg) {
@@ -5079,8 +5481,8 @@ button.k-eye:hover,
 /* WHY: the button is bigger than its mark, so it is hit on a small picture without covering it. */
 .c-file-x {
   position: absolute;
-  top: 0;
-  right: 0;
+  top: -10px;
+  right: -10px;
   display: grid;
   place-items: center;
   width: 24px;
@@ -5088,7 +5490,7 @@ button.k-eye:hover,
   padding: 0;
   border: none;
   background: transparent;
-  color: var(--sb-surface);
+  color: var(--c-faint);
   cursor: pointer;
 }
 
@@ -5096,13 +5498,13 @@ button.k-eye:hover,
   content: "";
   position: absolute;
   inset: 4px;
+  border: 1px solid var(--sb-border);
   border-radius: 50%;
-  background: var(--sb-fg);
-  opacity: 0.78;
+  background: var(--c-canvas);
 }
 
 .c-file-x:hover::before {
-  opacity: 1;
+  background: var(--c-accent);
 }
 
 .c-file-x > :is(svg) {
@@ -5224,16 +5626,6 @@ button.k-eye:hover,
   visibility: visible;
 }
 
-.c-offer-bar .btn {
-  border-color: transparent;
-  background: transparent;
-}
-
-.c-offer-bar .btn:hover,
-.c-offer-bar .btn:focus-visible {
-  background: var(--sb-hover);
-}
-
 .c-give {
   display: flex;
   flex-direction: column;
@@ -5241,10 +5633,10 @@ button.k-eye:hover,
   gap: 7px;
   margin-bottom: 8px;
   padding: 9px 11px 10px;
-  border-radius: 10px;
-  background: var(--sb-muted);
-  font-size: 12px;
-  line-height: 1.5;
+  border: 1px solid var(--c-composer-line);
+  border-radius: var(--c-r-card);
+  background: var(--c-composer);
+  box-shadow: var(--c-shadow);
 }
 
 .c-give > .c-note {
@@ -5252,7 +5644,8 @@ button.k-eye:hover,
 }
 
 .c-give-title {
-  font-weight: 600;
+  font-weight: 500;
+  color: var(--c-strong);
 }
 
 .c-give.taken {
@@ -5297,7 +5690,7 @@ button.k-eye:hover,
   border: 1px solid var(--sb-input-border);
   border-radius: 8px;
   outline: none;
-  background: var(--sb-elevated);
+  background: var(--c-canvas);
   color: var(--sb-fg);
   font: inherit;
   resize: none;
@@ -5339,65 +5732,88 @@ button.k-eye:hover,
   gap: 6px;
 }
 
+/* WHY: 96px are two lines of the question and the buttons; in a low panel a row of files and a quote have theirs too. It
+   grows as fast as a row that comes in (`MOVE_MS`), so the box never jumps ahead of what is in it. */
 .c-box {
-  border: 1px solid var(--sb-input-border);
-  border-radius: 12px;
-  background: var(--sb-elevated);
-  transition: border-color 120ms var(--sb-ease);
+  --c-files-min: 0px;
+  --c-quotes-min: 0px;
+  display: flex;
+  flex-direction: column;
+  min-height: calc(96px + var(--c-files-min) + var(--c-quotes-min));
+  padding: 6px;
+  border: 1px solid var(--c-composer-line);
+  border-radius: var(--c-r-card);
+  background: var(--c-composer);
+  box-shadow: var(--c-shadow);
+  transition:
+    border-color 150ms var(--c-ease),
+    box-shadow 150ms var(--c-ease),
+    min-height 160ms ease-out;
 }
 
-.c-box:focus-within {
-  border-color: var(--sb-ring);
+@media (max-height: 560px) {
+  .c-box:has(.c-file-row) {
+    --c-files-min: 72px;
+  }
+
+  .c-box:has(.c-quote) {
+    --c-quotes-min: 38px;
+  }
+}
+
+.by-keys .c-box:has(> .c-input:focus) {
+  border-color: var(--c-ring);
+  box-shadow: 0 0 0 3px var(--sb-ring-halo);
+}
+
+.sb-side input:focus-visible {
+  border-color: var(--c-ring);
+}
+
+.sb-side input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--c-ring);
+  outline-offset: 1px;
 }
 
 .c-input {
-  display: block;
+  flex: 0 100 auto;
   width: 100%;
   border: none;
   outline: none;
   resize: none;
   background: transparent;
-  line-height: 1.5;
+  color: var(--c-strong);
   field-sizing: content;
   scrollbar-width: thin;
-}
-
-.c-input {
-  min-height: 34px;
-  max-height: 148px;
-  padding: 8px 11px 6px;
+  min-height: 48px;
+  max-height: 160px;
+  padding: 4px 8px;
 }
 
 .c-input::placeholder {
-  color: var(--sb-muted-fg);
+  color: var(--c-faint);
 }
 
 .c-tools {
+  flex: none;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 0 6px 6px;
-}
-
-.c-tools-in {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
+  gap: 6px;
+  padding-top: 2px;
 }
 
 .c-plus {
   flex-shrink: 0;
   display: grid;
   place-items: center;
-  width: 26px;
-  height: 26px;
+  width: 32px;
+  height: 32px;
+  margin-right: auto;
   padding: 0;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--c-r-md);
   background: transparent;
-  color: var(--sb-muted-fg);
+  color: var(--c-faint);
   cursor: pointer;
 }
 
@@ -5414,15 +5830,16 @@ button.k-eye:hover,
 .c-who {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
-  height: 26px;
-  padding: 0 7px;
+  height: 24px;
+  padding: 0 6px;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--c-r-md);
   background: transparent;
-  font-size: 11.5px;
-  color: var(--sb-muted-fg);
+  font-size: var(--c-xs);
+  font-weight: 500;
+  color: var(--c-faint);
   cursor: pointer;
 }
 
@@ -5431,43 +5848,49 @@ button.k-eye:hover,
   background: var(--sb-hover);
 }
 
+.c-who > .fam-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.c-who > .fam-icon > :is(svg) {
+  width: 12px;
+  height: 12px;
+}
+
+.c-unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .c-who.warn {
   color: var(--sb-warn);
 }
 
 .c-who-name {
-  color: var(--sb-fg-secondary);
-  font-weight: 500;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--c-fg);
   white-space: nowrap;
 }
 
 .c-who-model {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.c-who-mode {
   flex-shrink: 0;
-  padding: 1px 5px;
-  border-radius: 5px;
-  background: var(--sb-muted);
-  font-size: 10.5px;
   white-space: nowrap;
-}
-
-.c-who-mode.pinned {
-  background: var(--sb-brand-soft-strong);
-  color: var(--sb-brand-text);
 }
 
 .c-go {
   flex-shrink: 0;
   display: grid;
   place-items: center;
-  width: 26px;
-  height: 26px;
+  width: 32px;
+  height: 32px;
+  margin-left: 6px;
   padding: 0;
   border: none;
   border-radius: 50%;
@@ -5477,8 +5900,8 @@ button.k-eye:hover,
 }
 
 .c-go:disabled {
-  background: var(--sb-muted);
-  color: var(--sb-subtle-fg);
+  background: var(--c-off);
+  color: var(--c-soft);
   cursor: default;
 }
 
@@ -5487,12 +5910,60 @@ button.k-eye:hover,
 }
 
 .c-go.busy {
-  background: var(--sb-fg);
-  color: var(--sb-surface);
+  background: var(--orca-secondary, var(--c-accent));
+  color: var(--orca-secondary-foreground, var(--c-text));
+}
+
+.c-go.busy > :is(svg) {
+  fill: currentColor;
 }
 
 .c-go.busy:disabled {
   opacity: 0.5;
+}
+
+.c-go.busy:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--orca-secondary, var(--c-accent)) 80%, transparent);
+}
+
+.c-under {
+  flex: none;
+  display: flex;
+  height: 22px;
+  margin-top: 4px;
+}
+
+.c-whose {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 6px;
+  margin-left: 12px;
+  border: none;
+  border-radius: var(--c-r-sm);
+  background: transparent;
+  font-size: var(--c-2xs);
+  color: var(--c-faint);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.c-whose > :is(svg) {
+  flex-shrink: 0;
+}
+
+.c-whose:hover:not(:disabled) {
+  color: var(--c-fg);
+}
+
+.c-whose-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.c-whose-mode {
+  flex-shrink: 0;
 }
 
 .c-word {
@@ -5514,10 +5985,17 @@ button.k-eye:hover,
   left: 8px;
   right: 8px;
   width: auto;
-  max-width: 420px;
+  max-width: min(416px, calc(100% - 16px));
   max-height: min(420px, calc(100% - 84px));
-  padding: 6px;
+  padding: 0;
+  border: 1px solid var(--c-float-line);
+  border-radius: var(--c-r-md);
+  background: var(--c-float);
+  backdrop-filter: blur(40px);
+  box-shadow: var(--c-float-shadow);
+  color: var(--orca-popover-foreground, var(--c-text));
   scrollbar-width: thin;
+  transform: scale(0.95) translateY(-8px);
 }
 
 .c-pop.down {
@@ -5525,23 +6003,24 @@ button.k-eye:hover,
 }
 
 .c-pop.up {
-  transform-origin: bottom left;
-  transform: scale(0.98) translateY(4px);
+  transform-origin: bottom right;
+  transform: scale(0.95) translateY(8px);
 }
 
-.c-pop.up.open {
+.c-pop.open {
   transform: none;
 }
 
 .c-pop-who {
-  max-height: min(620px, calc(100% - 180px));
+  left: auto;
+  width: 416px;
 }
 
 .c-pop-add {
   right: auto;
   width: auto;
   min-width: 190px;
-  padding: 4px;
+  transform-origin: bottom left;
 }
 
 .c-pop-add .c-item > :is(svg) {
@@ -5560,22 +6039,23 @@ button.k-eye:hover,
 }
 
 .c-list-h {
-  padding: 7px 8px 4px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--sb-muted-fg);
+  padding: 6px 10px;
+  font-size: var(--c-xs);
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--c-soft);
 }
 
 .c-none {
   margin: 0;
-  padding: 0 8px 6px;
-  font-size: 11.5px;
-  line-height: 1.45;
+  padding: 0 10px 6px;
+  font-size: var(--c-xs);
+  line-height: 16px;
   color: var(--sb-muted-fg);
 }
 
 .c-pop .c-note {
-  padding: 0 8px 6px;
+  padding: 0 10px 6px;
   margin: 0;
 }
 
@@ -5585,14 +6065,18 @@ button.k-eye:hover,
   gap: 8px;
   width: 100%;
   min-width: 0;
-  min-height: 30px;
-  padding: 0 8px;
+  min-height: 36px;
+  padding: 0 10px;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--c-r-sm);
   background: transparent;
   text-align: left;
-  font-size: 12px;
+  font-size: var(--c-s);
   cursor: pointer;
+}
+
+.c-pop :is(.c-item, .c-kept-row) {
+  border-radius: 0;
 }
 
 .c-item:has(.c-item-why) {
@@ -5600,7 +6084,7 @@ button.k-eye:hover,
 }
 
 .c-item.on {
-  background: var(--sb-brand-soft-strong);
+  background: var(--c-row-on);
 }
 
 .c-item:disabled {
@@ -5610,6 +6094,16 @@ button.k-eye:hover,
 
 .c-item:hover:not(:disabled) {
   background: var(--sb-hover);
+}
+
+.c-pop :is(.c-item, .c-kept-row).on,
+.c-pop :is(.c-item, .c-field):hover:not(:disabled) {
+  background: var(--c-menu-on);
+}
+
+.c-pop .c-kept-row.on > .c-item,
+.c-pop:has(.c-item:hover:not(:disabled)) .c-item.on:not(:hover) {
+  background: transparent;
 }
 
 .c-item-title {
@@ -5623,8 +6117,8 @@ button.k-eye:hover,
 .c-item-why {
   display: block;
   margin-top: 1px;
-  font-size: 11px;
-  line-height: 1.4;
+  font-size: var(--c-xs);
+  line-height: 16px;
   white-space: normal;
 }
 
@@ -5642,8 +6136,8 @@ button.k-eye:hover,
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11px;
-  color: var(--sb-muted-fg);
+  font-size: var(--c-xs);
+  color: var(--c-soft);
   font-variant-numeric: tabular-nums;
 }
 
@@ -5652,9 +6146,9 @@ button.k-eye:hover,
 }
 
 .c-tick {
-  flex: 0 0 12px;
+  flex: 0 0 14px;
   display: inline-flex;
-  color: var(--sb-brand-text);
+  color: var(--c-soft);
 }
 
 /* WHY: a removed side chat takes its whole row with it, a long way for the list below, so it goes at an even pace. */
@@ -5669,8 +6163,8 @@ button.k-eye:hover,
 }
 
 .c-kept-row.on {
-  border-radius: 6px;
-  background: var(--sb-brand-soft-strong);
+  border-radius: var(--c-r-sm);
+  background: var(--c-row-on);
 }
 
 .c-kept-row .ic-btn {
@@ -5709,14 +6203,14 @@ button.k-eye:hover,
 }
 
 .c-model {
-  margin-top: 6px;
-  padding: 6px 2px 2px;
+  margin: 0;
+  padding: 0;
   border-top: 1px solid var(--sb-border);
 }
 
 .c-own {
-  margin-top: 6px;
-  padding-top: 8px;
+  margin: 0;
+  padding: 0;
   border-top: 1px solid var(--sb-border);
 }
 
@@ -5726,16 +6220,16 @@ button.k-eye:hover,
   align-items: center;
   gap: 8px;
   width: 100%;
-  min-height: 30px;
-  padding: 0 6px;
+  min-height: 36px;
+  padding: 0 10px;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--c-r-sm);
   background: transparent;
-  font-size: 12px;
+  font-size: var(--c-s);
   text-align: left;
 }
 
-.c-effort {
+.c-read > .c-effort {
   flex-wrap: wrap;
   row-gap: 2px;
 }
@@ -5750,8 +6244,9 @@ button.k-eye:hover,
 
 .c-field-name {
   flex-shrink: 0;
-  color: var(--sb-muted-fg);
-  font-size: 11.5px;
+  color: var(--c-soft);
+  font-size: var(--c-xs);
+  font-weight: 500;
 }
 
 .c-field-value {
@@ -5764,7 +6259,7 @@ button.k-eye:hover,
 }
 
 .c-models {
-  max-height: 156px;
+  max-height: 180px;
   overflow-y: auto;
   scrollbar-width: thin;
 }
@@ -5777,6 +6272,90 @@ button.k-eye:hover,
   border: 1px solid var(--sb-input-border);
   border-radius: 6px;
   background: var(--sb-surface);
+}
+
+.c-effort-fit {
+  position: relative;
+  flex: none;
+  display: grid;
+  max-width: 96px;
+  overflow: clip;
+  font-size: var(--c-xs);
+  font-weight: 500;
+}
+
+.c-effort-fit > [data-fit] {
+  grid-area: 1 / 1;
+  visibility: hidden;
+  white-space: nowrap;
+}
+
+.c-effort-fit > [data-fit]::before {
+  content: attr(data-fit);
+}
+
+.c-effort-now {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* WHY: one line with a stop for each level, as Orca Chat's: filled up to the thumb, which glides to where it is put. */
+.c-slide {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  touch-action: pan-y;
+  user-select: none;
+  cursor: pointer;
+  transition: --c-at 180ms var(--c-glide);
+}
+
+.c-slide.drags {
+  transition: none;
+}
+
+.c-slide::before,
+.c-slide::after,
+.c-stop::before {
+  content: "";
+  position: absolute;
+}
+
+.c-slide::before {
+  inset: 6px 0;
+  border-radius: 8px;
+  background:
+    linear-gradient(var(--sb-primary) 0 0) 0 0 / calc(11px + (100% - 22px) * var(--c-at) / var(--c-last)) 100%
+    no-repeat color-mix(in srgb, var(--sb-primary) 20%, transparent);
+}
+
+.c-slide::after {
+  top: 3px;
+  left: calc((100% - 22px) * var(--c-at) / var(--c-last));
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--sb-primary-fg);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--sb-primary) 40%, transparent),
+    0 1px 3px 0 rgb(0 0 0 / 0.1);
+  pointer-events: none;
+}
+
+.c-slide.none::before {
+  background: color-mix(in srgb, var(--sb-primary) 20%, transparent);
+}
+
+.c-slide:is(.none, .wait)::after {
+  visibility: hidden;
+}
+
+.c-slide.wait {
+  opacity: 0.5;
 }
 
 .c-seg {
@@ -5797,10 +6376,11 @@ button.k-eye:hover,
   height: 24px;
   padding: 0 6px;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--c-r-sm);
   background: transparent;
-  color: var(--sb-muted-fg);
-  font-size: 11.5px;
+  color: var(--c-soft);
+  font-size: var(--c-xs);
+  font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
 }
@@ -5816,9 +6396,42 @@ button.k-eye:hover,
 }
 
 .c-seg-btn.on {
-  background: var(--sb-brand-soft-strong);
-  color: var(--sb-brand-text);
-  font-weight: 600;
+  background: var(--c-row-on);
+  color: var(--c-text);
+}
+
+.c-seg-btn.c-stop {
+  position: absolute;
+  top: 2px;
+  left: calc((100% - 22px) * var(--c-stop) / var(--c-last) - 1px);
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  font-size: 0;
+  cursor: pointer;
+}
+
+.c-stop::before {
+  inset: 10px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--sb-primary) 45%, transparent);
+  transition: background-color 180ms var(--c-ease);
+}
+
+.c-stop.past::before {
+  background: color-mix(in srgb, var(--sb-primary-fg) 70%, transparent);
+}
+
+.c-seg-btn.c-stop:focus-visible {
+  outline: 3px solid var(--c-ring);
+  outline-offset: 0;
+}
+
+.c-seg-btn.c-stop:hover {
+  background: transparent;
 }
 
 .sb-side button:focus-visible {
@@ -5827,13 +6440,77 @@ button.k-eye:hover,
   box-shadow: none;
 }
 
+.sb-side button:not(:disabled) {
+  transition:
+    color 150ms var(--c-ease),
+    background-color 150ms var(--c-ease),
+    border-color 150ms var(--c-ease),
+    opacity 150ms var(--c-ease);
+}
+
+.sb-side button.c-newest {
+  transition:
+    opacity 150ms var(--c-ease),
+    translate 150ms var(--c-ease),
+    visibility 150ms;
+}
+
+.sb-side button:active:not(:disabled) {
+  transform: none;
+}
+
+.sb-side .btn {
+  border-radius: var(--c-r-md);
+  box-shadow: var(--c-shadow);
+  font-size: var(--c-xs);
+}
+
+.sb-side .btn:hover {
+  border-color: var(--sb-border);
+  background: var(--c-accent);
+  color: var(--orca-accent-foreground, var(--c-text));
+}
+
+:where(html[data-sb-theme="dark"]) .sb-side .btn:not(:hover) {
+  border-color: var(--sb-input-border);
+  background: color-mix(in srgb, var(--sb-input-border) 30%, transparent);
+}
+
+.sb-side .btn.btn-primary {
+  border-color: transparent;
+  background: var(--sb-primary);
+  box-shadow: none;
+  color: var(--sb-primary-fg);
+  font-weight: 500;
+}
+
+.sb-side .btn.btn-primary:hover {
+  background: var(--sb-primary-hover);
+}
+
+.c-offer-bar .btn.btn {
+  border-color: transparent;
+  box-shadow: none;
+  background: transparent;
+}
+
+.c-offer-bar .btn.btn:hover,
+.c-offer-bar .btn.btn:focus-visible {
+  background: var(--sb-hover);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .sb-panel .sb-side *,
+  .sb-panel .sb-side button,
   .sb-panel .sb-side *::before,
+  .sb-panel .sb-side *::after,
   .sb-panel .sb-side-dot,
   .sb-panel .c-offer-bar {
     animation: none;
     transition: none;
+  }
+  .sb-panel .sb-side .c-load {
+    animation: c-in 0s 400ms both;
   }
 }
 
@@ -5881,27 +6558,30 @@ button.k-eye:hover,
     overflow-wrap: anywhere;
     text-align: left;
   }
+
+  /* WHY: ADR-0161: the button always says the model and the effort; one under the other both fit beside Send. */
   .c-who {
-    height: auto;
-    min-height: 26px;
-    padding-block: 3px;
-    flex-wrap: wrap;
-    gap: 0 6px;
-    position: relative;
-    padding-inline: 25px 20px;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 0 4px;
+    height: 32px;
+    line-height: 15px;
     text-align: left;
   }
-  .c-who > :not(.c-who-name, .c-who-model, .c-who-mode, .c-chev) {
-    position: absolute;
-    left: 6px;
+  .c-who > .fam-icon {
+    grid-row: 1 / span 2;
+  }
+  .c-who > :is(.c-who-name, .c-who-model) {
+    grid-column: 2;
+  }
+  .c-who > .c-who-name:not(:has(~ .c-who-model)) {
+    grid-row: 1 / span 2;
+  }
+  .c-who-model {
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .c-who > .c-chev {
-    position: absolute;
-    right: 5px;
-  }
-  .c-who-name {
-    flex-basis: 100%;
-    white-space: normal;
-    overflow-wrap: anywhere;
+    display: none;
   }
 }
