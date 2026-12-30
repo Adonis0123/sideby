@@ -299,6 +299,8 @@ export const LIVE_SESSIONS_SOURCE: unique symbol = Symbol('sideby.panel.liveSess
  * Not part of the Portal contract (`src/index.ts` does not export it); it may change without notice.
  */
 export const PANEL_VIEW: unique symbol = Symbol('sideby.panel.view')
+// WHY: lets src/network/panel.ts share its per-instance CSRF token with a lazily loaded base handler on POST routes.
+export const PANEL_TOKEN: unique symbol = Symbol('sideby.panel.token')
 // WHY: internal server cleanup hook so startPanelServer().close() closes fs.watch handles immediately without changing the public contract.
 export const PANEL_CLOSE: unique symbol = Symbol('sideby.panel.close')
 export interface LiveSessionsSource {
@@ -1909,7 +1911,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
   const updates = opts.updates !== false
   const ask = resolveBridge('ask', opts.ask)
   const openBridge = resolveBridge('open', opts.open)
-  const token = randomBytes(32).toString('base64url')
+  const token = (opts as { [PANEL_TOKEN]?: string })[PANEL_TOKEN] ?? randomBytes(32).toString('base64url')
   const healthJson = JSON.stringify({ app: 'sideby', version, build })
   const sessionJson = JSON.stringify({ token })
   const serial = writeQueue()

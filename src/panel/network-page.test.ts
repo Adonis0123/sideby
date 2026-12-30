@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net'
 import { describe, it } from 'node:test'
 import { runInNewContext } from 'node:vm'
 import type { NetworkDiagnosis } from '../core/network.ts'
+import { createPanelHandler as createNetworkHandler } from '../network/panel.ts'
 import type { Runtime } from '../runtime.ts'
 import { createPanelHandler, PANEL_VIEW, type PanelHandlerOptions } from './handler.ts'
 import { PAGE_SCRIPT } from './page-script.ts'
@@ -66,7 +67,7 @@ function request(
   })
 }
 
-async function serve(view: 'accounts' | 'network' = 'network') {
+async function serve(view: 'accounts' | 'network' | 'network-base' = 'network') {
   const calls = { diagnose: 0, online: 0 }
   const runtime = {
     config: {},
@@ -88,7 +89,14 @@ async function serve(view: 'accounts' | 'network' = 'network') {
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
   const port = (server.address() as AddressInfo).port
   const host = `127.0.0.1:${port}`
-  handler = createPanelHandler({ runtime, allowedHosts: [host], [PANEL_VIEW]: view } as PanelHandlerOptions)
+  const options = { runtime, allowedHosts: [host] } as unknown as PanelHandlerOptions
+  handler =
+    view === 'network'
+      ? createNetworkHandler(options)
+      : createPanelHandler({
+          ...options,
+          [PANEL_VIEW]: view === 'network-base' ? 'network' : view,
+        } as PanelHandlerOptions)
   const good = {
     host,
     origin: `http://${host}`,
@@ -167,6 +175,36 @@ describe('network Panel routes', () => {
         403,
       )
       assert.equal(s.calls.diagnose, 0)
+      // WHY: the Network entry answers GET itself to load fast, so its checks must stay the Panel's own.
+      const base = await serve('network-base')
+      const seen = async (p: typeof s, method: string, path: string, headers: Record<string, string>) => {
+        const { date: _, ...sent } = (await request(p.port, method, path, headers)).headers
+        const { status, text } = await request(p.port, method, path, headers)
+        const plain = (x: string) =>
+          x.replaceAll(p.good['x-sideby-token'], 'T').replace(/nonce(-|=")[\w+/=]+/g, 'nonce$1N')
+        return { status, text: plain(text), sent: plain(JSON.stringify(sent)) }
+      }
+      const extras: Record<string, string>[] = [{}, { host: 'evil.test' }, { 'sec-fetch-site': 'cross-site' }]
+      try {
+        for (const method of ['GET', 'HEAD', 'PUT', 'POST'])
+          for (const path of [
+            '/',
+            '/index.html',
+            '/icon.svg',
+            '/favicon.svg',
+            '/api/health',
+            '/api/session',
+            '/x',
+          ])
+            for (const extra of extras)
+              assert.deepEqual(
+                await seen(s, method, path, { host: s.host, ...extra }),
+                await seen(base, method, path, { host: base.host, ...extra }),
+                `${method} ${path} ${JSON.stringify(extra)}`,
+              )
+      } finally {
+        await base.close()
+      }
     } finally {
       await s.close()
     }
