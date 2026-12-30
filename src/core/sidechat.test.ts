@@ -139,7 +139,10 @@ it('a stop keeps what was written, a second question waits, a dead process reads
       return { code: 1, stderr: '' }
     }
     await (await askSide(rt, next, () => {}, { spawn: listens })).done
-    assert.match(prompt, /Question: why\?\nAnswer: half\n\(The user stopped this answer here[^\n]*\)\n\nThe question: And/)
+    assert.match(
+      prompt,
+      /Question: why\?\nAnswer: half\n\(The user stopped this answer here[^\n]*\)\n\nThe question: And/,
+    )
 
     const store = new SidechatStore(rt.paths.stateDir)
     const dir = join(rt.paths.stateDir, 'sidechat', 'chats')

@@ -1247,7 +1247,9 @@ const SideTurnJson = Type.Object({
   firstTextMs: Type.Optional(Type.Integer()),
   totalMs: Type.Optional(Type.Integer()),
   waitedMs: Type.Optional(
-    Type.Integer({ description: 'How much of `totalMs` it waited for the user to allow or to say something.' }),
+    Type.Integer({
+      description: 'How much of `totalMs` it waited for the user to allow or to say something.',
+    }),
   ),
   excerpt: Type.Optional(
     Type.Object(
