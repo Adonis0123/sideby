@@ -191,11 +191,14 @@ export function createAnswerer(side) {
     if (ahead.has(key)) return ahead.get(key)
     const held = models.get(key)
     if (held?.ok && !held.problem && Date.now() - held.at < MODELS_MS) return
+    asked.add(key)
     const got = await ask('models', { account: a.ref })
+    asked.delete(key)
     if (got.ok || !held?.ok) models.set(key, { ...got, at: Date.now() })
     if (side.now.open?.kind === 'who') side.who.drawWho()
   }
   const ahead = new Map()
+  const asked = new Set()
   /**
    * ADR-0165: the names of the models, for the button, before anyone opens the list. Nothing waits for it, and it is the
    * one request the list would send.
@@ -204,7 +207,7 @@ export function createAnswerer(side) {
     const session = side.now.shown && subject()?.session
     const a = session && answerer(current(), session)
     const key = a && modelsKey(a)
-    if (!a || models.has(key) || ahead.has(key)) return
+    if (!a || models.has(key) || asked.has(key)) return
     const read = readModels(a).finally(() => ahead.delete(key))
     ahead.set(key, read)
     await read
