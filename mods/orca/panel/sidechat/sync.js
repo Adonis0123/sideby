@@ -190,8 +190,7 @@ export function createSync(side) {
     const before = heldIds(id)
     const ahead = taken(`show ${id}`)
     let got = await (ahead ?? ask('show', { chat: id }))
-    // WHY: ADR-0129: a read begun before the lists can be older than they are, and lack a question they count.
-    if (ahead && got.ok && countOf(got.chat) < chats.get(id)?.questions) got = await ask('show', { chat: id })
+    if (ahead && got.ok && behind(got.chat, chats.get(id))) got = await ask('show', { chat: id })
     const was = chats.get(id)
     // WHY: the chat was removed while it was read.
     if (!was) return
@@ -277,6 +276,11 @@ export function createSync(side) {
   }
 
   const countOf = (chat) => (chat?.turns?.length ?? 0) + (chat?.omitted ?? 0)
+  /** ADR-0129: a read begun before the lists can be older than its line there: it lacks a question, or the end of the answer. */
+  const behind = (read, line) => {
+    const [count, running] = [countOf(read), read.turns?.at(-1)?.status === 'answering']
+    return count < line?.questions || (count === line?.questions && running && line.status !== 'answering')
+  }
   function takeList(list) {
     for (const c of list) {
       if (removed.has(c.id)) continue

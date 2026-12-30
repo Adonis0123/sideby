@@ -3134,7 +3134,7 @@ test('a list opened for the session before does nothing once another session is 
   }
 })
 
-test('a side chat read ahead that is behind its list is read once more: the newer question, Stop and a request are there (ADR-0129)', async () => {
+test('a side chat read ahead that is behind its list is read once more: a newer question, its Stop and its request are there, and an answer that ended has no Stop (ADR-0129)', async () => {
   const chat = { ...LAST_CHAT, questions: 2, status: 'answering', turn: 't10' }
   const one = sideTurn({ id: 't9', status: 'done', answer: 'as before' })
   const two = sideTurn({ id: 't10', question: 'and then?', askedAt: '2' })
@@ -3160,6 +3160,19 @@ test('a side chat read ahead that is behind its list is read once more: the newe
   await side.wait(1_500)
   assert.deepEqual(seen(), [2, 'Stop', 1, 3])
   assert.deepEqual(side.of('ask'), [])
+  activeCleanup()
+  // WHY: here the answer ended between the read ahead and the lists, and its events went to no panel.
+  let reads = 0
+  const ended = await lastSide({
+    front: () => ({ session: LAST_CHAT.session }),
+    list: () => ({ ok: true, drafts: [], chats: [{ ...LAST_CHAT, status: 'done' }] }),
+    show: () => ({
+      ok: true,
+      events: true,
+      chat: { ...LAST_CHAT, turns: [reads++ ? one : sideTurn({ id: 't9' })] },
+    }),
+  })
+  assert.deepEqual([ended.root.querySelector('.c-go').title, reads, ended.of('ask')], ['Send', 2, []])
 })
 
 test('a session is not called ended before the running ones were read (ADR-0129)', async () => {

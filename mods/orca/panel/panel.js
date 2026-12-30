@@ -18501,7 +18501,7 @@ function createSync(side2) {
     const before = heldIds(id);
     const ahead = taken(`show ${id}`);
     let got = await (ahead ?? ask("show", { chat: id }));
-    if (ahead && got.ok && countOf(got.chat) < chats2.get(id)?.questions) got = await ask("show", { chat: id });
+    if (ahead && got.ok && behind(got.chat, chats2.get(id))) got = await ask("show", { chat: id });
     const was = chats2.get(id);
     if (!was) return;
     const s = slotOf(id);
@@ -18577,6 +18577,10 @@ function createSync(side2) {
     else side2.now.timer = setTimeout(() => void load2(s.id), QUIET_MS);
   }
   const countOf = (chat) => (chat?.turns?.length ?? 0) + (chat?.omitted ?? 0);
+  const behind = (read3, line) => {
+    const [count, running] = [countOf(read3), read3.turns?.at(-1)?.status === "answering"];
+    return count < line?.questions || count === line?.questions && running && line.status !== "answering";
+  };
   function takeList(list2) {
     for (const c of list2) {
       if (removed.has(c.id)) continue;
