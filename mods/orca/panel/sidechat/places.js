@@ -130,22 +130,10 @@ export function createPlaces(side) {
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
 
   let turnTo = 0
-  let looks = 0
-  let heard = 0
-  /**
-   * ADR-0129: what a Refresh owes, the offer or the follow, also when nobody is in front, is done by the newest answer
-   * about the front: by each one while the Refresh `waits` for its own, and by the next one when that came too late
-   * and `left` it open. Whatever opens a session ends it.
-   */
-  let owed = ''
-  const nextTurn = () => {
-    owed = ''
-    return ++turnTo
-  }
   /** WHY: `still` is given when the view follows the front by itself; it then gives way to typing and takes no focus. */
   async function openSubject(session, still, focus = !still) {
     const key = keyOf(session)
-    const mine = nextTurn()
+    const mine = ++turnTo
     const here = key === side.now.at
     side.now.offer = null
     // WHY: a refresh comes back to the same session, with a list or a field the user may be using.
@@ -263,37 +251,20 @@ export function createPlaces(side) {
     if (!s) return true
     return isDraft(s.id) && side.draft.untouched(s) && !s.sending && !side.now.open
   }
-  /**
-   * ADR-0129: Orca can answer an older look at what is in front after a later one; only the `newest` says where the
-   * user is. `owes`: it also does what a Refresh owes.
-   */
-  async function inFront(params = {}) {
-    const mine = ++looks
-    const got = await ask('front', params)
-    heard = Math.max(heard, mine)
-    const newest = mine === looks
-    const owes = newest && Boolean(owed)
-    if (newest && owed === 'left') owed = ''
-    return { ...got, newest, owes }
-  }
   /** ADR-0150: the tab was opened or refreshed: the AI in front in Orca is what the user means, unless they are reading here. */
   async function start() {
-    const mine = nextTurn()
+    const mine = ++turnTo
     const [last, was] = (!side.now.at && Object.entries(kept().tabs).at(-1)) || []
     if (last) readAhead(last, was)
-    if (side.now.at) owed = 'waits'
-    let passing = false
     try {
-      const { session, again, newest } = await inFront(last ? { soon: true } : {})
+      const { session } = await ask('front', last ? { soon: true } : {})
       if (mine !== turnTo) return
-      owed = newest || heard === looks ? '' : 'left'
       // WHY: what was read for another session, or for want of one, is not needed any more.
       if (session && keyOf(session) !== last) ahead.clear()
-      passing = await open(session, last, again, newest)
+      await open(session, last)
     } finally {
       ahead.clear()
     }
-    if (passing) await lookAgain()
   }
   /**
    * ADR-0129: what the last session's side chat needs, read while Orca is asked what is in front. Nothing of it is drawn,
@@ -308,23 +279,12 @@ export function createPlaces(side) {
     const chat = tabs.includes(on) ? on : tabs.at(-1)
     if (chat) ahead.set(`show ${chat}`, ask('show', { chat }))
   }
-  /** ADR-0129: the tab in front had an AI nobody knew, as last time. If it is known by now, what is on screen stays. */
-  async function lookAgain() {
-    const mine = turnTo
-    const { session, newest } = await inFront()
-    if (mine !== turnTo || !newest || !session || keyOf(session) === side.now.at) return
-    side.now.offer = session
-    if (side.now.shown) side.tabs.drawOffer()
-  }
-  /**
-   * ADR-0129: true when the last session was opened although the one in front may still turn up (`again`). An answer
-   * that is not the `newest` still ends the wait and reads the lists again; it offers and follows nothing.
-   */
-  async function open(session, last, again, newest) {
-    if (newest && session && keyOf(session) === side.now.at) return openSubject(session)
-    if (newest && session && idle()) return openSubject(session, idle, true)
+  /** ADR-0129: with nobody in front, also when the worker only says so of a tab it searched in vain before, the last session opens. */
+  async function open(session, last) {
+    if (session && keyOf(session) === side.now.at) return openSubject(session)
+    if (session && idle()) return openSubject(session, idle, true)
     if (side.now.at) {
-      if (newest) side.now.offer = session ?? null
+      side.now.offer = session ?? null
       side.now.trouble = null
       side.now.looking = false
       void side.answerer.readAnswerers(subject().session)
@@ -338,18 +298,7 @@ export function createPlaces(side) {
     if (mine !== turnTo) return
     // WHY: a panel that was closed opens where it was left.
     const before = got.chats?.find((c) => keyOf(c.session) === last)?.session
-    if (before) {
-      const opening = openSubject(before)
-      const now = turnTo
-      await opening
-      // WHY: an opening that another one overtook begins no look of its own.
-      return again && now === turnTo
-    }
-    if (again) {
-      const late = await inFront()
-      if (mine !== turnTo) return
-      if (late.newest && late.session) return openSubject(late.session)
-    }
+    if (before) return openSubject(before)
     side.now.looking = false
     if (!got.ok) side.now.trouble = FIX[got.code] ? got.code : 'lost'
     side.shell.draw()
@@ -361,18 +310,18 @@ export function createPlaces(side) {
     if (!side.now.shown || !side.now.at || Date.now() - lookedAt < FRONT_QUIET_MS) return
     lookedAt = Date.now()
     const mine = turnTo
-    const { session, newest, owes } = await inFront()
+    const { session } = await ask('front', {})
     lookedAt = Date.now()
-    if (!side.now.shown || mine !== turnTo || !newest || (!session && !owes)) return
-    if (!session || keyOf(session) === side.now.at) side.now.offer = null
-    else if (idle()) return openSubject(session, idle, owes)
+    if (!side.now.shown || !session || mine !== turnTo) return
+    if (keyOf(session) === side.now.at) side.now.offer = null
+    else if (idle()) return openSubject(session, idle)
     else side.now.offer = session
     side.tabs.drawOffer()
   }
 
   /** ADR-0150: a row of the panel's lists, or the conversation being read: its side chats, whatever is in front in Orca. */
   async function askAbout(row) {
-    const mine = nextTurn()
+    const mine = ++turnTo
     const { session } = row.seenRef
       ? await ask('session', { ref: row.seenRef, sessionId: row.sessionId })
       : {}

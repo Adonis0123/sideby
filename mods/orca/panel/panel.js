@@ -17431,16 +17431,9 @@ function createPlaces(side2) {
   }
   const chatsOf = (key) => [...chats2.values()].filter((c) => keyOf(c.session) === key).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   let turnTo = 0;
-  let looks = 0;
-  let heard = 0;
-  let owed = "";
-  const nextTurn = () => {
-    owed = "";
-    return ++turnTo;
-  };
   async function openSubject(session, still, focus = !still) {
     const key = keyOf(session);
-    const mine = nextTurn();
+    const mine = ++turnTo;
     const here = key === side2.now.at;
     side2.now.offer = null;
     if (!here || side2.now.open?.kind === "subjects") side2.menus.closePop();
@@ -17538,31 +17531,18 @@ function createPlaces(side2) {
     if (!s) return true;
     return isDraft(s.id) && side2.draft.untouched(s) && !s.sending && !side2.now.open;
   };
-  async function inFront(params = {}) {
-    const mine = ++looks;
-    const got = await ask("front", params);
-    heard = Math.max(heard, mine);
-    const newest = mine === looks;
-    const owes = newest && Boolean(owed);
-    if (newest && owed === "left") owed = "";
-    return { ...got, newest, owes };
-  }
   async function start2() {
-    const mine = nextTurn();
+    const mine = ++turnTo;
     const [last, was] = !side2.now.at && Object.entries(kept().tabs).at(-1) || [];
     if (last) readAhead(last, was);
-    if (side2.now.at) owed = "waits";
-    let passing = false;
     try {
-      const { session, again: again2, newest } = await inFront(last ? { soon: true } : {});
+      const { session } = await ask("front", last ? { soon: true } : {});
       if (mine !== turnTo) return;
-      owed = newest || heard === looks ? "" : "left";
       if (session && keyOf(session) !== last) ahead.clear();
-      passing = await open(session, last, again2, newest);
+      await open(session, last);
     } finally {
       ahead.clear();
     }
-    if (passing) await lookAgain();
   }
   function readAhead(key, { tabs, on: on2 }) {
     const cut = key.lastIndexOf(" ");
@@ -17573,18 +17553,11 @@ function createPlaces(side2) {
     const chat = tabs.includes(on2) ? on2 : tabs.at(-1);
     if (chat) ahead.set(`show ${chat}`, ask("show", { chat }));
   }
-  async function lookAgain() {
-    const mine = turnTo;
-    const { session, newest } = await inFront();
-    if (mine !== turnTo || !newest || !session || keyOf(session) === side2.now.at) return;
-    side2.now.offer = session;
-    if (side2.now.shown) side2.tabs.drawOffer();
-  }
-  async function open(session, last, again2, newest) {
-    if (newest && session && keyOf(session) === side2.now.at) return openSubject(session);
-    if (newest && session && idle()) return openSubject(session, idle, true);
+  async function open(session, last) {
+    if (session && keyOf(session) === side2.now.at) return openSubject(session);
+    if (session && idle()) return openSubject(session, idle, true);
     if (side2.now.at) {
-      if (newest) side2.now.offer = session ?? null;
+      side2.now.offer = session ?? null;
       side2.now.trouble = null;
       side2.now.looking = false;
       void side2.answerer.readAnswerers(subject().session);
@@ -17597,17 +17570,7 @@ function createPlaces(side2) {
     const got = await side2.sync.readEnded();
     if (mine !== turnTo) return;
     const before = got.chats?.find((c) => keyOf(c.session) === last)?.session;
-    if (before) {
-      const opening = openSubject(before);
-      const now = turnTo;
-      await opening;
-      return again2 && now === turnTo;
-    }
-    if (again2) {
-      const late = await inFront();
-      if (mine !== turnTo) return;
-      if (late.newest && late.session) return openSubject(late.session);
-    }
+    if (before) return openSubject(before);
     side2.now.looking = false;
     if (!got.ok) side2.now.trouble = FIX[got.code] ? got.code : "lost";
     side2.shell.draw();
@@ -17617,16 +17580,16 @@ function createPlaces(side2) {
     if (!side2.now.shown || !side2.now.at || Date.now() - lookedAt < FRONT_QUIET_MS) return;
     lookedAt = Date.now();
     const mine = turnTo;
-    const { session, newest, owes } = await inFront();
+    const { session } = await ask("front", {});
     lookedAt = Date.now();
-    if (!side2.now.shown || mine !== turnTo || !newest || !session && !owes) return;
-    if (!session || keyOf(session) === side2.now.at) side2.now.offer = null;
-    else if (idle()) return openSubject(session, idle, owes);
+    if (!side2.now.shown || !session || mine !== turnTo) return;
+    if (keyOf(session) === side2.now.at) side2.now.offer = null;
+    else if (idle()) return openSubject(session, idle);
     else side2.now.offer = session;
     side2.tabs.drawOffer();
   }
   async function askAbout(row) {
-    const mine = nextTurn();
+    const mine = ++turnTo;
     const { session } = row.seenRef ? await ask("session", { ref: row.seenRef, sessionId: row.sessionId }) : {};
     if (mine !== turnTo) return;
     if (session) return openSubject(session);
