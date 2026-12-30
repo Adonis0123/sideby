@@ -17,6 +17,8 @@ export function createPlaces(side) {
     ask,
     answering,
     current,
+    ahead,
+    taken,
   } = side.state
 
   function pick(id) {
@@ -139,7 +141,7 @@ export function createPlaces(side) {
     if (!subjects.has(key)) {
       // WHY: the accounts take 160 ms more and only fill a line that is already there.
       void side.answerer.readAnswerers(session)
-      const got = await ask('list', session)
+      const got = await (taken(`list ${key}`) ?? ask('list', session))
       if (mine !== turnTo) return
       if (still?.() === false) return offered(session)
       if (!got.ok) {
@@ -248,8 +250,42 @@ export function createPlaces(side) {
   /** ADR-0150: the tab was opened or refreshed: the AI in front in Orca is what the user means, unless they are reading here. */
   async function start() {
     const mine = ++turnTo
+    const [last, was] = (!side.now.at && Object.entries(kept().tabs).at(-1)) || []
+    if (last) readAhead(last, was)
+    let passing = false
+    try {
+      const { session, again } = await ask('front', last ? { soon: true } : {})
+      if (mine !== turnTo) return
+      // WHY: what was read for another session, or for want of one, is not needed any more.
+      if (session && keyOf(session) !== last) ahead.clear()
+      passing = await open(session, last, again)
+    } finally {
+      ahead.clear()
+    }
+    if (passing) await lookAgain()
+  }
+  /**
+   * ADR-0129: what the last session's side chat needs, read while Orca is asked what is in front. Nothing of it is drawn,
+   * restored or saved here: each read waits for the one who would have asked for it, and is dropped when nobody does.
+   */
+  function readAhead(key, { tabs, on }) {
+    const [account, sessionId] = key.split(' ')
+    if (!sessionId) return
+    ahead.set('list', ask('list', {}))
+    ahead.set(`list ${key}`, ask('list', { account, sessionId }))
+    const chat = tabs.includes(on) ? on : tabs.at(-1)
+    if (chat) ahead.set(`show ${chat}`, ask('show', { chat }))
+  }
+  /** ADR-0129: the tab in front had an AI nobody knew, as last time. If it is known by now, what is on screen stays. */
+  async function lookAgain() {
+    const mine = turnTo
     const { session } = await ask('front', {})
-    if (mine !== turnTo) return
+    if (mine !== turnTo || !session || keyOf(session) === side.now.at) return
+    side.now.offer = session
+    if (side.now.shown) side.tabs.drawOffer()
+  }
+  /** ADR-0129: true when the last session was opened although the one in front may still turn up (`again`). */
+  async function open(session, last, again) {
     if (session && keyOf(session) === side.now.at) return openSubject(session)
     if (session && idle()) return openSubject(session, idle, true)
     if (side.now.at) {
@@ -262,12 +298,20 @@ export function createPlaces(side) {
       side.composer.takeFocus()
       return
     }
+    const mine = turnTo
     const got = await side.sync.readEnded()
     if (mine !== turnTo) return
     // WHY: a panel that was closed opens where it was left.
-    const last = Object.keys(kept().tabs).at(-1)
     const before = got.chats?.find((c) => keyOf(c.session) === last)?.session
-    if (before) return openSubject(before)
+    if (before) {
+      await openSubject(before)
+      return again
+    }
+    if (again) {
+      const late = await ask('front', {})
+      if (mine !== turnTo) return
+      if (late.session) return openSubject(late.session)
+    }
     side.now.looking = false
     if (!got.ok) side.now.trouble = FIX[got.code] ? got.code : 'lost'
     side.shell.draw()

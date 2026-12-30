@@ -99,7 +99,16 @@ export function createState(side) {
     const got = await request(`sidechat.${method}`, params, timeoutMs).catch(() => null)
     return got ?? { ok: false, code: 'lost', error: '' }
   }
+  /** ADR-0129: reads begun before it is known which session opens, by name; whoever needs one takes it, once. */
+  const ahead = new Map()
+  const taken = (name) => {
+    const got = ahead.get(name)
+    ahead.delete(name)
+    return got
+  }
   return {
+    ahead,
+    taken,
     calm,
     subject,
     wait,

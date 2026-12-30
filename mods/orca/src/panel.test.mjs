@@ -1321,7 +1321,7 @@ async function mountSide(replies, kept, { storage, saves = [], slowMs } = {}) {
         else choice.pin = follow ? undefined : pin
         return { ok: true, ...choice }
       }
-      const got = (await all[name]?.(name === 'show' ? { ...chat, ...params } : chat)) ?? {
+      const got = (await all[name]?.(name === 'show' ? { ...chat, ...params } : chat, params)) ?? {
         ok: false,
         code: 'lost',
       }
@@ -1340,6 +1340,7 @@ async function mountSide(replies, kept, { storage, saves = [], slowMs } = {}) {
     tick,
     go,
     prefs: () => prefs,
+    asked: () => asked.map(([n]) => n),
     of: (name) => asked.filter(([n]) => n === name).map(([, p]) => p),
     input: panel.root.querySelector('.c-input'),
     send: async (text) => {
@@ -2778,6 +2779,98 @@ test('an account that became another service keeps no model, effort or list of t
     rememberRead: false,
     expect: { account: 'claude:two', service: 'api claude:two', source: 'claude', model: 'own', effort: '' },
   })
+})
+
+const LAST_CHAT = {
+  id: 'c9',
+  title: 'before',
+  session: { ...SIDE_SESSION, title: 'Mine' },
+  updatedAt: '1',
+  questions: 1,
+}
+const OTHER_SESSION = { ...SIDE_SESSION, sessionId: 'z', title: 'Other' }
+/** ADR-0129: the last session has one side chat with an answer, and a draft that was kept. */
+const lastSide = (replies, more) =>
+  mountSide(
+    {
+      list: (_, p) => ({ ok: true, drafts: [], chats: p.sessionId === 'z' ? [] : [LAST_CHAT] }),
+      show: () => ({
+        ok: true,
+        chat: { ...LAST_CHAT, turns: [sideTurn({ id: 't9', status: 'done', answer: 'as before' })] },
+        draft: { id: 'd9', question: 'half a question' },
+      }),
+      ...replies,
+    },
+    { sideTabs: { 'claude:main s': { tabs: ['c9'], on: 'c9' } } },
+    more,
+  )
+const onSide = (side) => ({
+  title: side.root.querySelector('.c-subject-title')?.textContent,
+  answer: /as before/.test(side.root.textContent),
+  offer: side.root.querySelector('.k-fold').classList.contains('open'),
+  box: side.input.value,
+})
+
+for (const [name, late, offer] of [
+  ['nobody', null, false],
+  ['the same session', LAST_CHAT.session, false],
+  ['another session', OTHER_SESSION, true],
+])
+  test(`the last side chat stands while an AI nobody knew is looked for again, and stays when that finds ${name} (ADR-0129)`, async () => {
+    const second = deferred()
+    const side = await lastSide({
+      front: (_, p) => (p.soon ? { session: null, again: true } : second.promise),
+    })
+    const before = { title: 'Mine', answer: true, offer: false, box: 'half a question' }
+    assert.deepEqual(onSide(side), before)
+    const asked = side.asked().length
+    side.go()
+    await side.tick()
+    second.resolve({ session: late })
+    await side.tick()
+    assert.deepEqual(onSide(side), { ...before, offer, box: '' })
+    assert.deepEqual(
+      side.of('ask').map((x) => [x.chat, x.question]),
+      [['c9', 'half a question']],
+    )
+    assert.deepEqual(
+      side
+        .asked()
+        .slice(0, asked)
+        .filter((n) => n === 'show'),
+      ['show'],
+    )
+  })
+
+test('before Orca says what is in front nothing of the last side chat is shown, saved or sent, and Enter asks nothing (ADR-0129)', async () => {
+  const front = deferred()
+  const saves = []
+  const side = await lastSide({ front: () => front.promise }, { saves })
+  const kept = JSON.stringify(saves.at(-1)?.sideTabs)
+  const enter = () => {
+    for (const fn of side.input.listeners.get('keydown'))
+      fn({ key: 'Enter', target: side.input, preventDefault() {}, stopPropagation() {} })
+  }
+  enter()
+  await side.wait(3_000)
+  assert.deepEqual(onSide(side), { title: undefined, answer: false, offer: false, box: '' })
+  assert.deepEqual(side.asked().toSorted(), ['front', 'list', 'list', 'show'])
+  assert.equal(JSON.stringify(saves.at(-1)?.sideTabs), kept)
+  front.resolve({ session: OTHER_SESSION })
+  await side.wait(3_000)
+  assert.deepEqual(onSide(side), { title: 'Other', answer: false, offer: false, box: '' })
+  assert.deepEqual([side.of('draft'), side.of('ask')], [[], []])
+  await side.send('for the other')
+  assert.deepEqual(
+    side.of('ask').map((x) => [x.session, x.chat]),
+    [['z', undefined]],
+  )
+})
+
+test('without a last session nothing is read ahead (ADR-0129)', async () => {
+  const front = deferred()
+  const side = await mountSide({ front: () => front.promise })
+  assert.deepEqual([side.asked(), side.of('front')], [['front'], [{}]])
 })
 
 test('Refresh and a tab opened again leave the side chat the user reads where it is, and only an empty one follows (ADR-0150)', async () => {

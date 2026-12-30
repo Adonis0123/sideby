@@ -27,6 +27,7 @@ export function createSync(side) {
     answering,
     removed,
     over,
+    taken,
   } = side.state
   const { live } = side.kit
 
@@ -187,7 +188,7 @@ export function createSync(side) {
   }
   async function read(id) {
     const before = heldIds(id)
-    const got = await ask('show', { chat: id })
+    const got = await (taken(`show ${id}`) ?? ask('show', { chat: id }))
     const was = chats.get(id)
     // WHY: the chat was removed while it was read.
     if (!was) return
@@ -293,7 +294,7 @@ export function createSync(side) {
   }
 
   async function readEnded() {
-    const got = await ask('list', {})
+    const got = await (taken('list') ?? ask('list', {}))
     if (!got.ok) return got
     takeList(got.chats)
     tellBadge()

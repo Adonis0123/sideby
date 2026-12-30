@@ -17327,7 +17327,9 @@ function createPlaces(side2) {
     tellBadge,
     ask,
     answering,
-    current
+    current,
+    ahead,
+    taken
   } = side2.state;
   function pick(id) {
     const sub = subject();
@@ -17429,7 +17431,7 @@ function createPlaces(side2) {
     if (!here || side2.now.open?.kind === "subjects") side2.menus.closePop();
     if (!subjects.has(key)) {
       void side2.answerer.readAnswerers(session);
-      const got = await ask("list", session);
+      const got = await (taken(`list ${key}`) ?? ask("list", session));
       if (mine !== turnTo) return;
       if (still?.() === false) return offered(session);
       if (!got.ok) {
@@ -17445,8 +17447,8 @@ function createPlaces(side2) {
       const lost = (was?.tabs ?? []).filter((id) => !chats2.has(id));
       for (const id of lost) if (!removed.has(id)) chats2.set(id, { id, session, title: "", updatedAt: "" });
       await Promise.all(lost.map(side2.sync.load));
-      const open = was ? was.tabs : all2.filter((c, i) => !i || c.status === "answering").map((c) => c.id).reverse();
-      const there = () => open.filter((id) => chats2.has(id));
+      const open2 = was ? was.tabs : all2.filter((c, i) => !i || c.status === "answering").map((c) => c.id).reverse();
+      const there = () => open2.filter((id) => chats2.has(id));
       const front = () => there().includes(was?.on) ? was.on : there().at(-1);
       for (let id = front(), last; id && id !== last; last = id, id = front()) await side2.sync.load(id);
       if (mine !== turnTo) return;
@@ -17522,8 +17524,35 @@ function createPlaces(side2) {
   };
   async function start2() {
     const mine = ++turnTo;
+    const [last, was] = !side2.now.at && Object.entries(kept().tabs).at(-1) || [];
+    if (last) readAhead(last, was);
+    let passing = false;
+    try {
+      const { session, again: again2 } = await ask("front", last ? { soon: true } : {});
+      if (mine !== turnTo) return;
+      if (session && keyOf(session) !== last) ahead.clear();
+      passing = await open(session, last, again2);
+    } finally {
+      ahead.clear();
+    }
+    if (passing) await lookAgain();
+  }
+  function readAhead(key, { tabs, on: on2 }) {
+    const [account, sessionId] = key.split(" ");
+    if (!sessionId) return;
+    ahead.set("list", ask("list", {}));
+    ahead.set(`list ${key}`, ask("list", { account, sessionId }));
+    const chat = tabs.includes(on2) ? on2 : tabs.at(-1);
+    if (chat) ahead.set(`show ${chat}`, ask("show", { chat }));
+  }
+  async function lookAgain() {
+    const mine = turnTo;
     const { session } = await ask("front", {});
-    if (mine !== turnTo) return;
+    if (mine !== turnTo || !session || keyOf(session) === side2.now.at) return;
+    side2.now.offer = session;
+    if (side2.now.shown) side2.tabs.drawOffer();
+  }
+  async function open(session, last, again2) {
     if (session && keyOf(session) === side2.now.at) return openSubject(session);
     if (session && idle()) return openSubject(session, idle, true);
     if (side2.now.at) {
@@ -17536,11 +17565,19 @@ function createPlaces(side2) {
       side2.composer.takeFocus();
       return;
     }
+    const mine = turnTo;
     const got = await side2.sync.readEnded();
     if (mine !== turnTo) return;
-    const last = Object.keys(kept().tabs).at(-1);
     const before = got.chats?.find((c) => keyOf(c.session) === last)?.session;
-    if (before) return openSubject(before);
+    if (before) {
+      await openSubject(before);
+      return again2;
+    }
+    if (again2) {
+      const late = await ask("front", {});
+      if (mine !== turnTo) return;
+      if (late.session) return openSubject(late.session);
+    }
     side2.now.looking = false;
     if (!got.ok) side2.now.trouble = FIX[got.code] ? got.code : "lost";
     side2.shell.draw();
@@ -18229,7 +18266,15 @@ function createState(side2) {
     const got = await request(`sidechat.${method}`, params, timeoutMs).catch(() => null);
     return got ?? { ok: false, code: "lost", error: "" };
   };
+  const ahead = /* @__PURE__ */ new Map();
+  const taken = (name) => {
+    const got = ahead.get(name);
+    ahead.delete(name);
+    return got;
+  };
   return {
+    ahead,
+    taken,
     calm: calm2,
     subject,
     wait,
@@ -18282,7 +18327,8 @@ function createSync(side2) {
     ask,
     answering,
     removed,
-    over
+    over,
+    taken
   } = side2.state;
   const { live } = side2.kit;
   const early = /* @__PURE__ */ new Map();
@@ -18417,7 +18463,7 @@ function createSync(side2) {
   };
   async function read2(id) {
     const before = heldIds(id);
-    const got = await ask("show", { chat: id });
+    const got = await (taken(`show ${id}`) ?? ask("show", { chat: id }));
     const was = chats2.get(id);
     if (!was) return;
     const s = slotOf(id);
@@ -18510,7 +18556,7 @@ function createSync(side2) {
     }
   }
   async function readEnded() {
-    const got = await ask("list", {});
+    const got = await (taken("list") ?? ask("list", {}));
     if (!got.ok) return got;
     takeList(got.chats);
     tellBadge();

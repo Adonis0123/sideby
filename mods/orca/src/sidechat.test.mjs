@@ -184,6 +184,7 @@ async function mount({ sessions, agent, agents = [], tab, side, onBridgeEvent, r
   await worker.request('sessions.list')
   return {
     front: async () => (await worker.request('sidechat.front')).session?.sessionId,
+    soon: () => worker.request('sidechat.front', { soon: true }),
     now: (l) => (list = l),
   }
 }
@@ -206,6 +207,25 @@ test('the session in front runs there, is of the AI Orca names and is the only o
   const stale = await mount({ sessions: [{ ...claude, pid: GONE }], agent: 'codex' })
   stale.now([codex])
   assert.equal(await stale.front(), 'x')
+})
+
+test('only a tab whose AI was looked for in vain is answered at once, until a session stands for it (ADR-0129)', async () => {
+  const claude = session('c', 'claude')
+  const { soon, front, now } = await mount({ sessions: [], agent: 'claude' })
+  const nobody = { session: null }
+  assert.deepEqual(await soon(), nobody)
+  now([claude])
+  assert.deepEqual(await soon(), { ...nobody, again: true })
+  assert.equal(await front(), 'c')
+  assert.equal((await soon()).session.sessionId, 'c')
+  // WHY: where a listed program has ended, another one may have begun: that is not the same as last time.
+  now([])
+  await worker.request('sessions.refresh')
+  assert.deepEqual(await soon(), nobody)
+  now([{ ...claude, pid: GONE }])
+  await worker.request('sessions.refresh')
+  now([session('d', 'claude')])
+  assert.equal((await soon()).session.sessionId, 'd')
 })
 
 test('a Chat in front is a session that runs there, of the AI Orca names', async () => {
