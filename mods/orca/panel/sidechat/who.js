@@ -11,7 +11,7 @@ export function createWho(side) {
   const { text: t, el, familyBadge, familyName } = side.host
   const { subject, current, answerers, whosKey, models, calm } = side.state
   const { icon } = side.kit
-  /** `still`: says whether the one who asked for it goes on wanting it; what it waits for can take a moment. */
+  /** WHY: `still` says whether the one who asked for it goes on wanting it; what it waits for can take a moment. */
   async function openWho(still) {
     if (side.now.open?.kind === 'who') return side.menus.closePop(true)
     side.now.listing = false

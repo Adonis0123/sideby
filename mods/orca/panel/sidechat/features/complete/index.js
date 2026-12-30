@@ -113,9 +113,15 @@ export default function complete(side) {
   async function openList(run) {
     const mine = {}
     opening = mine
-    await run(() => opening === mine)
-    if (opening !== mine) return
-    opening = null
+    const still = () => opening === mine
+    let wanted = false
+    try {
+      await run(still)
+    } finally {
+      wanted = still()
+      if (wanted) opening = null
+    }
+    if (!wanted) return
     listed = side.now.open
     if (listed && document.activeElement === input) toList()
   }
