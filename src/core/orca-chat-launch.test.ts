@@ -1,8 +1,8 @@
 // WHY: ADR-0098 tests for prompt-hash Orca Chat intents, agy-shim intent routing, Ask AI & History Open in Orca Chat vs Terminal, CLI `sideby orca surface` / `sideby history open`, and Panel endpoints.
 import assert from 'node:assert/strict'
-import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, it } from 'node:test'
 import { fakeHost, readHostLog, withFakeHome } from '../../testing/index.ts'
@@ -19,6 +19,7 @@ import { readOrcaChatChoice, writeOrcaChatChoice } from './orca-chat-choice.ts'
 import {
   claimOrcaBlankLaunchIntent,
   claimOrcaChatIntent,
+  keepChoiceForChat,
   launchAgyInOrcaChat,
   launchBlankAgyInOrcaChat,
   ORCA_INTENT_TTL_MS,
@@ -397,6 +398,34 @@ describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
       await writeOrcaChatIntent(stateDir, { account: 'agy:main', prompt: `${shown} and more`, now })
       await writeOrcaChatIntent(stateDir, { account: 'agy:main', prompt: shown, now })
       assert.equal((await start('chat-cut', shown)).last?.free, false)
+
+      // WHY: an intent that cannot be moved is not one another Chat took: starting as if nothing was asked frees an AI Task.
+      const stuck = await writeOrcaChatIntent(stateDir, {
+        account: 'agy:002',
+        prompt: 'stuck',
+        aiTask: true,
+        now,
+      })
+      await chmod(dirname(stuck.path), 0o500)
+      const blocked = await start('chat-stuck', 'stuck')
+      await chmod(dirname(stuck.path), 0o700)
+      assert.deepEqual([blocked.code, await readOrcaChatBinding(stateDir, 'chat-stuck', 'agy')], [1, null])
+      assert.deepEqual((await start('chat-stuck', 'stuck')).last, task)
+
+      // WHY: the launcher's answer can come after the first start failed and the user picked the same Account again.
+      const early = await writeOrcaChatIntent(stateDir, {
+        account: 'agy:002',
+        prompt: 'early',
+        aiTask: true,
+        now,
+      })
+      await start('chat-early', 'early', { refuse: true })
+      const same2 = await sideby(h, ['orca', 'rebind', 'chat-early', 'agy:002', '--yes', '--json'])
+      assert.equal(same2.code, 0, same2.err)
+      await keepChoiceForChat(stateDir, 'chat-early', early.path, { account: 'agy:002', aiTask: true })
+      assert.deepEqual((await start('chat-early', 'early')).last, task)
+      await keepChoiceForChat(stateDir, 'chat-two', early.path, { account: 'agy:002', aiTask: true })
+      assert.equal(await readOrcaChatChoice(stateDir, 'chat-two'), null)
 
       // WHY: of two Chats after one intent, only the one that took it keeps its Account.
       await writeOrcaChatIntent(stateDir, { account: 'agy:002', prompt: 'race', now })

@@ -10,7 +10,12 @@ import { depsFor } from './desktop-app.ts'
 import { ownedFolder, readRegularFile, sha256, writeFileAtomic } from './fs-safe.ts'
 import { findOrcaBin, normalizeOrcaSessionId } from './orca-chat.ts'
 import { accountGeneration, bindOrcaChatIfAbsent, readOrcaChatBinding } from './orca-chat-bindings.ts'
-import { dropOrcaChatChoice, type OrcaChatChoice, writeOrcaChatChoice } from './orca-chat-choice.ts'
+import {
+  dropOrcaChatChoice,
+  type OrcaChatChoice,
+  readOrcaChatChoice,
+  writeOrcaChatChoice,
+} from './orca-chat-choice.ts'
 import {
   type InstalledTerminal,
   installedTerminals,
@@ -371,6 +376,9 @@ export async function claimOrcaChatIntent(
   const { account, aiTask } = first.intent
   if (opts.keep && !(await opts.keep({ account, aiTask }))) return null
   if (await tryClaimIntentFile(first.file, nowMs)) return { account, aiTask }
+  // WHY: an intent that is still there was not taken by another Chat: it could not be moved, and may be an AI Task.
+  if (await lstat(first.file).catch(() => null))
+    throw new Error(`cannot take the launch intent ${first.file}`)
   await opts.lost?.()
   return null
 }
@@ -481,22 +489,24 @@ function parseLaunchOutcome(
 }
 
 /** WHY: once Orca names the Chat, its id says which launch it is for certain; the prompt's hash is only needed before. */
-async function keepChoiceForChat(
+export async function keepChoiceForChat(
   stateDir: string,
   orcaSessionId: string,
   intentPath: string,
   choice: OrcaChatChoice,
 ): Promise<void> {
+  const bound = () => readOrcaChatBinding(stateDir, orcaSessionId, 'agy').catch(() => null)
+  // WHY: the shim drops its guess once a session is accepted. A Chat with an Account and a guess was given that Account by
+  // the user before any start went through, and is still an AI Task.
+  const before = await bound()
+  if (before && !(await readOrcaChatChoice(stateDir, orcaSessionId))) return removeOrcaChatIntent(intentPath)
   try {
     await writeOrcaChatChoice(stateDir, orcaSessionId, choice)
   } catch {
     return
   }
   await removeOrcaChatIntent(intentPath)
-  // WHY: a Chat that started meanwhile has its Account and nothing is left to try again; one the user already gave another
-  // Account never started, and is still an AI Task.
-  if ((await readOrcaChatBinding(stateDir, orcaSessionId, 'agy').catch(() => null)) === choice.account)
-    await dropOrcaChatChoice(stateDir, orcaSessionId)
+  if (!before && (await bound())) await dropOrcaChatChoice(stateDir, orcaSessionId)
 }
 
 export async function launchAgyInOrcaChat(
