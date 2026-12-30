@@ -89,7 +89,7 @@ macOS 上，同样的额度也可以常驻状态栏（`sideby menubar on`）：�
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Adonis0123/sideby/main/docs/assets/menubar-dark.zh-CN.png">
   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Adonis0123/sideby/main/docs/assets/menubar.zh-CN.png">
-  <img alt="sideby macOS 状态栏下拉菜单：顶部状态卡片，下面列出各工具的 5 小时与每周额度条、重置时间，并标出首选账号" src="https://raw.githubusercontent.com/Adonis0123/sideby/main/docs/assets/menubar.zh-CN.png" width="468">
+  <img alt="sideby macOS 状态栏下拉菜单：顶部状态卡片，下面列出各工具的 5 小时与每周额度条、重置时间，并标出首选账号" src="https://raw.githubusercontent.com/Adonis0123/sideby/main/docs/assets/menubar.zh-CN.png" width="513">
 </picture>
 
 <details>
