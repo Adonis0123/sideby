@@ -45,6 +45,11 @@ export function createSync(side) {
     return held?.turn === turn ? held : { turn, n: 0, whole: true }
   }
 
+  /** ADR-0163: how far the tool is, only as sideby said it, and nothing once there is text. `newer`: later than what is held. */
+  function putStage(turn, stage, newer = false) {
+    if (turn.answer) turn.stage = undefined
+    else if (stage && (newer || !turn.stage)) turn.stage = stage
+  }
   function put(turn, ev) {
     const place = placeOf(ev.chat, turn.id)
     const whole = place.whole && ev.n === place.n + 1
@@ -52,6 +57,7 @@ export function createSync(side) {
     const { answer, missed } = applySideProgress(turn.answer ?? '', ev.at, ev.text)
     if (missed || (ev.end && ev.end.length !== answer.length)) return false
     turn.answer = answer
+    putStage(turn, ev.stage, true)
     places.set(ev.chat, { turn: turn.id, n: ev.n, whole })
     if (ev.end) Object.assign(turn, ev.end, { answer })
     return true
@@ -164,10 +170,10 @@ export function createSync(side) {
       side.shell.draw()
       return
     }
-    took(id, got.chat, got.events, before)
+    took(id, got.chat, got.events, before, got)
   }
-  /** ADR-0150: the chat as sideby has it, joined to what is held; `events`: its answer comes piece by piece. `before`: `joinTurns`. */
-  function took(id, now, events, before) {
+  /** ADR-0150: the chat as sideby has it, joined to what is held; `events`: its answer comes piece by piece. `before`: `joinTurns`. `got`: it was read. */
+  function took(id, now, events, before, got) {
     const was = chats.get(id)
     const s = slotOf(id)
     const chat = { ...was, ...now, stale: false, turns: joinTurns(was.turns, now.turns, before) }
@@ -182,6 +188,11 @@ export function createSync(side) {
     s.events = events
     s.unread = null
     s.gap = false
+    if (got) {
+      side.draft.tellBoxed()
+      side.tell('loaded', s, got)
+      side.draft.known(s)
+    }
     const pieces = early.get(id)
     early.delete(id)
     if (last?.status === 'answering' && pieces) {
@@ -255,5 +266,6 @@ export function createSync(side) {
     places,
     writing,
     progress,
+    putStage,
   }
 }

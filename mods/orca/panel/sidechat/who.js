@@ -20,6 +20,7 @@ export function createWho(side) {
       held && !held.failed ? null : side.answerer.readAnswerers(session),
       a && side.answerer.readModels(a),
     ])
+    void ready.then(nameAgain)
     await Promise.race([ready, new Promise((r) => setTimeout(r, MODELS_WAIT_MS))])
     if (!side.now.shown || current() !== s || side.now.open !== was) return
     side.menus.openPop('who', whoRows(), t.who, true)
@@ -37,7 +38,21 @@ export function createWho(side) {
     nameOf(side.answerer.accountOf(ref) ?? { ref, family: ref.split(':')[0] }, model)
   const sayEffort = (effort) => (effort ? (t[effort] ?? t.effortWord[effort] ?? effort) : t.effortDefault)
   const shortEffort = (effort) => t.effortShort[effort] ?? sayEffort(effort)
-  const drawWho = () => side.menus.redraw(whoRows())
+  function drawWho() {
+    side.menus.redraw(whoRows())
+    nameAgain()
+  }
+  let named = null
+  /** WHY: a list of models that has just been read also has the names that the button and the answers show. */
+  function nameAgain() {
+    const s = side.now.shown && !side.now.trouble && current()
+    const a = s && side.answerer.answerer(s)
+    const list = a && models.get(modelsKey(a))
+    if (!list || list === named) return
+    named = list
+    side.composer.drawComposer()
+    side.transcript.drawThread()
+  }
   const whyNot = (a) =>
     ({ 'not-signed-in': t.whyLogin, 'no-safe-way': t.whyTool, 'api-unsupported': t.whyCodexApi })[
       reasonOf(a)

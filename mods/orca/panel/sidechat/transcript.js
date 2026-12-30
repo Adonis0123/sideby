@@ -9,6 +9,9 @@ const SLOW_TOOLS = ['grok', 'agy']
 const NEAR_PX = 4
 const FAR_PX = 48
 const MINUTE = 60
+/** ADR-0163: what is said while no text has come, in the order it can come in. */
+const STAGES = ['sending', 'starting', 'waiting', 'thinking']
+const STAGE_MS = 400
 const toGo = (x) => x.scrollHeight - x.clientHeight - x.scrollTop
 
 export function createTranscript(side) {
@@ -103,18 +106,40 @@ export function createTranscript(side) {
 
   const familyOf = (turn) => side.answerer.accountOf(turn.account)?.family ?? turn.account?.split(':')[0]
   /**
-   * WHY: only what the panel was told: sideby has the question, or it has not yet. Whether the AI is starting or thinking
-   * is in no event, so neither is said.
+   * ADR-0163: only what the panel was told: sideby has the question or not yet, and how far the tool is where sideby says
+   * so. One that says nothing is waited for.
    */
-  function stageOf(s, turn) {
-    if (side.asking.stoppingNow(s)) return t.stopping
+  const stageOf = (turn) => (turn.sending ? 'sending' : STAGES.includes(turn.stage) ? turn.stage : 'waiting')
+  function sayStage(turn, stage) {
     const tool = familyName(familyOf(turn))
-    if (turn.sending) return tool ? fill(t.sendingTo, { tool }) : t.sendingNow
-    return tool ? fill(t.waitingFor, { tool }) : t.waitingNow
+    const [known, any] = {
+      sending: [t.sendingTo, t.sendingNow],
+      starting: [t.startingTool, t.startingNow],
+      waiting: [t.waitingFor, t.waitingNow],
+      thinking: [t.thinkingNow, t.thinkingNow],
+    }[stage]
+    return tool ? fill(known, { tool }) : any
   }
-  function lineOf(s, turn, phase) {
+  /** WHY: each stage can be over at once; its word stays long enough to be read, and then the newest one shows. */
+  function stageWord(v, turn) {
+    const next = stageOf(turn)
+    const now = performance.now()
+    const left = v.stage && turn.stage ? v.stageAt + STAGE_MS - now : 0
+    if (next !== v.stage && left > 0)
+      v.hold ??= setTimeout(() => {
+        v.hold = null
+        v.again?.()
+      }, left)
+    else if (next !== v.stage) Object.assign(v, { stage: next, stageAt: now })
+    return sayStage(turn, v.stage)
+  }
+  function lineOf(s, v, turn, phase) {
     const tool = (turn.excerpt?.running ?? []).join(', ')
-    if (phase === 'reading') return [stageOf(s, turn), tool && fill(t.runningTool, { tool })]
+    if (phase === 'reading')
+      return [
+        side.asking.stoppingNow(s) ? t.stopping : stageWord(v, turn),
+        tool && fill(t.runningTool, { tool }),
+      ]
     if (phase === 'slow') {
       if (side.asking.stoppingNow(s)) return [t.stopping]
       const family = familyOf(turn)
@@ -184,14 +209,29 @@ export function createTranscript(side) {
       ),
     )
     const putLine = () => {
-      const parts = lineOf(s, turn, phase).filter(Boolean)
+      const parts = lineOf(s, v, turn, phase).filter(Boolean)
       const line = parts.join(' · ')
       v.line.hidden = !line
       if (v.said.textContent === line) return
+      const [word, ...more] = parts
       // WHY: in a narrow panel what comes second goes to the next line whole, never its last word alone.
-      v.said.replaceChildren(
-        ...parts.flatMap((x, i) => (i ? [' · ', el('span', { class: 'c-part' }, x)] : [x])),
-      )
+      const rest = more.flatMap((x) => [' · ', el('span', { class: 'c-part' }, x)])
+      if (phase !== 'reading') return v.said.replaceChildren(...parts.slice(0, 1), ...rest)
+      const comes = turn.stage && v.word && v.word !== word ? 'c-now c-now-in' : 'c-now'
+      v.word = word
+      const shown = el('span', null, el('span', { class: comes }, word), rest)
+      // WHY: the words are of different lengths, and what stands beside them must not go up or down with each.
+      const room = STAGES.map((x) => [sayStage(turn, x), ...more].map((y) => el('span', { 'data-fit': y })))
+      const fits = room.map((x) => el('span', { class: 'c-line-fit', 'aria-hidden': 'true' }, x))
+      v.said.replaceChildren(shown, ...fits)
+      const fit = () =>
+        shown.classList.toggle(
+          'c-line-two',
+          more.length > 0 && room.some(([a, b]) => b.offsetTop > a.offsetTop),
+        )
+      fit()
+      // WHY: a question found under way is written before it is on the page; it is measured there before it is seen.
+      if (v.node.isConnected === false) requestAnimationFrame(fit)
     }
     const waits = phase === 'reading' || phase === 'slow'
     // WHY: as in Orca Chat each stage of the wait is also read out; the line under an old question is not.

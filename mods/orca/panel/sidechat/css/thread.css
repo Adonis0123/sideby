@@ -132,6 +132,46 @@
   display: inline-block;
 }
 
+/* ADR-0163: the line has the room of the longest word that can stand in it, so it keeps its height from stage to stage. */
+.c-line > span > span {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+
+.c-line > span:has(> .c-line-fit) {
+  display: grid;
+}
+
+.c-line-fit {
+  visibility: hidden;
+}
+
+.c-line-fit > [data-fit]::before {
+  content: attr(data-fit);
+}
+
+.c-line-fit > [data-fit] + [data-fit] {
+  display: inline-block;
+}
+
+.c-line-fit > [data-fit]:not(:last-child)::after {
+  content: " · ";
+}
+
+.c-line-two > .c-part {
+  display: block;
+}
+
+.c-now-in {
+  animation: c-now-in 120ms ease-out;
+}
+
+@keyframes c-now-in {
+  from {
+    opacity: 0;
+  }
+}
+
 :where(.c-tail) > .c-line {
   margin-top: 16px;
 }

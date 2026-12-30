@@ -1,6 +1,7 @@
 /** WHY: every place a feature can add to, so a feature stands in its own folder and edits no other part; README.md says what each takes. */
 const PLACES = [
   'item',
+  'ask',
   'tray',
   'tool',
   'key',
@@ -13,7 +14,7 @@ const PLACES = [
   'problem',
   'cure',
 ]
-const MOMENTS = ['shown', 'hidden', 'tab', 'typed', 'sent', 'ended']
+const MOMENTS = ['shown', 'hidden', 'opened', 'loaded', 'tab', 'typed', 'boxed', 'sent', 'ended', 'closed']
 
 /** WHY: made anew for each view: one page can hold two, and what one adds must not show in the other. */
 export function createRegistry() {

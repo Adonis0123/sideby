@@ -67,6 +67,11 @@ export function createAsking(side) {
     if (side.draft.sameAsk(side.draft.inBox(s), mine)) {
       mine.typed = side.draft.take(s)
     }
+    // WHY: before anything is waited for: what is stored about the box can change once it is empty.
+    const more = side.all('ask').flatMap((x) => {
+      const value = x.of(s, Boolean(mine.typed))
+      return value === undefined ? [] : [[x.id, value]]
+    })
     side.menus.closePop()
     side.shell.draw()
     // WHY: ADR-0150: what is on screen is only as good as the last read of the accounts; when that failed, or is still
@@ -107,6 +112,7 @@ export function createAsking(side) {
         ...about,
         question,
         ...side.draft.wireOf(items),
+        ...Object.fromEntries(more),
         ...namedChoice(who),
       },
       ASK_MS,
@@ -130,6 +136,7 @@ export function createAsking(side) {
     const chat = chats.get(got.chat.id)
     const turns = chat?.turns ?? []
     const there = turns.some((x) => x.id === got.turn.id)
+    side.sync.putStage(there ? turns.find((x) => x.id === got.turn.id) : got.turn, got.stage)
     chats.set(got.chat.id, {
       ...chat,
       ...got.chat,

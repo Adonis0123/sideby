@@ -33,10 +33,13 @@ export function createPlaces(side) {
     const chat = isDraft(id) ? null : chats.get(id)
     if (chat && (!chat.turns || chat.stale)) void side.sync.load(id)
   }
-  /** `after`: the failed turn that says who answers where this question comes from: the new tab asks nobody else unseen. */
-  function fresh(asks = { question: '' }, now = false, from = null) {
-    const sub = subject()
-    if (!sub) return
+  /** ADR-0163: how a request names the session a side chat is about; nothing while that session is not open here. */
+  function aboutOf(s) {
+    const sub = [...subjects.values()].find((x) => x.tabs.includes(s.id))
+    return sub && { session: sub.session.sessionId, sessionAccount: sub.session.account }
+  }
+  /** WHY: a side chat not asked yet and with nothing in it, a new tab when none is free; it is not brought to the front. */
+  function freeTab(sub) {
     let id = sub.tabs.find(
       (x) =>
         isDraft(x) &&
@@ -50,8 +53,16 @@ export function createPlaces(side) {
       id = `new${++side.now.seq}`
       sub.tabs.push(id)
     }
-    Object.assign(slotOf(id), side.draft.draftOf(asks))
-    if (from) side.answerer.heir(from, slotOf(id))
+    return slotOf(id)
+  }
+  /** `after`: the failed turn that says who answers where this question comes from: the new tab asks nobody else unseen. */
+  function fresh(asks = { question: '' }, now = false, from = null) {
+    const sub = subject()
+    if (!sub) return
+    const s = freeTab(sub)
+    const { id } = s
+    Object.assign(s, side.draft.draftOf(asks))
+    if (from) side.answerer.heir(from, s)
     pick(id)
     if (now) void side.asking.send(id, asks)
   }
@@ -64,6 +75,7 @@ export function createPlaces(side) {
     if (isDraft(id)) {
       for (const k of side.all('item')) for (const x of s?.[k.id] ?? []) k.dropped?.(s, x)
       slots.delete(id)
+      if (s) side.tell('closed', s)
     }
     if (!sub.tabs.length) sub.tabs.push(`new${++side.now.seq}`)
     if (sub.on === id) pick(sub.tabs[Math.min(i, sub.tabs.length - 1)])
@@ -153,7 +165,12 @@ export function createPlaces(side) {
       if (still?.() === false) return offered(session)
       const tabs = there()
       if (!tabs.length) tabs.push(`new${++side.now.seq}`)
-      if (!subjects.has(key)) subjects.set(key, { session, tabs, on: front() ?? tabs[0] })
+      if (!subjects.has(key)) {
+        const sub = { session, tabs, on: front() ?? tabs[0] }
+        subjects.set(key, sub)
+        side.tell('opened', sub, got, was)
+        for (const id of sub.tabs) if (isDraft(id)) side.draft.known(slotOf(id))
+      }
     } else {
       subjects.get(key).session = session
       void side.answerer.readAnswerers(session)
@@ -202,12 +219,9 @@ export function createPlaces(side) {
     side.now.looking = true
     side.shell.draw()
     const mine = turnTo
-    const words = current()?.draft
-    const files = current()?.files
+    const asLeft = side.draft.leftAs(current())
     // WHY: ADR-0150: the box is there again while this is read, so what is typed meanwhile keeps the view here.
-    const still = side.now.at
-      ? () => current()?.draft === words && current()?.files === files && !current()?.sending
-      : undefined
+    const still = side.now.at ? () => asLeft(current()) && !current()?.sending : undefined
     await ask('list', { again: true })
     if (mine !== turnTo) return
     const session = pendingSession
@@ -289,5 +303,20 @@ export function createPlaces(side) {
       if (side.now.shown) void refresh()
     })
   }
-  return { openSubject, pick, close, fresh, again, ended, gone, askAbout, chatsOf, refresh, start, wire }
+  return {
+    openSubject,
+    pick,
+    close,
+    fresh,
+    freeTab,
+    aboutOf,
+    again,
+    ended,
+    gone,
+    askAbout,
+    chatsOf,
+    refresh,
+    start,
+    wire,
+  }
 }

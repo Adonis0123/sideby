@@ -21,6 +21,26 @@ export function createDraft(side) {
   const sameAsk = (a, b) =>
     a.question.trim() === b.question.trim() && kinds().every((k) => idsOf(k, a) === idsOf(k, b))
   const askKey = (asks) => JSON.stringify([asks.question, ...kinds().map((k) => idsOf(k, asks))])
+  const boxKey = (s) => askKey(inBox(s))
+  const emptyKey = () => askKey({ question: '' })
+  /** WHY: what a feature put into a box while it heard `opened` or `loaded` is no change of the user's, so it is not said. */
+  const known = (s) => {
+    s.boxed = boxKey(s)
+  }
+  /** WHY: of every tab: a file can arrive, or a removed chat's words can move, in one that is not in front. */
+  function tellBoxed() {
+    for (const s of [...slots.values()]) {
+      if ((s.boxed ?? emptyKey()) === boxKey(s)) continue
+      known(s)
+      side.tell('boxed', s)
+    }
+  }
+  /** WHY: by what the lists are, not by what is in them: a file that has arrived since is no new one. */
+  const leftAs = (s) => {
+    const was = s && [s.draft, ...kinds().map((k) => s[k.id])]
+    return (now) =>
+      was ? [now?.draft, ...kinds().map((k) => now?.[k.id])].every((x, i) => x === was[i]) : !now
+  }
   const wireOf = (asks) =>
     Object.fromEntries(
       kinds().flatMap((k) => (asks[k.id]?.length ? [[k.id, (k.toWire ?? asIs)(asks[k.id])]] : [])),
@@ -76,10 +96,13 @@ export function createDraft(side) {
     isPicture,
     itemsOf,
     joined,
+    known,
+    leftAs,
     placeholder,
     sameAsk,
     stillIn,
     take,
+    tellBoxed,
     untouched,
     wireOf,
   }

@@ -91,19 +91,45 @@ export function createFiles(side) {
         () => Boolean(x.gone),
       )
       if (x.gone || !got) return
-      Object.assign(x, got, { busy: false })
-      if (x.thumb) thumbs.set(x.id, x.thumb)
-      else if (side.draft.isPicture(x)) loadThumb(x, '')
-      live.textContent = fill(t.fileReady, { name: x.name })
+      arrived(x, got)
     } catch (err) {
-      if (x.gone) return
-      const s = side.draft.holderOf(x)
-      if (!s) return
-      s.files = s.files.filter((y) => y !== x)
       // WHY: a folder, or a file that went away, cannot be read at all; that has no code of sideby's.
-      s.fileError = { name: x.name, ...(err.got ?? { code: 'file-gone' }) }
+      failed(x, err.got ?? { code: 'file-gone' })
     }
+  }
+  function arrived(x, got) {
+    Object.assign(x, got, { busy: false })
+    if (x.thumb) thumbs.set(x.id, x.thumb)
+    else if (side.draft.isPicture(x)) loadThumb(x, '')
+    live.textContent = fill(t.fileReady, { name: x.name })
     side.composer.drawComposer()
+  }
+  function failed(x, got) {
+    const s = x.gone ? null : side.draft.holderOf(x)
+    if (!s) return
+    s.files = s.files.filter((y) => y !== x)
+    s.fileError = { ...got, name: shortName(x) }
+    side.composer.drawComposer()
+  }
+  /** ADR-0163: a file of the session's project by its path, as sideby lists it; false when it cannot be added. */
+  async function addPath(s, path) {
+    // WHY: only a path has a `/` in its name; one kept with a draft is known by that.
+    if (s.files.some((x) => x.path === path || (path.includes('/') && x.name === path))) return true
+    const about = side.places.aboutOf(s)
+    if (!about) return false
+    s.fileError = placesIn(s) < 1 ? { code: 'too-many-files' } : null
+    if (s.fileError) {
+      side.composer.drawComposer()
+      return false
+    }
+    const x = { key: `f${++side.now.seq}`, name: path, path, type: '', part: 0, busy: true }
+    s.files = [...s.files, x]
+    side.composer.drawComposer()
+    const got = await ask('attach', { path, ...about })
+    if (got.ok && x.gone) void ask('attach', { id: got.id, drop: true })
+    else if (got.ok) arrived(x, got.file)
+    else failed(x, got.code === 'file-gone' ? { code: 'file-not-there' } : got)
+    return Boolean(got.ok) && !x.gone
   }
   function dropFile(s, x) {
     x.gone = true
@@ -174,6 +200,10 @@ export function createFiles(side) {
       drawFiles()
     })
   }
+  /** WHY: a picture that comes back with a kept draft has no small one yet; nothing else asks for those of a box. */
+  function loadThumbs(s) {
+    for (const x of s.files) if (x.id && side.draft.isPicture(x) && !thumbOf(x)) loadThumb(x, '')
+  }
   const inSight =
     typeof IntersectionObserver === 'function'
       ? new IntersectionObserver((all) => {
@@ -184,16 +214,18 @@ export function createFiles(side) {
           }
         })
       : null
+  /** ADR-0163: a file of the project is named by its path; there is room for its last part, and the tip says it whole. */
+  const shortName = (x) => x.name.split('/').at(-1)
   const thumbOf = (x) => x.thumb || thumbs.get(x.id)
   function face(x) {
     const src = thumbOf(x)
     return src
-      ? el('img', { class: 'c-file-img', key: 'img', src, alt: x.name, draggable: 'false' })
+      ? el('img', { class: 'c-file-img', key: 'img', src, alt: shortName(x), draggable: 'false' })
       : el(
           'span',
           { class: 'c-file-name', key: 'name' },
           icon(side.draft.isPicture(x) ? 'image' : 'file', 13),
-          el('span', null, x.name),
+          el('span', null, shortName(x)),
         )
   }
   /** ADR-0161: a file of a question that was sent. */
@@ -372,5 +404,5 @@ export function createFiles(side) {
       if (canTake(ev.target)) addFiles(current(), [...ev.dataTransfer.files])
     })
   }
-  return { openAdd, chooseFiles, chooser, wire }
+  return { openAdd, chooseFiles, chooser, addPath, loadThumbs, wire }
 }

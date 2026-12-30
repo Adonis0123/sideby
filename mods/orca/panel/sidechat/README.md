@@ -27,6 +27,7 @@ Keep state inside the function, never at module level: one page can hold two vie
 | Place | What it is | Part |
 | --- | --- | --- |
 | `item` | a kind of thing a question carries beside its words, as `s[id]`, a list | below |
+| `ask` | a field of the request beside the words and the items | `{ id, order, of(s, typed) }`; `id` is the field, and `undefined` sends none. Asked once, when the question is taken from the user; `typed` is true when it is what stood in the box |
 | `tray` | a box above the question field | `{ id, order, at: 'over' \| 'box', node, draw(s, a) }`; `over` is above the frame of the box, `box` (as when left out) in it. `side.kit.fillBox(node, s, about, rows)` redraws and moves it only when `about` changed |
 | `tool` | a control beside Send, or in the line under the box | `{ id, order, at: 'box' \| 'under', node, draw?(s, a) }` |
 | `key` | a key pressed in the question field | `{ id, order, take(ev, s) }`; the first to return `true` has it. Not asked while an input method is composing. Enter sends at 90 |
@@ -42,9 +43,13 @@ Keep state inside the function, never at module level: one page can hold two vie
 | Moment | Said with | When |
 | --- | --- | --- |
 | `shown`, `hidden` | – | the Side chat tab is opened, left |
+| `opened` | `sub, got, was` | the side chats of a session were read for the first time, before they are drawn. `sub` is `{ session, tabs, on }`, `got` the answer of `list`, `was` the tabs of last time (`on` is `''` when one not asked yet was in front) or nothing |
+| `loaded` | `s, got` | a side chat was read (`got` is the answer of `show`), before it is drawn |
 | `tab` | `s` | another side chat is on screen |
 | `typed` | `s` | the user changed the question field |
+| `boxed` | `s` | what is in the box of `s` is not what it was, in words or items, whoever changed it and whichever tab is in front. A question being sent leaves the box empty: `s.sending` is set then, and what was in it comes back if sideby refuses it. What a listener of `opened` or `loaded` puts in is not said |
 | `sent` | `s, turn` | sideby took the question |
+| `closed` | `s` | the user closed a side chat that was not asked yet; its box is gone |
 | `ended` | `chat, turn` | an answer ended, however it did; `turn` is undefined for a chat that was never opened here |
 
 ### `item`
@@ -62,6 +67,13 @@ Keep state inside the function, never at module level: one page can hold two vie
 - `waits(s)`: nothing is asked while it is true
 - `dropped(s, x)`: one that goes with its closed tab
 - `sent(list, s)`: its nodes in a question on screen
+
+### The box
+
+- `side.composer.box.caret()` is `{ from, to }`, the same twice with nothing selected. `side.composer.box.replace(from, to, text)` writes in the question field as the user would, so Undo takes it back, and `s.draft`, `typed` and `boxed` follow by themselves. `side.composer.input` is the field.
+- `side.files.addPath(s, path)` adds a file of the session's project by its path as `files` lists it, with the limit, the chip and the words of an uploaded one. It answers whether the file is there in the end. `side.files.loadThumbs(s)` reads the small pictures of files that came back with a kept draft.
+- `side.draft.inBox(s)` is what stands in the box and `side.draft.wireOf(…)` its items as a request says them. `side.draft.draftOf({ question, quotes, files, … })` is the way back: `Object.assign(s, …)`, only while `side.draft.untouched(s)`, and only for `opened` and `loaded`.
+- `side.places.freeTab(sub)` is an empty side chat of that session, a new tab when there is none. `side.places.aboutOf(s)` is `{ session, sessionAccount }` for a request. `side.draft.homeOf(s)` is where the box of `s` is now, since a removed side chat's words move to another tab; `null` once it is gone.
 
 ### Settings
 

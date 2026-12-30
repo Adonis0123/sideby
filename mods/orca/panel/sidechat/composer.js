@@ -50,6 +50,20 @@ export function createComposer(side) {
     },
     icon('plus', 16),
   )
+  /** WHY: the words of the question for a feature that completes them; `from` and `to` are the same with nothing selected. */
+  const box = {
+    caret: () => ({ from: input.selectionStart, to: input.selectionEnd }),
+    replace(from, to, text) {
+      // WHY: with nothing to take out, `delete` takes the sign before the caret, as the key does.
+      if (from === to && !text) return
+      input.focus({ preventScroll: true })
+      input.setSelectionRange(from, to)
+      // WHY: old as it is, only this way of writing can be undone with the keyboard; the field then says `input` itself.
+      if (document.execCommand(text ? 'insertText' : 'delete', false, text)) return
+      input.setRangeText(text, from, to, 'end')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    },
+  }
   /** WHY: what is pasted, dropped or pressed in another text field of this view is that field's, never the question's. */
   const otherField = (x) =>
     x !== input &&
@@ -104,6 +118,7 @@ export function createComposer(side) {
   }
 
   function drawComposer() {
+    side.draft.tellBoxed()
     const s = current()
     side.shell.foot.hidden = !s || Boolean(side.now.trouble)
     if (side.shell.foot.hidden) return
@@ -194,5 +209,5 @@ export function createComposer(side) {
   const tellWho = (on) => {
     for (const button of [who, whose]) button.setAttribute('aria-expanded', String(on))
   }
-  return { node, drawComposer, input, otherField, takeFocus, plus, tellWho, who, wire }
+  return { node, drawComposer, input, box, otherField, takeFocus, plus, tellWho, who, wire }
 }
