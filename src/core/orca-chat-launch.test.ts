@@ -97,7 +97,7 @@ async function seedAgyWithShim(
             result: {
               accounts: opts.managedActive ? [{ id: 'orca-1' }] : [],
               activeAccountId: opts.managedActive ? 'orca-1' : null,
-              selectedAccountId: null,
+              selectedAccountId: opts.managedActive ? 'orca-1' : null,
               chatAgySignedOut: false,
               chatUsesAgy: true,
             },

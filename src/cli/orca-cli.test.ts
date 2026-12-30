@@ -1100,7 +1100,7 @@ describe('sideby orca CLI, agy-shim, and Doctor (ADR-0096)', () => {
           exitCode: 0,
           stdout: JSON.stringify({
             ok: true,
-            result: { accounts: [{ id: 'x' }], activeAccountId: 'x', selectedAccountId: null },
+            result: { accounts: [{ id: 'x' }], activeAccountId: 'x', selectedAccountId: 'x' },
           }),
         }),
       }
