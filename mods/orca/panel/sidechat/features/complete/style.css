@@ -1,1 +1,224 @@
-/* Classes of this feature start with `f-complete-`. */
+/* Classes of this feature start with `f-complete-`. Sizes and colours are those of the `/` and `@` menus and of a skill in
+   the question field in Orca Chat (Orca 1.4.323). */
+.c-pop-complete {
+  right: var(--c-gutter);
+  left: var(--c-gutter);
+  max-width: none;
+  overflow: hidden;
+  border-color: var(--sb-border);
+  border-radius: var(--c-r-lg);
+  background: var(--orca-popover, var(--c-bg));
+  backdrop-filter: none;
+  box-shadow: 0 10px 24px rgb(0 0 0 / 0.18);
+  transform-origin: bottom center;
+  transition-duration: 150ms;
+}
+
+.c-pop-complete:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+}
+
+.f-complete-list {
+  position: relative;
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 288px;
+  padding: 4px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.f-complete-list.whole {
+  height: 288px;
+}
+
+.f-complete-h {
+  padding: 6px 8px 4px;
+  font-size: var(--c-2xs);
+  font-weight: 600;
+  line-height: 16px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--c-soft);
+}
+
+.f-complete-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--c-r-md);
+  cursor: pointer;
+}
+
+.f-complete-row:hover,
+.f-complete-row.on {
+  background: var(--c-accent);
+  color: var(--orca-accent-foreground, var(--c-text));
+}
+
+.f-complete-row.on {
+  border-color: var(--sb-border);
+}
+
+.f-complete-row:has(> .f-complete-path) + .f-complete-row {
+  margin-top: 2px;
+}
+
+.f-complete-row > :is(svg) {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--c-soft);
+}
+
+.f-complete-words {
+  flex: 1;
+  min-width: 0;
+}
+
+.f-complete-name,
+.f-complete-about {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--c-xs);
+  line-height: 16px;
+}
+
+.f-complete-name {
+  font-family: var(--sb-mono);
+  font-weight: 500;
+}
+
+.f-complete-do {
+  font-size: var(--c-xs);
+  font-weight: 500;
+  line-height: 16px;
+}
+
+.f-complete-about,
+.f-complete-mark,
+.f-complete-dir {
+  color: var(--c-soft);
+}
+
+.f-complete-row:is(:hover, .on) :is(.f-complete-about, .f-complete-mark, .f-complete-dir) {
+  color: inherit;
+}
+
+.f-complete-mark {
+  flex-shrink: 0;
+  padding-top: 2px;
+  font-size: var(--c-2xs);
+  line-height: 12px;
+}
+
+.f-complete-path {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+
+.f-complete-file,
+.f-complete-dir {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.f-complete-file {
+  flex-shrink: 0;
+  max-width: 100%;
+}
+
+/* WHY: the end of a long folder says more than its start, which many files share. */
+.f-complete-dir {
+  direction: rtl;
+}
+
+.f-complete-row:not(:hover, .on) .f-complete-dir {
+  opacity: 0.7;
+}
+
+.f-complete-say {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  font-size: var(--c-xs);
+  line-height: 16px;
+  color: var(--c-soft);
+}
+
+.f-complete-say > .c-spin {
+  flex-shrink: 0;
+}
+
+.f-complete-pill {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+  max-width: 100%;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--sb-border);
+  border-radius: 999px;
+  background: var(--orca-secondary, var(--c-accent));
+  color: var(--c-fg);
+  font-size: var(--c-xs);
+  font-weight: 500;
+  line-height: 16px;
+}
+
+.f-complete-pill > :is(svg) {
+  flex-shrink: 0;
+}
+
+.f-complete-pill-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.f-complete-pill:has(> .f-complete-x) {
+  padding-right: 0;
+}
+
+/* WHY: the room around the pill is the pill's, so the box grows from nothing instead of starting at that room. */
+.f-complete-box {
+  display: flow-root;
+}
+
+.f-complete-box > .f-complete-pill {
+  margin: 4px 4px 6px;
+  max-width: calc(100% - 8px);
+}
+
+.c-q .f-complete-pill {
+  margin-bottom: 6px;
+}
+
+.f-complete-x {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--c-faint);
+  cursor: pointer;
+}
+
+.f-complete-x:hover {
+  color: var(--c-fg);
+}

@@ -1,1 +1,5 @@
 /* Classes of this feature start with `f-drafts-`. */
+.f-drafts-says > .c-note {
+  margin: 0;
+  padding: 2px 8px 4px;
+}
