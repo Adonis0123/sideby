@@ -52,6 +52,16 @@
   color: var(--sb-muted-fg);
 }
 
+.c-state.kept {
+  min-width: 62px;
+  justify-content: flex-end;
+  transition: opacity 150ms var(--c-ease);
+}
+
+.c-state.none {
+  opacity: 0;
+}
+
 .c-state.warn {
   color: var(--sb-warn);
 }
@@ -69,6 +79,13 @@
 @container panel (max-width: 419px) {
   .c-subject-acct {
     display: none;
+  }
+}
+
+/* WHY: this narrow only the dot stands for the word. */
+@container panel (max-width: 262px) {
+  .c-state.kept {
+    min-width: 11px;
   }
 }
 

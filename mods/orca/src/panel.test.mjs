@@ -1288,7 +1288,7 @@ for (const [name, at, kept, chinese, reloads] of [
   })
 
 /** ADR-0150: the Side chat tab on a running session; `replies` answer its requests, `asked` keeps them. */
-async function mountSide(replies, kept, { storage, saves = [], slowMs } = {}) {
+async function mountSide(replies, kept, { storage, saves = [], slowMs, boot } = {}) {
   const base = makeBaseResponses()
   const asked = []
   const chat = { id: 'c1', title: 'why?', session: SIDE_SESSION, status: 'answering' }
@@ -1306,6 +1306,7 @@ async function mountSide(replies, kept, { storage, saves = [], slowMs } = {}) {
   const panel = await mountPanel(
     async (method, params) => {
       if (method === 'prefs.load') return { prefs: await prefs }
+      if (method === 'bootstrap' && boot) return boot
       if (method === 'prefs.save') {
         const next = JSON.parse(JSON.stringify(params.prefs))
         saves.push(next)
@@ -2871,6 +2872,16 @@ test('without a last session nothing is read ahead (ADR-0129)', async () => {
   const front = deferred()
   const side = await mountSide({ front: () => front.promise })
   assert.deepEqual([side.asked(), side.of('front')], [['front'], [{}]])
+})
+
+test('a session is not called ended before the running ones were read (ADR-0129)', async () => {
+  const boot = deferred()
+  const side = await lastSide({ front: () => ({ session: null }) }, { boot: boot.promise })
+  const word = () => side.root.querySelector('.c-state')?.textContent
+  assert.deepEqual([onSide(side).title, word()], ['Mine', ''])
+  boot.resolve(makeBaseResponses().bootstrap)
+  await side.tick()
+  assert.equal(word(), 'Ended')
 })
 
 test('Refresh and a tab opened again leave the side chat the user reads where it is, and only an empty one follows (ADR-0150)', async () => {

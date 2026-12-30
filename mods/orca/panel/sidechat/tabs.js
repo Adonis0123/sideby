@@ -5,7 +5,7 @@ const FADE_PX = 36
 const FOLLOW_MS = 3_000
 
 export function createTabs(side) {
-  const { el, sessions, text: t, morph, familyBadge } = side.host
+  const { el, sessions, sessionsRead, text: t, morph, familyBadge } = side.host
   const { subject, wait, chats, answering, asking, slotOf, calm } = side.state
   const { icon, iconButton } = side.kit
 
@@ -16,15 +16,21 @@ export function createTabs(side) {
   const rowOf = (s) => sessions().find((r) => isRowOf(r, s))
   const stateOf = (s) => {
     const row = rowOf(s)
-    if (!row) return { word: t.endedWord, tone: '' }
+    // WHY: a session that runs has no row either before the first list, or while it cannot be read.
+    if (!row) return { word: sessionsRead(true) ? t.endedWord : '', tone: '' }
     if (row.status === 'busy') return { word: t.working, tone: 'working' }
     if (row.status === 'needs-you') return { word: t.needsYou, tone: 'warn' }
     return { word: '', tone: '' }
   }
 
+  /** WHY: the state of a session can be unknown when it is first drawn; its word then comes into a place kept for it. */
+  let drawn = ''
+  let unsaid = false
   function drawBar() {
     const s = subject()?.session
     const state = s && stateOf(s)
+    if (s && drawn !== side.now.at) unsaid = !sessionsRead(true)
+    drawn = side.now.at
     morph(
       bar,
       el(
@@ -45,10 +51,13 @@ export function createTabs(side) {
             familyBadge(s.family, s.account),
             el('span', { class: 'c-subject-title' }, s.title),
             el('span', { class: 'c-subject-acct' }, s.accountLabel),
-            state.word &&
+            (state.word || unsaid) &&
               el(
                 'span',
-                { class: `c-state ${state.tone}`, title: state.word },
+                {
+                  class: `c-state ${state.tone}${unsaid ? ' kept' : ''}${state.word ? '' : ' none'}`,
+                  title: state.word || null,
+                },
                 state.tone && el('span', { class: `status-dot ${state.tone}` }),
                 el('span', { class: 'c-state-word' }, state.word),
               ),

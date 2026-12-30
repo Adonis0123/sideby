@@ -17514,9 +17514,9 @@ function createPlaces(side2) {
     pendingSession = null;
     return session ? openSubject(session, still, true) : start2();
   }
-  const ended = () => [...new Map([...chats2.values()].map((c) => [keyOf(c.session), c.session])).values()].filter(
+  const ended = () => side2.host.sessionsRead() ? [...new Map([...chats2.values()].map((c) => [keyOf(c.session), c.session])).values()].filter(
     (s) => !side2.tabs.rowOf(s)
-  );
+  ) : [];
   const idle = () => {
     const s = current();
     if (!s) return true;
@@ -18059,8 +18059,8 @@ function createSay(side2) {
 
 // sidechat/sessions.js
 function createSessions(side2) {
-  const { el: el2, text: t, sessions, familyBadge: familyBadge2, morph: morph2 } = side2.host;
-  const { chats: chats2, answering, asking, wait, subject, wide } = side2.state;
+  const { el: el2, text: t, sessions, sessionsRead, familyBadge: familyBadge2, morph: morph2 } = side2.host;
+  const { chats: chats2, answering, asking, wait, subject, wide, calm: calm2 } = side2.state;
   const rail = el2("nav", { class: "c-rail", "aria-label": t.chooseSession });
   const running = () => sessions().filter((s) => !s.sessionId.startsWith("sleeping:")).toSorted((a, b) => (b.status === "busy") - (a.status === "busy"));
   const about = (row) => [...chats2.values()].flatMap((c) => isRowOf(row, c.session) || row === c.session ? [c.id] : []);
@@ -18126,7 +18126,13 @@ function createSessions(side2) {
     side2.menus.openPop("subjects", sessionLists(), t.chooseSession);
   }
   function drawRail() {
-    morph2(rail, el2("nav", { class: "c-rail" }, wide() ? sessionLists() : null));
+    const waits = Boolean(subject()) && !sessionsRead();
+    const waited = rail.firstElementChild?.matches(".c-rail-wait");
+    const rows = waits ? el2("div", { class: "c-rail-wait", key: "wait" }) : sessionLists();
+    morph2(rail, el2("nav", { class: "c-rail" }, wide() ? rows : null));
+    if (waited && !waits && !calm2())
+      for (const x of rail.children)
+        x.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 140, easing: "ease-out" });
     rail.setAttribute("aria-label", t.chooseSession);
   }
   return { drawRail, rail, openSubjects, running, sessionRow, endedRow, sessionLists };
@@ -18587,7 +18593,7 @@ var EDGE_PX = 18;
 var FADE_PX2 = 36;
 var FOLLOW_MS = 3e3;
 function createTabs(side2) {
-  const { el: el2, sessions, text: t, morph: morph2, familyBadge: familyBadge2 } = side2.host;
+  const { el: el2, sessions, sessionsRead, text: t, morph: morph2, familyBadge: familyBadge2 } = side2.host;
   const { subject, wait, chats: chats2, answering, asking, slotOf, calm: calm2 } = side2.state;
   const { icon, iconButton } = side2.kit;
   const bar = el2("div", { class: "c-bar" });
@@ -18596,14 +18602,18 @@ function createTabs(side2) {
   const rowOf = (s) => sessions().find((r) => isRowOf(r, s));
   const stateOf = (s) => {
     const row = rowOf(s);
-    if (!row) return { word: t.endedWord, tone: "" };
+    if (!row) return { word: sessionsRead(true) ? t.endedWord : "", tone: "" };
     if (row.status === "busy") return { word: t.working, tone: "working" };
     if (row.status === "needs-you") return { word: t.needsYou, tone: "warn" };
     return { word: "", tone: "" };
   };
+  let drawn = "";
+  let unsaid = false;
   function drawBar() {
     const s = subject()?.session;
     const state2 = s && stateOf(s);
+    if (s && drawn !== side2.now.at) unsaid = !sessionsRead(true);
+    drawn = side2.now.at;
     morph2(
       bar,
       el2(
@@ -18624,9 +18634,12 @@ ${t.chooseSession}`,
           familyBadge2(s.family, s.account),
           el2("span", { class: "c-subject-title" }, s.title),
           el2("span", { class: "c-subject-acct" }, s.accountLabel),
-          state2.word && el2(
+          (state2.word || unsaid) && el2(
             "span",
-            { class: `c-state ${state2.tone}`, title: state2.word },
+            {
+              class: `c-state ${state2.tone}${unsaid ? " kept" : ""}${state2.word ? "" : " none"}`,
+              title: state2.word || null
+            },
             state2.tone && el2("span", { class: `status-dot ${state2.tone}` }),
             el2("span", { class: "c-state-word" }, state2.word)
           ),
@@ -18810,7 +18823,7 @@ var STAGES = ["sending", "starting", "waiting", "thinking"];
 var STAGE_MS = 400;
 var toGo = (x) => x.scrollHeight - x.clientHeight - x.scrollTop;
 function createTranscript(side2) {
-  const { el: el2, text: t, familyName, morph: morph2, familyBadge: familyBadge2, openHistory, copyText } = side2.host;
+  const { el: el2, text: t, familyName, morph: morph2, familyBadge: familyBadge2, openHistory, copyText, sessionsRead } = side2.host;
   const { subject, current, chats: chats2, calm: calm2, look: look2, ask, over } = side2.state;
   const { icon, iconAct, copyShown, actions: actions2, textButton, commandBox, grow } = side2.kit;
   const thread = el2("div", { class: "c-thread", role: "log", tabindex: "-1", "aria-live": "off" });
@@ -19222,7 +19235,7 @@ function createTranscript(side2) {
       thread._of = null;
       side2.answer.settleAll(side2.now.inView);
       side2.now.inView = null;
-      if (side2.now.trouble || !side2.now.looking)
+      if (side2.now.trouble || !side2.now.looking && sessionsRead())
         thread.replaceChildren(side2.now.trouble ? troubleView() : chooseView());
       else if (thread.firstElementChild !== lookView) thread.replaceChildren(lookView);
       newest.classList.remove("on");
@@ -19802,11 +19815,16 @@ function createWho(side2) {
 }
 
 // sidechat/view.js
-function createSideView({ reading = () => null, openReading = () => {
-}, ...given }) {
+function createSideView({
+  reading = () => null,
+  openReading = () => {
+  },
+  sessionsRead = () => true,
+  ...given
+}) {
   const side2 = {
     ...createRegistry(),
-    host: { ...given, reading, openReading },
+    host: { ...given, reading, openReading, sessionsRead },
     now: {
       at: "",
       shown: false,
@@ -22606,6 +22624,7 @@ var state = {
   },
   meta: { families: [], accounts: [] },
   liveLoaded: false,
+  liveKnown: false,
   refreshing: false,
   setupTried: false,
   history: null,
@@ -23330,6 +23349,8 @@ function buildShell() {
       savePrefs();
     },
     sessions: () => state.snapshot.sessions,
+    // WHY: a list that could not be read says nothing of a session that is not in it.
+    sessionsRead: (well = false) => well ? state.liveKnown : state.liveLoaded,
     openHistory: () => setMode("history"),
     openLink: (href) => {
       if (/^(https?:\/\/|mailto:)/i.test(href)) void orca?.shell?.openExternal?.(href);
@@ -27470,6 +27491,7 @@ function applySnapshot(snapshot, force = false) {
   state.runningIds = running.sort().join();
   rebuildLiveIndex(state.snapshot.sessions);
   state.liveLoaded = true;
+  state.liveKnown ||= !snapshot.error;
   if (ranThen !== state.runningIds && state.mode === "history" && !state.historyLoading && !state.keepLoading)
     reloadClosed();
   renderSetup();
@@ -27834,6 +27856,7 @@ async function init() {
     state.liveLoaded = true;
     renderIndexStrip();
     renderList(true);
+    side.sessionsChanged();
   });
   const listed = state.groupBy === "category" ? loadProjects().then(() => loadHistory(false)) : Promise.all([loadHistory(false), loadProjects()]);
   await Promise.all([bootP, listed]);

@@ -237,9 +237,11 @@ export function createPlaces(side) {
 
   /** ADR-0150: sessions with side chats that no row of the panel stands for now, so they are found from either list. */
   const ended = () =>
-    [...new Map([...chats.values()].map((c) => [keyOf(c.session), c.session])).values()].filter(
-      (s) => !side.tabs.rowOf(s),
-    )
+    side.host.sessionsRead()
+      ? [...new Map([...chats.values()].map((c) => [keyOf(c.session), c.session])).values()].filter(
+          (s) => !side.tabs.rowOf(s),
+        )
+      : []
 
   /** ADR-0150: nothing asked, typed or opened: only then may the view follow the AI in front in Orca by itself. */
   const idle = () => {
