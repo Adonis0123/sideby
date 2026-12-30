@@ -58,3 +58,8 @@ Antigravity CLI takes pictures in `stream-json`, or `agy acp` was tried with eve
 
 - **Decision 5**: a file can also be taken by its path inside the project, with `@` (ADR-0165). It is then known by that path.
 - **Decision 6**: a file never sent goes after a day unless a draft that is kept still names it (ADR-0165).
+
+## Amended 2026-12-31
+
+- **Decision 2**: another Account of the same tool takes along the model and effort the user has chosen; before, picking an Account dropped both without a word. Not where the new one has its own key, belongs to another tool or is known not to have them: the panel then says what changed. A pin without a model still follows the session's.
+- **Decision 7**: a question whose answer the user stopped counts as an earlier one once that answer has text.

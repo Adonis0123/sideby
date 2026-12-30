@@ -62,3 +62,9 @@ The [Agent Skills specification](https://agentskills.io/specification) recommend
 ## Revisit when
 
 A Host can load one named skill without giving it a permission and with the request's beginning unchanged, or Orca gives plugins a list of the workspace's files.
+
+## Amended 2026-12-31
+
+- **Decision 9**: after the first step the panel says "Thinking" again while no step runs and no word has come. The Host has said by then that the step ended, and the line before that looked like a slow command.
+- **Decision 11**: the panel reads the names once the question field first gets the focus, so the model has its name before the list of accounts is opened. It is the same request, asked earlier.
+- The skills are listed as in Orca Chat: those of the project first, then by name. By how often each is called, one that commits and pushes could stand first, where Enter takes it.
