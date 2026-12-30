@@ -50,7 +50,6 @@ export function createComposer(side) {
     },
     icon('plus', 16),
   )
-  input.addEventListener('focus', () => void side.answerer.readAhead())
   /** WHY: the words of the question for a feature that completes them; `from` and `to` are the same with nothing selected. */
   const box = {
     caret: () => ({ from: input.selectionStart, to: input.selectionEnd }),

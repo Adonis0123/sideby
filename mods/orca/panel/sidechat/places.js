@@ -185,6 +185,7 @@ export function createPlaces(side) {
     side.now.at = key
     remember()
     side.shell.draw()
+    void side.answerer.readAhead()
     if (here && side.shell.node.contains(document.activeElement)) return
     if (focus || document.hasFocus()) side.composer.takeFocus()
   }

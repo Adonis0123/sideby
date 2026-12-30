@@ -1573,9 +1573,9 @@ test('a choice is kept when it is made and holds in every tab; one that was not 
   const two = { ...SIDE_ACCOUNTS.accounts[0], ref: 'claude:two', label: 'claude:two' }
   const pin = { account: 'claude:main', model: 'm1', effort: 'high' }
   const efforts = ['low', 'high']
-  const list = (id) => ({ ok: true, efforts, models: [{ id, name: id }] })
+  const list = (id) => ({ ok: true, efforts, models: [{ id, title: `The ${id}` }] })
   const kept = { account: 'claude:two', model: 'm1', effort: 'high' }
-  const ownModel = "It now uses the account's own default model, it was m1."
+  const ownModel = "It now uses the account's own default model, it was The m1."
   for (const [has, sent, said, grok] of [
     ['m1', [kept], '', `${ownModel} Thinking is now Default, it was High.`],
     [
@@ -1585,9 +1585,10 @@ test('a choice is kept when it is made and holds in every tab; one that was not 
       'Thinking is now Default, it was High.',
     ],
   ]) {
+    let read = 0
     const next = await mountSide({
       accounts: () => ({ ...SIDE_ACCOUNTS, follow, pin, accounts: [...SIDE_ACCOUNTS.accounts, two] }),
-      models: () => list(next.of('models').at(-1).account === 'claude:two' ? has : 'm1'),
+      models: () => list(read++ ? has : 'm1'),
     })
     const go = async (word) => {
       const from = next.of('choose').length
@@ -1601,10 +1602,10 @@ test('a choice is kept when it is made and holds in every tab; one that was not 
       const chosen = next.of('choose').map(({ for: _, ...x }) => x)
       return [chosen.slice(from), next.root.querySelector('.c-say').textContent]
     }
-    // WHY: the names are read once the field has the focus, by the one request the list would send, and never twice.
-    for (let i = 0; i < 2; i++) for (const fn of next.input.listeners.get('focus')) fn({})
+    // WHY: the names are read as the Side chat opens, by the one request the list would send, and never twice.
     await next.tick()
     assert.deepEqual(next.of('models'), [{ account: 'claude:main' }])
+    assert.match(next.root.querySelector('.c-who').textContent, /The m1/)
     next.root.querySelector('.c-who').click()
     await next.wait(300)
     assert.equal(next.of('models').length, 1)
@@ -2340,6 +2341,24 @@ test('a yes goes once to the request on screen, which no late read brings back, 
   await side.tick()
   side.root.querySelector('.c-strip .ic-btn').click()
   await side.send('why?')
+  const says = () => side.root.querySelector('.c-steps-head').textContent
+  hear({ type: 'step', step: { ...step, id: 's0', status: 'running' } })
+  await side.wait(600)
+  assert.match(says(), /Working on it/)
+  // WHY: the dwell is on the page's own clock, which the fake timers do not move.
+  const { now } = performance
+  let skew = 0
+  performance.now = () => now.call(performance) + skew
+  try {
+    hear({ type: 'step', step: { ...step, id: 's0', status: 'done' } })
+    await side.wait(200)
+    assert.match(says(), /Working on it/, 'the next step often follows at once')
+    skew = 1000
+    await side.wait(500)
+    assert.match(says(), /Thinking/)
+  } finally {
+    performance.now = now
+  }
   hear({ type: 'step', step: { ...step, status: 'running' } })
   hear({ type: 'ask', ask: want })
   await side.wait(100)
@@ -2419,7 +2438,7 @@ test('a yes goes once to the request on screen, which no late read brings back, 
   assert.match(side.root.querySelector('.c-turn').textContent, /Stopped after 3s/)
   assert.equal(side.root.querySelector('.c-tab.on .c-needs'), null)
   side.root.querySelector('.c-steps-head').click()
-  assert.match(side.root.querySelector('.c-steps').textContent, /Took 1 step.*rm notes\.txt.*Stopped/)
+  assert.match(side.root.querySelector('.c-steps').textContent, /Took 2 steps.*rm notes\.txt.*Stopped/)
   assert.match(side.root.querySelector('.c-tail').textContent, /already done stays done/)
 })
 

@@ -178,6 +178,7 @@ export function createAnswerer(side) {
           if (side.now.shown) {
             side.composer.drawComposer()
             if (side.now.open?.kind === 'who') side.who.drawWho()
+            void readAhead()
           }
           return got.ok ? answerers.get(key) : got
         }),
@@ -200,10 +201,8 @@ export function createAnswerer(side) {
    * one request the list would send.
    */
   async function readAhead() {
-    const session = subject()?.session
-    if (!session) return
-    if (!answerers.has(whosKey(session))) await reads.get(whosKey(session))
-    const a = subject()?.session === session && answerer(current(), session)
+    const session = side.now.shown && subject()?.session
+    const a = session && answerer(current(), session)
     const key = a && modelsKey(a)
     if (!a || models.has(key) || ahead.has(key)) return
     const read = readModels(a).finally(() => ahead.delete(key))
