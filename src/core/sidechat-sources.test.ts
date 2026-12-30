@@ -181,10 +181,11 @@ it("only a skill the session's Host offers its user is read, never through a lin
     await h.write('.claude/skills/big/SKILL.md', skill('x'.repeat(512 * 1024)))
     await h.write('.claude/skills/mine/SKILL.md', skill('Mine.'))
     await h.write('.codex/skills/other/SKILL.md', skill('x'))
+    await h.write('work/demo/.claude/skills/zeta/SKILL.md', skill('x'))
     await mkdir(join(h.home, 'work/demo/.claude/skills/linked'), { recursive: true })
     await symlink(join(h.home, '.claude.json'), join(h.home, 'work/demo/.claude/skills/linked/SKILL.md'))
-    const names = async () => (await sideSessionSkills(rt, about, { live })).skills.map((s) => s.name).sort()
-    assert.deepEqual(await names(), ['big', 'mine'])
+    const names = async () => (await sideSessionSkills(rt, about, { live })).skills.map((s) => s.name)
+    assert.deepEqual(await names(), ['zeta', 'big', 'mine'], "the project's own first, then by name")
     const state = join(rt.paths.stateDir, 'sidechat')
     for (const [name, code] of [
       ['linked', 'skill-unreadable'],

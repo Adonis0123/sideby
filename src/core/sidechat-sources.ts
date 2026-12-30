@@ -7,7 +7,6 @@ import { skillHostOf } from '../families/skill-hosts.ts'
 import type { Runtime } from '../runtime.ts'
 import { UserError } from './errors.ts'
 import { readRegularFile } from './fs-safe.ts'
-import { skillCalls } from './history.ts'
 import { shellQuote } from './leaf-util.ts'
 import { isInside } from './live-sessions-procs.ts'
 import { expandUserPath } from './paths.ts'
@@ -35,7 +34,6 @@ export interface SidePlace {
 export const MAX_SKILLS = 1
 const SKILL_BYTES = 512 * 1024
 const HINT_CHARS = 200
-const CALLS_MS = 300
 
 const fail = (code: string, message: string, command?: string): UserError =>
   Object.assign(new UserError(message, { code }), command ? { command } : {})
@@ -83,30 +81,20 @@ async function offered(rt: Runtime, at: SidePlace): Promise<Offered> {
   }
 }
 
-async function scores(rt: Runtime, names: readonly string[]): Promise<Record<string, { score: number }>> {
-  let timer: NodeJS.Timeout | undefined
-  const late = new Promise<undefined>((resolve) => {
-    timer = setTimeout(() => resolve(undefined), CALLS_MS)
-  })
-  const counted = await Promise.race([skillCalls(rt, names).catch(() => undefined), late])
-  clearTimeout(timer)
-  return counted?.calls ?? {}
-}
-
-/** ADR-0165: the skills to choose from for a question about this session, the ones it calls most first. */
+/**
+ * ADR-0165: the skills to choose from for a question about this session, in Orca Chat's order: the project's own, then by
+ * name.
+ */
 export async function sideSkills(rt: Runtime, at: SidePlace): Promise<SideSkills> {
   const { known, rows } = await offered(rt, at)
-  const used = rows.length
-    ? await scores(
-        rt,
-        rows.map((r) => r.skill.name),
-      )
-    : {}
-  const score = (r: (typeof rows)[number]) => used[r.skill.name]?.score ?? 0
   return {
     known,
     skills: rows
-      .toSorted((a, b) => score(b) - score(a))
+      .toSorted(
+        (a, b) =>
+          Number(b.project) - Number(a.project) ||
+          a.skill.name.localeCompare(b.skill.name, 'en', { sensitivity: 'base' }),
+      )
       .map(({ skill, call, project }) => {
         const hint = [...(skill.hint ?? '')]
         const short = hint.length > HINT_CHARS ? `${hint.slice(0, HINT_CHARS - 1).join('')}…` : skill.hint
