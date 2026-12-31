@@ -2,11 +2,13 @@ import assert from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { it } from 'node:test'
-import { fakeHost, withFakeHome } from '../../testing/index.ts'
+import { fakeHost, readHostLog, withFakeHome } from '../../testing/index.ts'
 import { askSide, getSide, type HostRun, type HostSpawn, keepSide } from '../core/sidechat.ts'
 import { newId, SidechatStore } from '../core/sidechat-store.ts'
 import { createRuntime } from '../runtime.ts'
+import { parseArgs, UsageError } from './args.ts'
 import { checkSchema, runMain, sideby } from './cli-test-helpers.ts'
+import { cmdSidechat } from './sidechat.ts'
 
 const SID = '11111111-2222-4333-8444-555555555555'
 const reply = [
@@ -311,5 +313,63 @@ it('a yes counts only from a person at a terminal, and an answer nobody can be a
       ctrl.abort()
       await done
     }
+  })
+})
+
+it('sidechat ask --wait asks once when the answer before it ended whole, and nothing after one that failed; without it a busy side chat refuses as before (ADR-0169)', async () => {
+  await withFakeHome(async (h) => {
+    await h.write('.claude/settings.json', '{}')
+    await h.write('.claude.json', JSON.stringify({ oauthAccount: { emailAddress: 'me@example.com' } }))
+    const said = { type: 'user', sessionId: SID, cwd: '/work/demo', message: { role: 'user', content: 'go' } }
+    await h.write(`.claude/projects/-work-demo/${SID}.jsonl`, `${JSON.stringify(said)}\n`)
+    await fakeHost(h, 'claude', {
+      onStart: `fs.writeSync(1, ${JSON.stringify(`${reply.map((r) => JSON.stringify(r)).join('\n')}\n`)})`,
+    })
+    const rt = await createRuntime({ env: h.env })
+    // WHY: the answer before it is held here until the command said that it waits, so no order is left to chance.
+    let end = (_code: number) => {}
+    const spawn: HostSpawn = (_run, on) =>
+      new Promise((resolve) => {
+        end = (code) => {
+          if (!code) for (const r of reply) on.line(JSON.stringify(r))
+          resolve({ code, stderr: '' })
+        }
+      })
+    const run = async (argv: string[], then = 0) => {
+      const lines: Record<string, unknown>[] = []
+      const out = (l: string) => {
+        lines.push(checkSchema('sidechat-ask', l))
+        if (lines.at(-1)!.type === 'waiting') end(then)
+      }
+      const args = parseArgs(['ask', ...argv, '--json'], ['json', 'wait'], ['chat'])
+      return { code: await cmdSidechat(args, { out, err: () => {} }, rt), lines }
+    }
+    const hosts = async () => (await readHostLog(h, 'claude')).filter((r) => r.argv).length
+    const one = await askSide(rt, { session: SID, question: 'one' }, () => {}, { spawn, flushMs: 5 })
+    const id = one.chat.id
+    await assert.rejects(run(['--chat', id, 'two']), {
+      code: 'busy',
+      message: 'This side chat is still answering; wait for it, stop it, or start another one',
+    })
+    await assert.rejects(run([SID, 'two', '--wait']), UsageError)
+
+    const two = await run(['--chat', id, '--wait', 'two'])
+    assert.deepEqual(
+      [two.code, two.lines.map((l) => l.type), two.lines[0]!.after, await hosts()],
+      [0, ['waiting', 'start', 'delta', 'end'], one.turn.id, 1],
+    )
+    const turns = async () => (await getSide(rt, id)).turns.map((t) => `${t.question} ${t.status}`)
+    assert.deepEqual(await turns(), ['one done', 'two done'])
+
+    await askSide(rt, { chat: id, question: 'three' }, () => {}, { spawn, flushMs: 5 })
+    await assert.rejects(run(['--chat', id, '--wait', 'four'], 1), { code: 'queue-held' })
+    assert.deepEqual([await turns(), await hosts()], [['one done', 'two done', 'three failed'], 1])
+
+    const five = await run(['--chat', id, '--wait', 'five'])
+    assert.deepEqual(
+      five.lines.map((l) => l.type),
+      ['start', 'delta', 'end'],
+      'nothing to wait for',
+    )
   })
 })

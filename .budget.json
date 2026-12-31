@@ -43,7 +43,7 @@
     }
   },
   "tests": {
-    "total": 993,
+    "total": 994,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/leak-check.test.ts": 1,
@@ -72,7 +72,7 @@
       "src/cli/orca-cli.test.ts": 3,
       "src/cli/remote-control-cli.test.ts": 3,
       "src/cli/resume-handoff.test.ts": 2,
-      "src/cli/sidechat-cli.test.ts": 3,
+      "src/cli/sidechat-cli.test.ts": 4,
       "src/cli/skills-cli.test.ts": 2,
       "src/cli/trust-cli.test.ts": 1,
       "src/cli/unattended-cli.test.ts": 7,
@@ -947,6 +947,12 @@
         "reason": "ADR-0169: a question that waited must start no Host after a stop, a failure or twice, nor in a wider mode than its user saw (permissions); and the file it is kept in beside the box (data write)",
         "from": 991,
         "to": 993
+      },
+      {
+        "date": "2026-12-31",
+        "reason": "ADR-0169: a command that waits must ask once after the answer before it ended whole and start no Host after one that failed (permissions)",
+        "from": 993,
+        "to": 994
       }
     ]
   },

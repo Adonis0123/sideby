@@ -2822,6 +2822,18 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
   ),
   'sidechat-ask': Type.Union(
     [
+      Type.Object(
+        {
+          schemaVersion: Version,
+          type: Type.Literal('waiting'),
+          chat: Str,
+          after: Type.String({ description: 'The question whose answer is waited for.' }),
+        },
+        {
+          description:
+            'Only with --wait, and only when the side chat is still answering: the first line. The question is asked once that answer is done; else the next line is an error and nothing was asked.',
+        },
+      ),
       Type.Object({
         schemaVersion: Version,
         type: Type.Literal('start'),

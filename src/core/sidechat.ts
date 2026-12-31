@@ -3,6 +3,7 @@
 import { execFile } from 'node:child_process'
 import { realpath, rm, stat } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { claudeSays } from '../families/claude/mod.ts'
 import { titleFromText } from '../families/shared/history-text.ts'
@@ -606,6 +607,19 @@ async function pinFor(
   return { a, pin: pin.model && answererOf(a.family)!.effortInModel ? plain : pin }
 }
 
+/** WHY: one place says who answers a question as it was given: for asking it, and for what one that waits was given with. */
+async function whoFor(
+  rt: Runtime,
+  prefs: SidePrefs,
+  source: Service,
+  input: Pick<SideInput, 'account' | 'follow'>,
+) {
+  const named = input.account ? (await rt.resolve(input.account)).ref : undefined
+  const held = input.follow ? undefined : await pinFor(rt, prefs, source)
+  const pin = held && (named ?? held.a.ref) === held.a.ref ? held : undefined
+  return { pin, account: pin?.a ?? (await pickAnswerer(rt, source, named)) }
+}
+
 async function pickAnswerer(rt: Runtime, source: Service, named?: string): Promise<Account> {
   if (named) {
     const a = await rt.resolve(named)
@@ -933,12 +947,9 @@ async function beginSide(
     before?.session.title ||
     titleFromText(record.first ?? record.entries.flatMap((e) => (e.kind === 'user' ? [e.text] : []))[0] ?? '')
   const source = await sourceOf(rt, target.account)
-  const named = input.account ? (await rt.resolve(input.account)).ref : undefined
   const chose = Boolean(input.account || input.model || input.effort)
   const own = await sessionChoice(target.family, target.transcript).catch(() => ({}))
-  const held = input.follow ? undefined : await pinFor(rt, prefs, source)
-  const pin = held && (named ?? held.a.ref) === held.a.ref ? held : undefined
-  const account = pin?.a ?? (await pickAnswerer(rt, source, named))
+  const { pin, account } = await whoFor(rt, prefs, source, input)
   const base = await baseChoice(rt, account, source, own)
   const given = {
     ...(input.model ? { model: input.model } : {}),
@@ -1904,11 +1915,67 @@ const endedWhole = (chat: SideChat | undefined, after: SideAfter): boolean => {
   const last = chat?.turns.at(-1)
   return last?.id === after.turn && last.status === 'done'
 }
-const queueHeld = (id: string) =>
+const queueHeld = (
+  id: string,
+  why = 'The answer this question waited for did not finish, or another question came first',
+) =>
   fail(
     'queue-held',
-    `The answer this question waited for did not finish, or another question came first, so nothing was asked. Look at it with \`sideby sidechat show ${id}\`, then ask again`,
+    `${why}, so nothing was asked. Look at it with \`sideby sidechat show ${id}\`, then ask again`,
   )
+
+export const SIDE_WAIT_MS = 30 * 60_000
+const SIDE_LOOK_MS = 500
+
+export interface SideWaitDeps extends Pick<SideDeps, 'live' | 'procs' | 'signal'> {
+  /** WHY: told once, before the first wait, and only when there is an answer to wait for. */
+  waiting?: (turn: string) => void
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<unknown>
+  now?: () => number
+}
+
+/**
+ * ADR-0169: for a question given to a command while the answer before it is written. Nothing when that side chat is
+ * not answering: it is then asked as any other. Else this call waits, and gives what the question is asked with when
+ * that answer ended whole; after a stop, a failure, another question or 30 minutes it is `queue-held`. It only reads
+ * the side chat's file, twice a second, and ends with its caller: nothing else holds the question or sends it later.
+ * What would answer is looked at before the wait, so the question goes for no other service, with no other tools and in
+ * no wider mode than when it was given.
+ */
+export async function waitSide(
+  rt: Runtime,
+  given: Pick<SideInput, 'account' | 'follow' | 'tools'> & { chat: string },
+  deps: SideWaitDeps = {},
+): Promise<Required<Pick<SideInput, 'after' | 'expect'>> | undefined> {
+  const id = given.chat
+  const chat = await getSide(rt, id)
+  const behind = chat.turns.at(-1)
+  if (behind?.status !== 'answering') return undefined
+  const { target } = await findSide(rt, chat.session.sessionId, chat.session.account, deps)
+  const source = await sourceOf(rt, target.account)
+  const { account } = await whoFor(rt, await store(rt).prefs(), source, given)
+  const place =
+    given.tools && canTools(account, source, target)
+      ? await toolsNow(target)
+      : { can: false, mode: 'default' }
+  deps.waiting?.(behind.id)
+  const nap = deps.sleep ?? ((ms, signal) => sleep(ms, undefined, { signal }).catch(() => {}))
+  const clock = deps.now ?? Date.now
+  const until = clock() + SIDE_WAIT_MS
+  for (;;) {
+    await nap(SIDE_LOOK_MS, deps.signal)
+    if (deps.signal?.aborted) throw queueHeld(id, 'The wait was ended before the answer was')
+    const last = (await getSide(rt, id)).turns.at(-1)
+    if (last?.id !== behind.id || (last.status !== 'done' && last.status !== 'answering')) throw queueHeld(id)
+    if (last.status === 'done')
+      return {
+        after: { turn: behind.id, mode: place.mode },
+        expect: { service: serviceOf(account), tools: place.can },
+      }
+    if (clock() >= until)
+      throw queueHeld(id, 'The answer this question waited for was not done after 30 minutes')
+  }
+}
 
 export async function getSide(rt: Runtime, id: string): Promise<SideChat> {
   const chat = isChatId(id) ? await store(rt).get(id) : undefined

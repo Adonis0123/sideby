@@ -8,6 +8,33 @@
         "schemaVersion",
         "type",
         "chat",
+        "after"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "type": "number",
+          "const": 1
+        },
+        "type": {
+          "type": "string",
+          "const": "waiting"
+        },
+        "chat": {
+          "type": "string"
+        },
+        "after": {
+          "type": "string",
+          "description": "The question whose answer is waited for."
+        }
+      },
+      "description": "Only with --wait, and only when the side chat is still answering: the first line. The question is asked once that answer is done; else the next line is an error and nothing was asked."
+    },
+    {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "type",
+        "chat",
         "turn"
       ],
       "properties": {

@@ -298,7 +298,7 @@ refuses; 2 malformed command line.`,
   sidechat: `sideby sidechat ask <session> "<question>"|- [--account <a>] [--model <m>] [--effort <e>]
                            [--read whole|part] [--quote "<text>"]... [--file <path>]... [--skill <name>]
                            [--follow] [--session-account <a>] [--tools] [--json]
-       sideby sidechat ask --chat <chat> "<question>"|-
+       sideby sidechat ask --chat <chat> [--wait] "<question>"|-
        sideby sidechat list [--session <session>] | show <chat> | stop <chat> [--turn <id>]
        sideby sidechat reply <chat> [--yes | --no]
        sideby sidechat remove <chat> [--rev <n>] [--yes]
@@ -327,6 +327,10 @@ that one cannot answer. When none can, sideby picks nobody; \`accounts\` lists t
 a question; --follow goes back to the session's own. An account of another service is used only when named. Claude Code, Codex subscriptions, Grok Build and Antigravity CLI can answer; any session sideby
 can read can be asked about. When another tool answers, its vendor gets the excerpt; things shaped like keys are
 taken out first.
+ask --chat asks on in a side chat. While that side chat is still answering it is refused; with --wait the command
+waits instead, for up to 30 minutes, and asks once when that answer is done. After a stop, a failure or another
+question nothing is asked (exit 1). Waiting starts no model: the command looks at a local file twice a second, and
+Ctrl-C ends it with nothing asked. With --json the first line is then {"type": "waiting", "chat", "after"}.
 stop --turn <id> stops only that question.
 --read whole answers from the whole conversation, by a copy of the session that leaves no trace in it: only for Claude
 Code, with the session's own account and model, while its prompt cache is fresh. Anything else, and --read part, answers
@@ -1001,7 +1005,7 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
   // ADR-0134: `--lang` here and on `sessions copy` is taken and ignored, so a script that passes it still works.
   send: { flags: ['json'], valued: ['image', 'lang'] },
   sidechat: {
-    flags: ['json', 'yes', 'no', 'clear', 'again', 'follow', 'tools'],
+    flags: ['json', 'yes', 'no', 'clear', 'again', 'follow', 'tools', 'wait'],
     valued: [
       'chat',
       'account',
