@@ -2,7 +2,7 @@ import { fill, isDraft, namedChoice } from '../../rules.js'
 import { MAX_QUESTION, settle } from './when.js'
 
 /**
- * ADR-0170: while an answer is written, one more question can be given. It waits above the box and goes once, when that
+ * ADR-0171: while an answer is written, one more question can be given. It waits above the box and goes once, when that
  * answer ended whole. Its user submitted it; the end of the answer only says when it goes. Whatever else happens, a stop,
  * a failure, a reload, a refusal, it stays in sight and goes only when its user presses Send on it.
  *
@@ -27,7 +27,7 @@ export default function queue(side) {
   const done = new Set()
   /** WHY: Edit moved a card's words into the box; what sideby keeps of it goes only once the box is kept, or was sent. */
   const edits = new Map()
-  // ADR-0170: a sideby from before this says nothing of it in its list; Enter then does what it always did.
+  // ADR-0171: a sideby from before this says nothing of it in its list; Enter then does what it always did.
   let can = false
   /** WHY: the one request that may say `after`: set and taken back around the call that makes it, never across a wait. */
   let armed = null
@@ -62,7 +62,7 @@ export default function queue(side) {
     redraw()
   }
   /**
-   * ADR-0170: sideby is asked to keep the question, with how an ask would say who answers, so that it reads that itself
+   * ADR-0171: sideby is asked to keep the question, with how an ask would say who answers, so that it reads that itself
    * and now. Its answer says whether it keeps it (`kept`) and whether it may go by itself (`armed`).
    */
   function keep(s, id, asks, a, replaces) {
@@ -158,7 +158,7 @@ export default function queue(side) {
   }
 
   /**
-   * ADR-0170: the one place a waiting question leaves from. `after`: it goes by itself, so sideby is told which answer
+   * ADR-0171: the one place a waiting question leaves from. `after`: it goes by itself, so sideby is told which answer
    * it waited for and judges that again, from what it kept itself; without it the user pressed Send. Either way the
    * request names the id, and sideby takes it only while it still keeps that one.
    */
@@ -356,7 +356,7 @@ export default function queue(side) {
     id: 'queue',
     order: 80,
     take(ev, s) {
-      // WHY: ADR-0170: only a press made for it, by a key that went down now; any other Enter is the Send key's.
+      // WHY: ADR-0171: only a press made for it, by a key that went down now; any other Enter is the Send key's.
       if (ev.key !== 'Enter' || ev.shiftKey || ev.repeat || !s) return false
       if (!sendable(s, side.answerer.answerer(s)) || !stands(s)) return false
       ev.preventDefault()

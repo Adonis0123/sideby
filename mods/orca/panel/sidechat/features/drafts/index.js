@@ -90,7 +90,7 @@ export default function drafts(side) {
     for (const d of records.values()) void put(d, true)
   }
   /**
-   * ADR-0170: sideby is asked, now, to keep what this box holds, and has answered that it does. What it was asked
+   * ADR-0171: sideby is asked, now, to keep what this box holds, and has answered that it does. What it was asked
    * before says nothing here: another page may have put its own words there since.
    */
   side.add('keeper', {

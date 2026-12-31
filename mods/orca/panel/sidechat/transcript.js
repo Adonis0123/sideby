@@ -471,18 +471,20 @@ export function createTranscript(side) {
 
   function chooseView() {
     const rows = side.sessions.running()
+    const unsure = side.now.offer?.unsure
     return el(
       'div',
       { class: rows.length || side.places.ended().length ? 'c-choose' : 'c-empty', key: 'choose' },
       rows.length
         ? [
-            el('div', { class: 'state-title' }, t.chooseSession),
+            el('div', { class: 'state-title' }, unsure ? t.unsureTitle : t.chooseSession),
+            unsure && el('p', { class: 'state-desc' }, t.unsureText),
             el('div', { class: 'c-list' }, rows.map(side.sessions.sessionRow)),
           ]
         : [
             emptyMark(),
-            el('div', { class: 'state-title' }, t.noSessionTitle),
-            el('p', { class: 'state-desc' }, t.noSessionText),
+            el('div', { class: 'state-title' }, unsure ? t.unsureTitle : t.noSessionTitle),
+            el('p', { class: 'state-desc' }, unsure ? t.unsureText : t.noSessionText),
             el('button', { class: 'btn btn-primary', type: 'button', onclick: openHistory }, t.openHistory),
           ],
       side.places.ended().length > 0 &&

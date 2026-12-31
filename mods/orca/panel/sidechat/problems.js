@@ -140,7 +140,7 @@ export function createProblems(side) {
     }
     const code = err.kind === 'any' ? err.code : err.kind
     return (CURES[code] ?? side.get('problem', code)?.cures ?? CURES.any).flatMap((name) => {
-      // WHY: ADR-0170: a question that waited is not in the box; its card above the box edits it.
+      // WHY: ADR-0171: a question that waited is not in the box; its card above the box edits it.
       if (err.quiet && name === 'edit') return []
       const got = (cure[name] ?? (() => side.get('cure', name)?.make(s, err)))()
       return got ? [{ name, label: got[0], run: got[1] }] : []

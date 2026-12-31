@@ -142,12 +142,12 @@ const session = (id, family, more) => ({
   ...more,
 })
 const GONE = 2 ** 30
-async function mount({ sessions, agent, agents = [], tab, side, onBridgeEvent, retryBridge }) {
+async function mount({ sessions, agent, agents = [], tab, side, onBridgeEvent, retryBridge, chats }) {
   let list = sessions
   main.setWorkerDepsForTest({
-    readSessions: async () => ({ sessions: list, error: null }),
+    readSessions: async () => (typeof list === 'function' ? list() : { sessions: list, error: null }),
     readOrcaCliAgents: async () => [],
-    readOrcaChats: async () => null,
+    readOrcaChats: async () => (await chats?.()) ?? null,
     readTabs: async () => ({
       worktree: 'repo::/repo/one',
       activeTabId: 't',
@@ -184,6 +184,7 @@ async function mount({ sessions, agent, agents = [], tab, side, onBridgeEvent, r
   await worker.request('sessions.list')
   return {
     front: async () => (await worker.request('sidechat.front')).session?.sessionId,
+    whole: () => worker.request('sidechat.front'),
     soon: () => worker.request('sidechat.front', { soon: true }),
     now: (l) => (list = l),
   }
@@ -212,7 +213,7 @@ test('the session in front runs there, is of the AI Orca names and is the only o
 test('only a tab whose AI was looked for in vain is answered at once, until a session stands for it (ADR-0129)', async () => {
   const claude = session('c', 'claude')
   const { soon, front, now } = await mount({ sessions: [], agent: 'claude' })
-  const nobody = { session: null }
+  const nobody = { session: null, unsure: true }
   assert.deepEqual(await soon(), nobody)
   now([claude])
   assert.deepEqual(await soon(), { ...nobody, again: true })
@@ -258,8 +259,90 @@ test('a Chat in front is a session that runs there, of the AI Orca names', async
   const own = await mount({ sessions: [codex, claude], tab: named })
   assert.equal(await own.front(), 'c')
   await worker.deactivate()
-  const ended = await mount({ sessions: [codex, { ...claude, pid: GONE }], tab: named })
-  assert.equal(await ended.front(), undefined)
+
+  // ADR-0150: Orca ends the program of a Chat that sat idle and keeps the Chat open, under the id Orca gave it.
+  const idle = session('host-id', 'claude', { orcaSessionId: 'c', title: 'Cart' })
+  const ended = async (sessions, tab, later = []) => {
+    await worker.deactivate()
+    const side = await mount({ sessions, tab })
+    side.now(later)
+    await worker.request('sessions.refresh')
+    const [first, again] = [await side.whole(), await side.soon()]
+    assert.deepEqual(first.session, again.session, 'the quick answer names the same one')
+    assert.equal(first.unsure, again.unsure)
+    return [first.session?.sessionId, first.session?.title, first.unsure]
+  }
+  const unsure = [undefined, undefined, true]
+  assert.deepEqual(await ended([codex, idle], named, [codex]), ['host-id', 'Cart', undefined])
+  assert.deepEqual(await ended([idle], named, [{ ...idle, pid: GONE }]), ['host-id', 'Cart', undefined])
+  assert.deepEqual(await ended([codex], named, [codex]), unsure, 'never seen running here')
+  assert.deepEqual(await ended([idle], { ...named, agent: 'codex' }), unsure, 'another AI than Orca names')
+  assert.deepEqual(await ended([idle, { ...idle, sessionId: 'cleared' }], named), unsure, 'two of one Chat')
+  assert.deepEqual(await ended([idle, { ...idle, account: 'claude:work' }], named), unsure, 'two accounts')
+  assert.deepEqual(await ended([{ ...idle, guessed: true }], named), unsure)
+
+  // WHY: Orca still names the session of a terminal whose AI has ended, and no AI there any more.
+  const was = (id) => ({ agentStatus: { state: 'done', providerSession: { key: 'session_id', id } } })
+  const over = { ...idle, pid: GONE }
+  const other = session('p', 'pi', { orcaTerminal: 'term_a' })
+  assert.deepEqual(await ended([over], was('host-id')), ['host-id', 'Cart', undefined])
+  assert.deepEqual(await ended([over], was('other')), [undefined, undefined, undefined])
+  assert.deepEqual(await ended([over, other], was('host-id'), [other]), unsure, 'another AI runs there now')
+  assert.deepEqual(await ended([over], {}), [undefined, undefined, undefined], 'a plain terminal')
+  assert.deepEqual(
+    await ended([over], was('c')),
+    [undefined, undefined, undefined],
+    'the id of a Chat of Orca',
+  )
+  const there = { ...idle, account: 'claude:work', orcaTerminal: 'term_b' }
+  assert.deepEqual(
+    await ended([there, { ...idle, orcaTerminal: 'term_a' }], was('host-id'), [there]),
+    [undefined, undefined, undefined],
+    'the same id still runs in another place, for another Account',
+  )
+  // WHY: the Chat runs again, for another Account, before the next listing: a quick answer does not name the one before.
+  await worker.deactivate()
+  const woke = await mount({ sessions: [idle], tab: named })
+  woke.now([])
+  await worker.request('sessions.refresh')
+  assert.equal((await woke.whole()).session.account, 'claude:main')
+  woke.now([{ ...idle, account: 'claude:work' }])
+  assert.equal((await woke.soon()).session.account, 'claude:work')
+  // WHY: neither a listing that failed nor one read before this look says that the Chat does not run by now.
+  const listing = (sessions, error = null) => ({ sessions, error })
+  await worker.deactivate()
+  const late = await mount({ sessions: [idle], tab: named })
+  late.now([])
+  await worker.request('sessions.refresh')
+  assert.equal((await late.whole()).session.account, 'claude:main')
+  late.now(() => listing([], 'failed'))
+  assert.deepEqual(await late.whole(), { session: null, unsure: true })
+  let read
+  late.now(() => new Promise((r) => (read = () => r(listing([])))))
+  const before = worker.request('sessions.refresh')
+  await new Promise((r) => setImmediate(r))
+  const looked = late.soon()
+  await new Promise((r) => setImmediate(r))
+  late.now([{ ...idle, account: 'claude:work' }])
+  read()
+  await before
+  assert.equal((await looked).session.account, 'claude:work')
+  // WHY: the listing under way saw the Chat for the first time, and its program has ended since.
+  await worker.deactivate()
+  let hold
+  const first = await mount({ sessions: [], tab: named, chats: () => hold?.promise })
+  await first.whole()
+  hold = Promise.withResolvers()
+  first.now([{ ...idle, pid: GONE }])
+  const seen = worker.request('sessions.refresh')
+  await new Promise((r) => setImmediate(r))
+  const asked = first.soon()
+  await new Promise((r) => setImmediate(r))
+  hold.resolve(null)
+  await seen
+  assert.deepEqual(await asked, { session: null, unsure: true })
+  assert.equal((await first.whole()).session.account, 'claude:main')
+  assert.deepEqual(await ended([idle], { type: 'editor' }), [undefined, undefined, undefined])
 })
 
 test('the end of an old bridge leaves the answers of the new one alone', async () => {
@@ -333,7 +416,7 @@ test('what a question and a refusal carry goes through the worker whole', async 
     files,
     skills: [{ name: 'plan' }],
     draft: '0123456789abcdef',
-    // ADR-0170: without them sideby would take a question that waited as one asked just now, and not judge it.
+    // ADR-0171: without them sideby would take a question that waited as one asked just now, and not judge it.
     after: { turn: 't1' },
     queued: 'fedcba9876543210',
   }
@@ -363,7 +446,7 @@ test('what a question and a refusal carry goes through the worker whole', async 
       'draft',
       {
         ...{ chat: 'c1', session: 's', sessionAccount: 'claude:work', question: 'and then?' },
-        // ADR-0170: its id, the one it takes the place of, and how an ask would say who answers, so that sideby reads that itself.
+        // ADR-0171: its id, the one it takes the place of, and how an ask would say who answers, so that sideby reads that itself.
         ...{
           next: true,
           queued: 'fedcba9876543210',

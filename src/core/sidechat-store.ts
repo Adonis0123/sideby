@@ -27,7 +27,7 @@
 //    `drafts/<id>.lock`, and a chat's only while that chat is there, looked at in the same hold; `remove` takes it once
 //    the chat's file is gone, so none is left behind. That lock may be taken inside a chat's, never the other way round.
 //    One that cannot be read is an error, nothing is written over it, and files still waiting to be sent stay.
-//    ADR-0170: `drafts/<id>.next.json` is the question that waits for the answer before it, under the same lock and
+//    ADR-0171: `drafts/<id>.next.json` is the question that waits for the answer before it, under the same lock and
 //    with the same rules. Nothing that finds one sends it: only the page or command it was given to does.
 import { randomBytes } from 'node:crypto'
 import { lstat, readdir, rm, stat, writeFile } from 'node:fs/promises'
@@ -138,9 +138,9 @@ export interface SideTurn {
   stepsLeftOut?: number
   /** ADR-0163: only while it is answering and waits for the user; never in the chat's own file. */
   ask?: SideAsk
-  /** ADR-0170: a stop was taken for this turn before its end was published; no question that waited goes behind it. */
+  /** ADR-0171: a stop was taken for this turn before its end was published; no question that waited goes behind it. */
   stopAsked?: true
-  /** ADR-0170: the question that waited which this turn was asked from, by the id its page gave it. */
+  /** ADR-0171: the question that waited which this turn was asked from, by the id its page gave it. */
   queued?: string
   error?: {
     code: string
@@ -621,7 +621,7 @@ export class SidechatStore {
   }
 
   /**
-   * WHY: ADR-0150: `failed` is the error when the answer could not be saved; the live file is then kept. ADR-0170: `turn`
+   * WHY: ADR-0150: `failed` is the error when the answer could not be saved; the live file is then kept. ADR-0171: `turn`
    * is the end as it was published. A stop is taken under the chat's lock and only while the turn is answered, so the
    * hold that publishes the end knows of every stop that was taken, however the Host ended. A stop once seen stays
    * seen, and a look that fails counts as one: in doubt nothing goes behind this answer by itself.
@@ -666,7 +666,7 @@ export class SidechatStore {
     return { turn: end(), failed }
   }
 
-  /** ADR-0170: whether a stop was taken for `turn`: its mark while the end is being published, the saved turn after. */
+  /** ADR-0171: whether a stop was taken for `turn`: its mark while the end is being published, the saved turn after. */
   async stopTaken(id: string, turn: string): Promise<boolean> {
     const dir = await this.folder('chats', false)
     if (!dir) return true
@@ -951,7 +951,7 @@ export class SidechatStore {
   }
 
   /**
-   * ADR-0165: false when its chat is gone, and then nothing is written. ADR-0170: `next`: the question that waits. One
+   * ADR-0165: false when its chat is gone, and then nothing is written. ADR-0171: `next`: the question that waits. One
    * waits at a time: `other` when another one, with another id, is kept already, and then nothing is written either.
    * `replaces`: the id of the one this was edited from, which it takes the place of in the same hold.
    */
@@ -969,7 +969,7 @@ export class SidechatStore {
     return Boolean(saved)
   }
 
-  /** ADR-0170: `queued`: only the question that waits with this id goes; one kept before ids has none and goes too. */
+  /** ADR-0171: `queued`: only the question that waits with this id goes; one kept before ids has none and goes too. */
   clearDraft(id: string, next = false, queued?: string): Promise<void> {
     return this.dropDraft(
       id,
@@ -981,12 +981,12 @@ export class SidechatStore {
     )
   }
 
-  /** ADR-0170: the question that waits for `chat`, when sideby still keeps it. */
+  /** ADR-0171: the question that waits for `chat`, when sideby still keeps it. */
   next(chat: string): Promise<StoredDraft | undefined> {
     return new SideDrafts(this.stateDir).shown(chat, true)
   }
 
-  /** ADR-0170: the waiting question that was taken waits no more: the one with this id, and no other. */
+  /** ADR-0171: the waiting question that was taken waits no more: the one with this id, and no other. */
   takeNext(chat: string, queued: string): Promise<void> {
     return this.dropDraft(chat, async (d) => (await d.get(chat, true))?.queued === queued, true)
   }

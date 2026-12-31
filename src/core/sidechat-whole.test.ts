@@ -1439,7 +1439,7 @@ it('what an answer with tools started ends with it, also when sideby itself is k
   assert.deepEqual(alive(), [])
 })
 
-it('a question that waited is taken once, only behind the newest answer that ended whole, and in no wider mode than its user saw (ADR-0170)', async () => {
+it('a question that waited is taken once, only behind the newest answer that ended whole, and in no wider mode than its user saw (ADR-0171)', async () => {
   await withFakeHome(async (h) => {
     const t = await withTools(h, 'bypassPermissions')
     const ok = () => t.tell(starts('m'), says('ok'), ends(50_000))

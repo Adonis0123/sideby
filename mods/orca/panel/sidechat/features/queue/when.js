@@ -1,10 +1,10 @@
-/** ADR-0170: a question waits for at most this long; nothing counts it down, it is looked at when the answer ends. */
+/** ADR-0171: a question waits for at most this long; nothing counts it down, it is looked at when the answer ends. */
 export const WAIT_MS = 30 * 60_000
 /** WHY: as in sideby, which refuses a longer question; looked at here so that one is never made to wait for a refusal. */
 export const MAX_QUESTION = 8_000
 
 /**
- * ADR-0170: what a question that waits does when its page learns how its side chat stands. `card`: `behind` the turn it
+ * ADR-0171: what a question that waits does when its page learns how its side chat stands. `card`: `behind` the turn it
  * waits for, `at` when it was submitted, `account`, `service` and `tools` of who answers as its user saw them, `held` why it
  * does not go by itself any more, `going` it is on its way. `now`: the newest turn of the side chat as sideby said it,
  * whether its tab is open, whether another question is on its way, who would answer, the time.

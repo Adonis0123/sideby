@@ -1211,6 +1211,10 @@ var SIDE_TEXT = {
     noSessionText: "Start one in Orca, or open a past session in History and start a side chat there.",
     frontNow: "You are now in “{title}”",
     frontGo: "Open side chat",
+    frontUnsure: "sideby cannot tell which session is in front. You are asking about “{title}”.",
+    frontPick: "Choose session",
+    unsureTitle: "sideby does not know the session in front yet",
+    unsureText: "Send a message in it, then press Refresh sessions above. You can also choose another session, or open this one in History.",
     runningTool: "It is running {tool} now",
     ranTool: "It was running {tool} when you asked",
     startingTool: "Starting {tool}…",
@@ -1523,6 +1527,10 @@ var SIDE_TEXT = {
     noSessionText: "在 Orca 里启动一个，或在「历史」里打开以前的会话，再开侧聊。",
     frontNow: "你现在在「{title}」",
     frontGo: "打开侧聊",
+    frontUnsure: "sideby 认不出前面是哪个会话。你现在问的是「{title}」。",
+    frontPick: "选会话",
+    unsureTitle: "sideby 还不认识前面这个会话",
+    unsureText: "在里面发一条消息，再点上面的「刷新会话」。也可以另选一个会话，或在「历史」里打开它。",
     runningTool: "它正在运行 {tool}",
     ranTool: "你问的时候它在运行 {tool}",
     startingTool: "正在启动 {tool}…",
@@ -17919,11 +17927,11 @@ function createPlaces(side2) {
   }
   const chatsOf = (key) => [...chats2.values()].filter((c) => keyOf(c.session) === key).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   let turnTo = 0;
-  async function openSubject(session, still, focus = !still) {
+  async function openSubject(session, still, focus = !still, offer = null) {
     const key = keyOf(session);
     const mine = ++turnTo;
     const here = key === side2.now.at;
-    side2.now.offer = null;
+    side2.now.offer = offer;
     if (!here || side2.now.open?.kind === "subjects") side2.menus.closePop();
     if (!subjects.has(key)) {
       void side2.answerer.readAnswerers(session);
@@ -17932,7 +17940,7 @@ function createPlaces(side2) {
       if (still?.() === false) return offered(session);
       if (!got.ok) {
         side2.now.trouble = FIX[got.code] ? got.code : "lost";
-        pendingSession = session;
+        pending = { session, offer };
         side2.now.looking = false;
         side2.shell.draw();
         return;
@@ -17963,7 +17971,7 @@ function createPlaces(side2) {
       void refresh(key);
     }
     side2.now.trouble = null;
-    pendingSession = null;
+    pending = null;
     side2.now.looking = false;
     if (!here) side2.menus.dropPop();
     side2.now.at = key;
@@ -17997,7 +18005,7 @@ function createPlaces(side2) {
     tellBadge();
     side2.shell.draw();
   }
-  let pendingSession = null;
+  let pending = null;
   async function again() {
     side2.now.trouble = null;
     side2.now.looking = true;
@@ -18007,9 +18015,9 @@ function createPlaces(side2) {
     const still = side2.now.at ? () => asLeft(current()) && !current()?.sending : void 0;
     await ask("list", { again: true });
     if (mine !== turnTo) return;
-    const session = pendingSession;
-    pendingSession = null;
-    return session ? openSubject(session, still, true) : start2();
+    const was = pending;
+    pending = null;
+    return was ? openSubject(was.session, still, true, was.offer) : start2();
   }
   const ended = () => side2.host.sessionsRead() ? [...new Map([...chats2.values()].map((c) => [keyOf(c.session), c.session])).values()].filter(
     (s) => !side2.tabs.rowOf(s)
@@ -18024,10 +18032,10 @@ function createPlaces(side2) {
     const [last, was] = !side2.now.at && Object.entries(kept().tabs).at(-1) || [];
     const early = last && readAhead(last, was);
     try {
-      const { session } = await ask("front", early ? { soon: true } : {});
+      const { session, unsure } = await ask("front", early ? { soon: true } : {});
       if (mine !== turnTo) return;
       if (session && keyOf(session) !== last) ahead.clear();
-      await open(session, last);
+      await open(session, last, unsure ? { unsure } : null);
     } finally {
       ahead.clear();
     }
@@ -18042,11 +18050,11 @@ function createPlaces(side2) {
     if (chat) ahead.set(`show ${chat}`, ask("show", { chat }));
     return chat;
   }
-  async function open(session, last) {
+  async function open(session, last, unsure) {
     if (session && keyOf(session) === side2.now.at) return openSubject(session);
     if (session && idle()) return openSubject(session, idle, true);
     if (side2.now.at) {
-      side2.now.offer = session ?? null;
+      side2.now.offer = session ?? unsure;
       side2.now.trouble = null;
       side2.now.looking = false;
       void side2.answerer.readAnswerers(subject().session);
@@ -18059,20 +18067,31 @@ function createPlaces(side2) {
     const got = await side2.sync.readEnded();
     if (mine !== turnTo) return;
     const before = got.chats?.find((c) => keyOf(c.session) === last)?.session;
-    if (before) return openSubject(before);
+    if (before) return openSubject(before, void 0, true, unsure);
+    side2.now.offer = unsure;
     side2.now.looking = false;
     if (!got.ok) side2.now.trouble = FIX[got.code] ? got.code : "lost";
     side2.shell.draw();
   }
   let lookedAt = 0;
+  let looks = 0;
+  let answered = 0;
   async function comes() {
     if (!side2.now.shown || !side2.now.at || Date.now() - lookedAt < FRONT_QUIET_MS) return;
     lookedAt = Date.now();
     const mine = turnTo;
-    const { session } = await ask("front", {});
+    if (looks !== answered && side2.now.offer) {
+      side2.now.offer = { unsure: true };
+      side2.tabs.drawOffer();
+    }
+    const look2 = ++looks;
+    const { session, unsure, ok: ok3 } = await ask("front", {});
+    if (look2 !== looks) return;
+    answered = look2;
     lookedAt = Date.now();
-    if (!side2.now.shown || !session || mine !== turnTo) return;
-    if (keyOf(session) === side2.now.at) side2.now.offer = null;
+    if (!side2.now.shown || ok3 === false || mine !== turnTo) return;
+    if (!session) side2.now.offer &&= unsure ? { unsure } : null;
+    else if (keyOf(session) === side2.now.at) side2.now.offer = null;
     else if (idle()) return openSubject(session, idle);
     else side2.now.offer = session;
     side2.tabs.drawOffer();
@@ -18558,7 +18577,7 @@ function createSay(side2) {
 
 // sidechat/sessions.js
 function createSessions(side2) {
-  const { el: el2, text: t, sessions, sessionsRead, familyBadge: familyBadge2, morph: morph2 } = side2.host;
+  const { el: el2, text: t, sessions, sessionsRead, familyBadge: familyBadge2, morph: morph2, openHistory } = side2.host;
   const { chats: chats2, answering, asking, wait, subject, wide, calm: calm2 } = side2.state;
   const rail = el2("nav", { class: "c-rail", "aria-label": t.chooseSession });
   const running = () => sessions().filter((s) => !s.sessionId.startsWith("sleeping:")).toSorted((a, b) => (b.status === "busy") - (a.status === "busy"));
@@ -18617,12 +18636,20 @@ function createSessions(side2) {
       ...past.length ? [el2("div", { class: "c-list-h", key: "ended" }, t.ended), ...past.map(endedRow)] : []
     ];
   };
+  const chooser = () => {
+    const lists = sessionLists();
+    if (lists.length) return lists;
+    return [
+      el2("div", { class: "c-list-h", key: "none" }, t.noSessionTitle),
+      el2("button", { class: "c-item", key: "history", type: "button", onclick: openHistory }, t.openHistory)
+    ];
+  };
   async function openSubjects() {
     if (wide()) return;
     const was = side2.now.open;
     await side2.sync.readEnded();
     if (!side2.now.shown || wide() || side2.now.open !== was) return;
-    side2.menus.openPop("subjects", sessionLists(), t.chooseSession);
+    side2.menus.openPop("subjects", chooser(), t.chooseSession);
   }
   function drawRail() {
     const waits = Boolean(subject()) && !sessionsRead();
@@ -18634,7 +18661,7 @@ function createSessions(side2) {
         x.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 140, easing: "ease-out" });
     rail.setAttribute("aria-label", t.chooseSession);
   }
-  return { drawRail, rail, openSubjects, running, sessionRow, endedRow, sessionLists };
+  return { drawRail, rail, openSubjects, running, sessionRow, endedRow, chooser };
 }
 
 // sidechat/shell.js
@@ -18879,7 +18906,7 @@ function createSync(side2) {
     side2.tabs.drawStrip();
     side2.transcript.drawThread();
     if (side2.now.open?.kind === "chats") side2.history.redrawChats();
-    if (side2.now.open?.kind === "subjects") side2.menus.redraw(side2.sessions.sessionLists());
+    if (side2.now.open?.kind === "subjects") side2.menus.redraw(side2.sessions.chooser());
   }
   function progress(ev) {
     if (ev.type === "ask" && chats2.has(ev.chat)) {
@@ -19099,7 +19126,7 @@ var FADE_PX2 = 36;
 var FOLLOW_MS = 3e3;
 function createTabs(side2) {
   const { el: el2, sessions, sessionsRead, text: t, morph: morph2, familyBadge: familyBadge2 } = side2.host;
-  const { subject, wait, chats: chats2, answering, asking, slotOf, calm: calm2 } = side2.state;
+  const { subject, wait, chats: chats2, answering, asking, slotOf, calm: calm2, wide } = side2.state;
   const { icon, iconButton } = side2.kit;
   const bar = el2("div", { class: "c-bar" });
   const strip = el2("div", { class: "c-strip" });
@@ -19160,10 +19187,12 @@ ${t.chooseSession}`,
     return away.some((id) => wait.has(id) && !answering(id)) ? "fresh" : "";
   };
   function drawOffer() {
-    const next = side2.now.offer && !side2.now.trouble ? side2.now.offer : null;
+    const { offer, trouble } = side2.now;
+    const next = offer && !trouble && (subject() || !offer.unsure) ? offer : null;
     offerBox.classList.toggle("open", Boolean(next));
     offerBox.inert = !next;
     if (!next) return;
+    const said = next.unsure ? fill(t.frontUnsure, { title: subject().session.title }) : fill(t.frontNow, { title: next.title });
     morph2(
       offerBox,
       el2(
@@ -19175,8 +19204,18 @@ ${t.chooseSession}`,
           el2(
             "div",
             { class: "c-offer" },
-            el2("span", { class: "c-offer-text", title: next.title }, fill(t.frontNow, { title: next.title })),
-            el2(
+            el2("span", { class: "c-offer-text", title: next.unsure ? said : next.title }, said),
+            next.unsure ? !wide() && el2(
+              "button",
+              {
+                class: "btn btn-sm",
+                type: "button",
+                key: "pick",
+                "aria-haspopup": "dialog",
+                onclick: () => side2.menus.togglePop("subjects", side2.sessions.openSubjects)
+              },
+              t.frontPick
+            ) : el2(
               "button",
               {
                 class: "btn btn-sm",
@@ -19715,16 +19754,18 @@ function createTranscript(side2) {
   }
   function chooseView() {
     const rows = side2.sessions.running();
+    const unsure = side2.now.offer?.unsure;
     return el2(
       "div",
       { class: rows.length || side2.places.ended().length ? "c-choose" : "c-empty", key: "choose" },
       rows.length ? [
-        el2("div", { class: "state-title" }, t.chooseSession),
+        el2("div", { class: "state-title" }, unsure ? t.unsureTitle : t.chooseSession),
+        unsure && el2("p", { class: "state-desc" }, t.unsureText),
         el2("div", { class: "c-list" }, rows.map(side2.sessions.sessionRow))
       ] : [
         emptyMark(),
-        el2("div", { class: "state-title" }, t.noSessionTitle),
-        el2("p", { class: "state-desc" }, t.noSessionText),
+        el2("div", { class: "state-title" }, unsure ? t.unsureTitle : t.noSessionTitle),
+        el2("p", { class: "state-desc" }, unsure ? t.unsureText : t.noSessionText),
         el2("button", { class: "btn btn-primary", type: "button", onclick: openHistory }, t.openHistory)
       ],
       side2.places.ended().length > 0 && el2(
@@ -20383,6 +20424,7 @@ function createSideView({
       if (side2.now.open?.kind === "subjects") side2.menus.closePop();
       if (was) void side2.sync.readEnded().then(side2.sessions.drawRail);
       side2.sessions.drawRail();
+      side2.tabs.drawOffer();
     }).observe(side2.shell.node);
     new ResizeObserver(() => {
       if (side2.transcript.thread._of?.stick)
@@ -20407,7 +20449,7 @@ function createSideView({
       side2.sessions.drawRail();
       void side2.give.lookKept();
       if (!side2.now.at && !side2.now.looking) side2.transcript.drawThread();
-      if (side2.now.open?.kind === "subjects") side2.menus.redraw(side2.sessions.sessionLists());
+      if (side2.now.open?.kind === "subjects") side2.menus.redraw(side2.sessions.chooser());
     },
     show(row) {
       const first = !side2.now.shown;
@@ -20746,7 +20788,6 @@ function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, 
   }
   const sameTarget = () => last.stay === stay && last.place === list2?.place && last.terminal === front.terminal && (front.chatKey === void 0 || last.chatKey === front.chatKey) && (!last.family || !front.family || last.family === front.family);
   const isRecent = (id) => last.id === id && !last.failed && Date.now() - last.at < DOUBLE_MS;
-  const isTwice = (id) => isRecent(id) && sameTarget();
   const hasNewer = (at2, n) => said.get(at2)?.n > n;
   let clip = 0;
   function copied(n, at2) {
@@ -20796,8 +20837,9 @@ function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, 
       originChat: front.chatKey ?? "",
       originFamily: front.fresh ? front.family : ""
     };
-    if (!canInsert || front.terminal) return ask(id, "skills.use", { name: s.name, ...origin }, at2);
-    if (isTwice(id)) {
+    if (!canInsert) return ask(id, "skills.use", { name: s.name, ...origin }, at2);
+    const withinWindow = last.stay === stay && isRecent(id);
+    if (withinWindow && (!front.terminal || !last.left) && sameTarget()) {
       last.at = Date.now();
       return void 0;
     }
@@ -20805,6 +20847,7 @@ function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, 
       tell(at2, "chat-busy", { n: ++presses });
       return { say: "chat-busy" };
     }
+    const wasTerminal = front.terminal === true;
     const mine2 = pressed(id, at2);
     const asked = stay;
     inserting = true;
@@ -20829,7 +20872,8 @@ function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, 
       );
       return { say: null };
     }
-    if (REFUSED.includes(res.code)) {
+    const refusedHost = REFUSED.includes(res.code);
+    if (refusedHost) {
       canInsert = false;
       draw();
     }
@@ -20838,7 +20882,12 @@ function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, 
       if (last.row !== at2 && !hasNewer(at2, mine2.n)) tell(at2, "replaced", { n: mine2.n });
       return { say: "replaced" };
     }
-    return send(mine2, "skills.use", { name: s.name, copyOnly: true, ...origin });
+    const forTerminal = wasTerminal && (res.code === "unavailable" || refusedHost) && Date.now() - mine2.at < RETRY_QUIET_MS;
+    return send(mine2, "skills.use", {
+      name: s.name,
+      ...forTerminal ? withinWindow ? { again: true } : {} : { copyOnly: true },
+      ...origin
+    });
   }
   const press = (run) => (ev) => {
     run();

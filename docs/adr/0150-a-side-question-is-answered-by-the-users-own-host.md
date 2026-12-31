@@ -89,4 +89,19 @@ Grok Build or Antigravity CLI can start one run without the user's hooks, a Host
 - **Decision 3 has one exception** (ADR-0156): a fork of a Claude Code session keeps its tools declared, and every call is refused.
 - **Skills stay switched off, and one can still be chosen** (ADR-0165, 2026-12-30): the user may name a skill for one question, and sideby puts the text of its `SKILL.md` into that question. The Host loads none.
 - **Decision 9 now holds for Claude Code too** (ADR-0165): it lists its models when asked over stdin; the aliases are what is left when it does not answer.
-- **Decision 2, a question can wait** (ADR-0170, 2026-12-31): one the user submitted while the answer before it was still written goes once that answer ended whole, from the page or command it was given to. It is still the user's own question, and nothing retries it.
+- **Decision 2, a question can wait** (ADR-0171, 2026-12-31): one the user submitted while the answer before it was still written goes once that answer ended whole, from the page or command it was given to. It is still the user's own question, and nothing retries it.
+
+## Amended 2026-12-31: a Chat in front whose program has ended
+
+Orca stops the program of a Chat that sat idle (after 30 minutes by default) and keeps the Chat open. The Side chat tab knew only running sessions in front, so it then opened the last session it had been used for, another conversation, without a word.
+
+What names the session, read in Orca's source and seen with Orca 1.4.328 on 2026-12-31: for a stopped Chat `session.tabs.list` still gives `isActive`, the agent and `sessionId`. That is Orca's own id of the Chat, not the Host's: Claude Code's id is a hash of it, and another one after each `/clear`. For a terminal in which Claude Code 2.1.358 had run and exited, Orca at first still said `agentType`, a little later no longer, and kept the Host's id in `agentStatus.providerSession`.
+
+1. **The side chat is about the ended session when its id names one.** The worker looks among the sessions it saw running since it started (500 at most), by the Host's id or Orca's, and only when none runs there. It counts when it is, and at every listing was, the only one with that id, in one Account, of the AI Orca names, and sideby was sure of it. A terminal's id is only looked for among the Hosts' ids. Where Orca names an AI the running sessions are listed anew first, about 110 ms, because it may run again by now, also in another Account. Never by title, folder, terminal or time.
+2. **Otherwise the user is told.** Where the tab is an AI's (a Chat, or a terminal in which Orca names an agent) and no session is certain, the worker answers `unsure`. The last session still opens, as fast as before (ADR-0129), with a line above it that says which session this is about and offers the list. With no last session the list opens and says how to make the session known. A terminal that names no agent, a file or no tab: the last session opens without a line, as before.
+3. **The line follows the next look.** When the user comes back to the panel with another tab in front, a line that is there goes or changes with it; none comes up at that moment only to say that nothing is known.
+4. **No new request, program, timer or look at the front.**
+
+What stays unknown: after Orca or the plugin restarts, a Chat that has not run since, because the worker's memory is empty; a Chat that had several sessions, for example after `/clear`. Both get the line. `<state>/sessions/closed.json` keeps which Chat a session ran in and could answer the first; that needs a new bridge method and is left for when the line proves a nuisance.
+
+Considered: always opening the list when unsure. An AI that sideby does not list would get it at every open, in place of the last side chat.

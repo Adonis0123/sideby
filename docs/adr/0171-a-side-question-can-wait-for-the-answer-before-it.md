@@ -1,4 +1,4 @@
-# ADR-0170: A side question can wait for the answer before it
+# ADR-0171: A side question can wait for the answer before it
 
 Date: 2026-12-31. Status: accepted. Amends ADR-0150 (decision 2), ADR-0163 (decisions 2 and 9) and ADR-0165 (decision 8).
 

@@ -135,7 +135,7 @@ it('what the user did last to a draft is what stays, and a question sent from it
   })
 })
 
-it('a question that waits is kept beside the box, never as the box, and goes with its chat; its file stays; the bridge passes it on (ADR-0170)', async () => {
+it('a question that waits is kept beside the box, never as the box, and goes with its chat; its file stays; the bridge passes it on (ADR-0171)', async () => {
   await withFakeHome(async (h) => {
     const rt = await createRuntime({ env: h.env })
     const dir = join(rt.paths.stateDir, 'sidechat/drafts')

@@ -1255,18 +1255,27 @@ test('chat.insertInput is tried in the click wherever no terminal is in front, a
     await at.goes('terminal')
     later()
     const before = tried.length
+    await at.tap(0)
+    assert.equal(tried.length, before + 1, 'StartPage or launch card over a terminal tab inserts directly')
+    assert.deepEqual(at.uses.at(-1), { ...told, name: 'draft', originChat: '' })
+    answer = refuse('action_failed')
+    later()
+    await at.tap(0)
+    assert.equal(at.uses.at(-1)?.copyOnly, true, 'a Chat refusal over a terminal tab never types into it')
+    answer = refuse('unavailable')
+    later()
     at.set({ answer: () => ({ say: null, family: 'claude' }) })
     await at.tap(0)
-    assert.equal(tried.length, before, 'a call for a terminal is typed by the worker')
+    assert.equal(tried.length, before + 3, 'an immediate unavailable falls through to terminal typing')
     assert.deepEqual(at.uses.at(-1), { method: 'skills.use', name: 'draft', ...origin, originChat: '' })
-    // WHY: opened again, the panel shows its rows before it knows what is in front.
+    answer = () => ({ inserted: 'skill' })
     at.root.querySelectorAll('.sb-seg-btn')[0].click()
     at.set({ list: () => new Promise(() => {}) })
     at.root.querySelectorAll('.sb-seg-btn')[2].click()
     await at.settle()
     later()
     await at.tap(1)
-    assert.equal(tried.length, before + 1, 'an old look at a terminal keeps nothing from a Chat')
+    assert.equal(tried.length, before + 4, 'an old look at a terminal keeps nothing from a Chat')
 
     for (const code of ['not_permitted', 'capability_denied', 'unknown_method']) {
       const no = await mountSkills({ host, at: 'cutOff' })
@@ -1441,6 +1450,7 @@ async function mountBoth({ insert = false, open } = {}) {
       ? {
           has: () => true,
           call: async (_method, { skill }) => {
+            if (orca.tab.type === 'terminal') throw Object.assign(new Error('no'), { code: 'unavailable' })
             orca.inserted.push([orca.tab.id, skill])
             return { inserted: 'skill' }
           },
@@ -3590,6 +3600,7 @@ const onSide = (side) => ({
   offer: side.root.querySelector('.k-fold').classList.contains('open'),
   box: side.input.value,
 })
+const offerOf = (side) => side.root.querySelector('.c-offer').textContent
 
 test('the last side chat opens on a quick answer that nobody is known in front, and Orca is not asked a second time (ADR-0129)', async () => {
   const side = await lastSide({ front: () => ({ session: null, again: true }) })
@@ -3603,6 +3614,38 @@ test('the last side chat opens on a quick answer that nobody is known in front, 
     [['c9', 'half a question']],
   )
   assert.deepEqual([side.of('front'), side.asked().filter((n) => n === 'show')], [[{ soon: true }], ['show']])
+  activeCleanup()
+
+  // ADR-0150: an AI is in front and nothing says which session it is: the last one never opens without a word.
+  const unsure = { session: null, unsure: true, again: true }
+  const told = await lastSide({ front: () => unsure })
+  assert.deepEqual(onSide(told), { ...before, offer: true })
+  assert.match(offerOf(told), /cannot tell which session is in front.*asking about “Mine”.*Choose session/)
+  assert.deepEqual(told.asked().toSorted(), ['accounts', 'front', 'list', 'list', 'show'])
+  told.root.querySelector('.c-offer button').click()
+  await told.tick()
+  const pop = told.root.querySelector('.c-pop')
+  assert.equal(pop.getAttribute('aria-label'), 'Choose a session for the side chat')
+  pop.querySelector('.c-item').click()
+  await told.tick()
+  assert.equal(onSide(told).offer, false, 'the user said which one')
+  activeCleanup()
+  // WHY: the list of the last session fails once: tried again, it still opens with the line.
+  let fails = 1
+  const lost = await lastSide({
+    front: () => unsure,
+    list: (_, p) =>
+      p.sessionId && fails-- > 0 ? { ok: false, code: 'lost' } : { ok: true, drafts: [], chats: [LAST_CHAT] },
+  })
+  assert.equal(onSide(lost).answer, false)
+  lost.root.querySelector('.c-trouble .btn-primary, .c-empty .btn-primary').click()
+  await lost.tick()
+  assert.deepEqual([onSide(lost).answer, onSide(lost).offer], [true, true])
+  activeCleanup()
+  const none = await mountSide({ front: () => unsure })
+  assert.match(none.root.textContent, /does not know the session in front yet.*press Refresh sessions/)
+  assert.doesNotMatch(none.root.textContent, /No session is running/)
+  assert.equal(onSide(none).offer, false, 'said once')
 })
 
 test('before Orca says what is in front nothing of the last side chat is shown, saved or sent, and Enter asks nothing (ADR-0129)', async () => {
@@ -3860,7 +3903,7 @@ test('an answer that lost a rewrite is shown as sideby saved it, whatever its le
   }
 })
 
-test('what the user began while the session in front was read stays, and that session is only offered (ADR-0150)', async () => {
+test('what the user began while the session in front was read stays, and that session is only offered (ADR-0150)', async (t) => {
   const late = deferred()
   let front = { ...SIDE_SESSION, title: 'Mine' }
   let slow = false
@@ -3879,6 +3922,51 @@ test('what the user began while the session in front was read stays, and that se
   assert.equal(side.root.querySelector('.c-subject-title').textContent, 'Mine')
   assert.equal(side.input.value, 'half a question')
   assert.equal(side.root.querySelector('.k-fold').classList.contains('open'), true)
+  // WHY: the user comes back with an AI in front that is not known, then with a file: the line never names the one before.
+  const real = Date.now
+  let now = real()
+  Date.now = () => now
+  t.after(() => (Date.now = real))
+  const comes = async (answer) => {
+    side.answers.front = () => answer
+    now += 2_000
+    for (const fn of side.windowListeners.get('focus')) void fn()
+    await side.tick()
+  }
+  await comes({ ok: false, code: 'lost' })
+  assert.match(offerOf(side), /now in “Other”/)
+  // WHY: two looks, neither answered: the first will not count, so the line stops naming a session.
+  const pair = [deferred(), deferred()]
+  await comes(pair[0].promise)
+  assert.match(offerOf(side), /now in “Other”/)
+  await comes(pair[1].promise)
+  assert.match(offerOf(side), /cannot tell which session is in front/)
+  for (const x of pair) x.resolve({ session: front })
+  await side.tick()
+  assert.match(offerOf(side), /now in “Other”/)
+  await comes({ session: null, unsure: true })
+  assert.match(offerOf(side), /cannot tell which session is in front.*asking about “Mine”/)
+  side.root.querySelector('.c-offer button').click()
+  await side.tick()
+  assert.match(side.root.querySelector('.c-pop').textContent, /Open History/, 'never an empty list')
+  side.heard.get('sessions.updated')({ ...makeBaseResponses().bootstrap.snapshot, error: 'x' })
+  await side.tick()
+  assert.match(side.root.querySelector('.c-pop').textContent, /Open History/, 'also once it is drawn again')
+  await comes({ session: null })
+  assert.equal(side.root.querySelector('.k-fold').classList.contains('open'), false)
+  await comes({ session: null, unsure: true })
+  assert.equal(
+    side.root.querySelector('.k-fold').classList.contains('open'),
+    false,
+    'none comes up by itself',
+  )
+  // WHY: the look before this one is slow, and answers with the tab that was in front then.
+  const slowLook = deferred()
+  await comes(slowLook.promise)
+  await comes({ session: null })
+  slowLook.resolve({ session: front })
+  await side.tick()
+  assert.equal(side.root.querySelector('.k-fold').classList.contains('open'), false, 'the later look counts')
 })
 
 test('a question answered elsewhere meanwhile is shown, and a removed chat is not brought back by a late list (ADR-0150)', async () => {
@@ -4456,7 +4544,7 @@ test('the close key closes the side chat in front as its × does, and takes no k
   assert.deepEqual([press(), tabs(), press()], [true, ['New side chat'], false])
 })
 
-// ADR-0170: every state of a waiting question at every event. What a cell must be is written here from the spec
+// ADR-0171: every state of a waiting question at every event. What a cell must be is written here from the spec
 // (§3.64 item 25), not read from the code: [asks with `after`, asks without, the card, where the words are]. `kept`:
 // sideby has them as the question that waits, so a page that starts again shows them; `theirs`: it has another page's
 // instead. `saving`: Enter was pressed, and sideby has not answered yet that it keeps the question; its answer comes
@@ -4779,7 +4867,7 @@ const QUEUE_WANT = {
   ],
 }
 const QUEUE_THEIRS = { question: 'theirs', queued: 'f'.repeat(16), savedAt: '2026-01-01T00:00:00.000Z' }
-/** WHY: one page with a side chat whose answer is being written, and a sideby that takes a waiting question as ADR-0170 says. */
+/** WHY: one page with a side chat whose answer is being written, and a sideby that takes a waiting question as ADR-0171 says. */
 async function queueAt(state, world = null) {
   const w = world ?? {
     turns: [sideTurn({ askedAt: new Date(Date.now() - 5_000).toISOString() })],
@@ -4937,7 +5025,7 @@ async function queueAt(state, world = null) {
         w.disk.get('box')?.question === 'beta' && 'theirBox',
       ].filter(Boolean)
       const waited = mine.filter((p) => p.after)
-      // WHY: ADR-0170: what went by itself names the answer it waited for and the question sideby keeps, and no mode:
+      // WHY: ADR-0171: what went by itself names the answer it waited for and the question sideby keeps, and no mode:
       // that is sideby's to read. It is for the Account, of the service, its user saw.
       for (const p of waited)
         assert.deepEqual(
@@ -5213,7 +5301,7 @@ const QUEUE_EVENTS = {
   },
 }
 
-test('a question that waits goes once, and only behind the answer that ended whole: every state at every event (ADR-0170)', async () => {
+test('a question that waits goes once, and only behind the answer that ended whole: every state at every event (ADR-0171)', async () => {
   const names = Object.keys(QUEUE_EVENTS)
   assert.deepEqual(
     Object.keys(QUEUE_WANT).sort(),

@@ -42,7 +42,7 @@ export function createAsking(side) {
   }
   /**
    * ADR-0150: every question goes through here: typed, an example, asked again, a follow-up, to another account.
-   * ADR-0170: `quiet`: one that waited above the box, by its id. Nobody pressed a key for this moment, so nothing the
+   * ADR-0171: `quiet`: one that waited above the box, by its id. Nobody pressed a key for this moment, so nothing the
    * user has in hand moves: the box, an open list, the place they scrolled to. Refused, it never comes back into the
    * box. What happens to it is told with that id (`sent`, `unsent`, `refused`), so only its own card is touched.
    */
@@ -199,7 +199,7 @@ export function createAsking(side) {
     if (FIX[got.code] && slots.get(s.id) === s) side.now.trouble = got.code
     const { code, error: message, command, was, choice } = got
     s.error = { code, message, command, was, choice, question, ...items, account, accountLabel, back }
-    // WHY: ADR-0170: asked again from its card, it goes the same way.
+    // WHY: ADR-0171: asked again from its card, it goes the same way.
     if (quiet) s.error.quiet = quiet
     side.tell('refused', s, s.error)
     side.shell.draw()

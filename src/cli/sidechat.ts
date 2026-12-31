@@ -123,7 +123,7 @@ async function ask(a: ParsedArgs, words: string[], io: Io, rt: Runtime): Promise
     for (const f of files) await detachSide(rt, f.id)
     throw err
   }
-  // ADR-0170: the question waits here, in this command, and goes with it: Ctrl-C asks nothing and keeps nothing.
+  // ADR-0171: the question waits here, in this command, and goes with it: Ctrl-C asks nothing and keeps nothing.
   const quit = new AbortController()
   const leave = () => quit.abort()
   if (waits) for (const sig of ['SIGINT', 'SIGTERM'] as const) process.on(sig, leave)
