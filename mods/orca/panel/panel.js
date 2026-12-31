@@ -703,6 +703,8 @@ var FIX = { old: "sideby update", missing: "npm install -g sideby" };
 var SAID_MS = 1800;
 var MOVE_MS = 160;
 var MAC = /mac/i.test(globalThis.navigator?.platform ?? "");
+var CLOSE_KEY = MAC ? { says: "⇧⌘W", aria: "Meta+Shift+W" } : { says: "Ctrl+Shift+W", aria: "Control+Shift+W" };
+var isCloseKey = (ev) => (MAC ? ev.metaKey && !ev.ctrlKey : ev.ctrlKey && !ev.metaKey) && ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === "w";
 var fill = (text4, values) => text4.replace(/\{(\w+)\}/g, (_2, k) => String(values[k] ?? ""));
 var keyOf = (s) => `${s.account} ${s.sessionId}`;
 var isDraft = (id) => id.startsWith("new");
@@ -3882,7 +3884,23 @@ function find(side2) {
 }
 
 // sidechat/features/keys/index.js
-function keys(_side) {
+function keys(side2) {
+  document.addEventListener(
+    "keydown",
+    (ev) => {
+      if (!side2.now.shown || ev.defaultPrevented || ev.isComposing || ev.keyCode === 229) return;
+      const at2 = ev.target;
+      if (at2 !== document.body && !side2.shell.node.contains(at2)) return;
+      if (!isCloseKey(ev)) return;
+      const sub = side2.state.subject();
+      if (!sub || side2.now.trouble || sub.tabs.length === 1 && isDraft(sub.on)) return;
+      if (side2.now.open || at2.getAttribute?.("aria-expanded") === "true") return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (!ev.repeat) side2.places.close(sub.on);
+    },
+    true
+  );
 }
 
 // sidechat/features/look/index.js
@@ -18723,8 +18741,9 @@ ${t.chooseSession}`,
             {
               class: "c-tab-x",
               type: "button",
-              title: t.closeTab,
+              title: sub.on === id ? `${t.closeTab} (${CLOSE_KEY.says})` : t.closeTab,
               "aria-label": `${t.closeTab}: ${nameOf(id)}`,
+              "aria-keyshortcuts": sub.on === id ? CLOSE_KEY.aria : null,
               onclick: () => side2.places.close(id)
             },
             icon("clear", 12)

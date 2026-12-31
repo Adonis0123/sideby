@@ -2,6 +2,15 @@ export const FIX = { old: 'sideby update', missing: 'npm install -g sideby' }
 export const SAID_MS = 1_800
 export const MOVE_MS = 160
 export const MAC = /mac/i.test(globalThis.navigator?.platform ?? '')
+/** WHY: Orca takes the platform's own close key (Mod+W) for its tab before a panel sees it (Orca 1.4.327), so Shift goes with it. */
+export const CLOSE_KEY = MAC
+  ? { says: '⇧⌘W', aria: 'Meta+Shift+W' }
+  : { says: 'Ctrl+Shift+W', aria: 'Control+Shift+W' }
+export const isCloseKey = (ev) =>
+  (MAC ? ev.metaKey && !ev.ctrlKey : ev.ctrlKey && !ev.metaKey) &&
+  ev.shiftKey &&
+  !ev.altKey &&
+  ev.key.toLowerCase() === 'w'
 export const fill = (text, values) => text.replace(/\{(\w+)\}/g, (_, k) => String(values[k] ?? ''))
 export const keyOf = (s) => `${s.account} ${s.sessionId}`
 export const isDraft = (id) => id.startsWith('new')

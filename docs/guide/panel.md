@@ -83,6 +83,7 @@ In the **Orca plugin** (not yet in this panel), Side chat works like Orca's own 
 - **Skills and files while you type**: `/` lists the skills of the session you ask about, `@` the files of its folder. A skill says how to answer this one question; choosing one gives the answer no further permission. What you typed and did not send is still there after a restart.
 - **Change who answers**: another account can bring another model or thinking level with it. A line above the box then says what is used now and what it was.
 - **Find**: the magnifier beside the clock, or Cmd+F (Ctrl+F on Windows and Linux) while you are in Side chat, searches the questions and answers on screen. Enter goes to the next match, Shift+Enter to the one before, Esc closes it.
+- **Close the side chat in front**: Shift+Cmd+W (Ctrl+Shift+W on Windows and Linux) while you are in Side chat does what the × on its tab does, and the side chat is kept. Cmd+W stays Orca's own key and closes the Orca tab.
 - **What answers can show**: tables, checklists, nested lists, quotes, notes and code in color. A picture in an answer is shown as a link, and HTML as plain text, so an answer cannot load anything by itself.
 
 A read-only panel does not show Side chat. In a terminal: `sideby sidechat ask <session> "<question>"`.
