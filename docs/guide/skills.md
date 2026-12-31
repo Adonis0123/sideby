@@ -315,7 +315,7 @@ This workflow has the id `mine` and comes first in the list. Without `flowName`,
 In Orca, click a skill anywhere in the panel. What happens depends on what is in front:
 
 - **An AI in a terminal** of the workspace in front: the call, such as `/deploy`, appears at your cursor. sideby does not press Enter, and you go on typing. Click more skills to add more.
-- **An Orca Chat**: when your version of Orca offers `chat.insertInput` to the plugin, the skill goes straight into the Chat's input and focuses it; otherwise the call is copied, and skills you click one after another are copied together so [one paste brings them all](#several-skills-in-a-chat).
+- **An Orca Chat**: when your version of Orca offers `chat.insertInput` to the plugin, the skill goes straight into the Chat's input and focuses it; otherwise the call is copied, the row says so, and you [paste it into the Chat](#a-skill-in-a-chat). One click is one skill.
 - **Something else**, such as a file or a web page: the call is copied, and you paste it where you want it.
 
 When the AI is asking you something, or sideby finds no place to type, the call is copied and the row says why.
@@ -324,18 +324,15 @@ Every click also copies the call. The row shows the form of the AI in front. A s
 
 In the panel, a click on a call copies it.
 
-### Several skills in a Chat
+### A skill in a Chat
 
-1. Click the skills in the order you want them. Each row gets a green mark with a check and its number. Click a marked row again to remove it and renumber the rest.
-2. Click into the Chat's input and paste once: `/review /deploy `. The copied text ends with a space, so no menu blocks the Chat and you can keep typing right away without pressing Tab.
-
-Your picked skills stay marked while you click into the Chat or another window, so you can come back to add or remove one, or click **Copy** at the bottom if you copied something else meanwhile. The set clears automatically once the Chat starts its next turn, when you switch to another Chat, or when you click **Clear** (or press Escape).
+When the row says "Copied. Press ⌘V." (Ctrl+V on Windows and Linux), click into the Chat's input and paste. The copied text ends with a space, so no menu opens over the Chat and you can go on typing right away. For another skill, click it and paste again.
 
 Good to know:
 
-- In Claude Code and Antigravity CLI, paste at the very start of your message: neither AI starts leading `/name` skills when text stands before them. In Codex the copied text starts with a space of its own and works anywhere in the message.
-- If a single skill shares its name with a built-in Chat command such as `/clear`, type your prompt after `/clear ` before pressing Enter: Orca trims trailing spaces on send and runs a bare `/clear` as a Chat command.
-- When you pick two or more skills in a Claude Code Chat and any skill after the first is in **Only when you call it**, sideby adds its `SKILL.md` path beside that call (`/deploy (~/.agents/skills/deploy/SKILL.md)`) so Claude Code loads every picked skill instead of only the first.
+- Claude Code and Antigravity CLI start a `/name` skill only at the very start of a message. When the skill is in **Only when you call it** and that AI does not see it, sideby copies the path of its `SKILL.md` too (`/deploy (~/.agents/skills/deploy/SKILL.md)`), so the AI can find it behind a picture or other text. Paste any other skill at the start.
+- In Codex the copied text starts with a space of its own and works anywhere in the message.
+- If a skill shares its name with a built-in Chat command such as `/clear`, type your prompt after `/clear ` before pressing Enter: Orca trims trailing spaces on send and runs a bare `/clear` as a Chat command.
 
 On **Running** in Orca, a session that waits for your next prompt also offers up to three skills you use most at that point. One click there **sends** the skill to that session.
 
@@ -652,6 +649,6 @@ You need sideby 0.79.0 or later, two or more skills in your home folder, and the
 | Type a word from a step into the search box, such as "online" | The skill of that step |
 | Click into an AI in a terminal, then click a skill | The call appears at the cursor, and nothing is sent |
 | Click into a file, then click a skill | The row says "Copied" |
-| Click into an Orca Chat, click two skills, click into its input and paste | The rows show 1 and 2, and both calls are in the input |
+| Click into an Orca Chat, then click a skill | Its call is in the input, or the row says "Copied. Press ⌘V." and a paste puts it there |
 
 **Clean up**: delete `broken.json`, `ship2.json` and, if you do not want it, `ship.json`. Then run `sideby skills workflow auto --yes`.

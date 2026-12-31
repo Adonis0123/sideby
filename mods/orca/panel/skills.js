@@ -1,14 +1,16 @@
-// ADR-0139, ADR-0140, ADR-0162, ADR-0168, spec §3.61: find a skill, click it, and its call is where the user types. One
+// ADR-0139, ADR-0140, ADR-0168, ADR-0169, spec §3.61: find a skill, click it, and its call is where the user types. One
 // search box and one list; the worker looks what is in front and says in one word what happened, shown in the clicked row.
 import { findSkills } from './shared.js'
 
-/** WHY: "copied" or "removed" is read at a glance; a reason takes longer. */
-const SAID_MS = { copied: 3_000, paste: 3_000, chat: 3_000, removed: 2_000 }
+/** WHY: "copied" is read at a glance; a reason takes longer. */
+const SAID_MS = { copied: 3_000, paste: 3_000 }
 const REASON_MS = 6_000
 /** WHY: macOS takes two presses this close for one double click, and one press is one call. */
 const DOUBLE_MS = 500
 const FRONT_MS = 2_000
 const RETRY_QUIET_MS = 200
+/** ADR-0168: this Orca lets the plugin put nothing in, so it is not asked again. */
+const REFUSED = ['not_permitted', 'capability_denied', 'unknown_method']
 // WHY: over 30 days of one user's calls, 8 rows ordered by earlier use held 58% of them, and 14 steps held 42% (ADR-0141).
 const MOST_USED = 8
 const FEW_USED = 3
@@ -29,8 +31,6 @@ const TEXT = {
   en: {
     search: 'Search skills',
     paste: (key) => `Copied. Press ${key}.`,
-    chat: () => 'Copied',
-    removed: () => 'Removed',
     'chat-busy': () => 'Inserting the previous skill. Click again.',
     copied: (_, call) => `Copied ${call}`.trim(),
     'no-host': () => 'Copied. No AI found. Paste into an AI.',
@@ -83,19 +83,6 @@ const TEXT = {
     less: 'Show less',
     auto: 'Auto',
     cutOff: 'Cannot tell which tab is active here, so clicking a skill only copies it.',
-    inChat: {
-      before: ['Click to copy. Click more to combine, click again to remove.'],
-      single: ['Click a skill to copy it.'],
-      one: ['1 skill picked — paste in the Chat.', 'If text is already there, paste at the very start.'],
-      many: ['{n} skills picked — paste in the Chat.', 'If text is already there, paste at the very start.'],
-      apart: 'In click order. Click a picked row to remove it.',
-    },
-    recopy: 'Copy',
-    recopyDone: 'Copied',
-    recopyTip: 'Copy the picked skills again.',
-    startOver: 'Clear',
-    startOverTip: 'Clear picked skills.',
-    nth: (n) => `Picked, number ${n} in click order`,
     emptyTitle: 'No skills yet',
     emptyText: 'Ask your AI to write a skill, or add one with this command:',
     noMatchTitle: (q) => `No skills match “${q}”`,
@@ -112,8 +99,6 @@ const TEXT = {
   zh: {
     search: '搜索技能',
     paste: (key) => `已复制，按 ${key} 粘贴`,
-    chat: () => '已复制',
-    removed: () => '已取消',
     'chat-busy': () => '正在填入前一个，再点一次',
     copied: (_, call) => `已复制 ${call}`.trim(),
     'no-host': () => '已复制，没找到 AI，请粘贴到 AI 里',
@@ -178,19 +163,6 @@ const TEXT = {
     less: '收起',
     auto: '自动',
     cutOff: '无法识别当前所在的标签页，点击技能只会复制。',
-    inChat: {
-      before: ['点击即复制，可连点多选，再点取消'],
-      single: ['点击技能即可复制'],
-      one: ['已选 1 个，直接去输入框粘贴', '输入框已有字时，请粘贴在最开头'],
-      many: ['已选 {n} 个，直接去输入框粘贴', '输入框已有字时，请粘贴在最开头'],
-      apart: '按点击顺序排好，再点已选项可取消',
-    },
-    recopy: '复制',
-    recopyDone: '已复制',
-    recopyTip: '重新复制这组已选技能',
-    startOver: '清空',
-    startOverTip: '清空已选技能',
-    nth: (n) => `已选，排在第 ${n} 个`,
     emptyTitle: '还没有技能',
     emptyText: '让 AI 写一个技能，或运行这条命令添加：',
     noMatchTitle: (q) => `没有找到「${q}」`,
@@ -207,8 +179,8 @@ const FIX = { old: 'sideby update', missing: 'npm install -g sideby' }
 const CJK = /[\u3400-\u9fff]/
 
 // WHY: every click copies, so after a later one a row must not say "copied" any more. It says that the call is gone when
-// there was no time to paste it; a word that something went wrong stays.
-const STAYS = ['no-answer', 'not-copied', 'replaced']
+// there was no time to paste it; a word that something went wrong, or was not done, stays.
+const STAYS = ['no-answer', 'not-copied', 'replaced', 'chat-busy']
 const outdated = (say, since) =>
   !say || STAYS.includes(say) ? say : Date.now() - since < DOUBLE_MS ? 'replaced' : null
 
@@ -224,60 +196,29 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
   let tries = 0
   let canInsert = typeof insertSkill === 'function'
   let inserting = false
-  /** The AI in front, whether it is a Chat, and whether Orca kept from us which tab that is. */
-  let front = { family: '', chat: false, chatKey: '', cutOff: false }
-  let newestFrontSeq = 0
-  // ADR-0162, ADR-0168: skills clicked in a Chat stay picked across focus changes until cleared, sent, or replaced.
-  let stays = 0
-  let actionSeq = 0
-  let recopySeq = 0
-  const newStay = () => `${Date.now()} ${++stays}`
-  let stay = newStay()
-  let taken = []
-  const NONE = { taken: [], apart: false }
-  let clip = NONE
-  /** WHY: a number that fades away still shows which one it was. */
-  let lastTaken = []
-  let recopied = false
-  let recopyFailed = false
-  let recopySay = ''
-  let recopyTimer = null
-  let startedOver = 0
-  function clearRecopyState() {
-    ++recopySeq
-    if (!recopied && !recopyFailed && !recopySay) return false
-    clearTimeout(recopyTimer)
-    recopied = false
-    recopyFailed = false
-    recopySay = ''
+  // WHY: `fresh` is seen since the view was opened (an older look only draws rows); undefined chatKey means unread.
+  let front = { family: '', terminal: false, chatKey: undefined, cutOff: false, fresh: false }
+  /** WHY: counts what is one stay in this view, so an answer to a question from the stay before says nothing about now. */
+  let stay = 0
+  let heard = { worker: '', seq: 0, list: 0 }
+  const ended = new Set()
+  function isRunning(worker) {
+    if (!worker || worker === heard.worker) return true
+    if (ended.has(worker)) return false
+    if (heard.worker) ended.add(heard.worker)
+    heard = { worker, seq: 0, list: 0 }
     return true
   }
-  function hold(names = []) {
-    if (names.join() === taken.join()) return
-    if (names.length) lastTaken = names
-    taken = names
-    if (!names.length) clearRecopyState()
-    draw()
+  function isNewest({ workerId, frontSeq }) {
+    if (!isRunning(workerId)) return false
+    if (!frontSeq) return true
+    if (frontSeq < heard.seq) return false
+    heard.seq = frontSeq
+    return true
   }
-  function onBlur() {
+  window.addEventListener('blur', () => {
     last.left = true
-  }
-  /** `here`: whether this is still the set it was asked in. */
-  function know(got, here) {
-    if (!got.taken) return
-    if (got.taken.length) {
-      const was = clip
-      clip = { taken: got.taken, apart: got.apart === true }
-      if (here) hold(got.taken)
-      if (was.apart !== clip.apart) draw()
-    } else {
-      // WHY: what failed or came too late changed nothing on the clipboard.
-      if (got.say !== undefined && ['not-copied', 'replaced', 'no-answer'].includes(got.say)) return
-      if (here) hold()
-      clip = NONE
-    }
-  }
-  window.addEventListener('blur', onBlur)
+  })
   let shown = false
   let picked = 0
   let timer = null
@@ -332,7 +273,12 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
     svgIcon('clear', 12),
   )
   const box = el('div', { class: 'k-list' })
-  const foot = el('div', { class: 'k-foot' })
+  // WHY: it folds, so nothing above it moves, and the text stays while its fold shuts.
+  const foot = el(
+    'div',
+    { class: 'k-foot' },
+    el('div', { class: 'k-fold-in' }, el('div', { class: 'k-foot-line' }, t.cutOff)),
+  )
   // WHY: a status inside a button is read by nobody, not even a screen reader.
   const live = el('p', { class: 'k-live', role: 'status' })
   const node = el(
@@ -362,122 +308,149 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
     draw()
   }
 
-  function tell(at, say, more) {
+  let spoken = ''
+  function tell(at, say, { quiet, ...more } = {}) {
     clearTimeout(hush.get(at))
     if (!say && !said.has(at)) return
-    if (say) said.set(at, { say, ...more, since: Date.now() })
-    else said.delete(at)
-    if (say)
+    if (say) {
+      if (!quiet) spoken = at
+      said.set(at, { say, ...more, since: Date.now() })
       hush.set(
         at,
         setTimeout(() => tell(at), SAID_MS[say] ?? REASON_MS),
       )
+    } else said.delete(at)
     draw()
   }
 
+  /**
+   * The press before: what it asked (`id`), in which row, its number, when it was made, whether it is still on its way or
+   * failed, and what was in front as far as the panel knew. WHY: `at` is the press itself, as Orca can take a second.
+   */
   let last = { id: '', row: '', at: 0, busy: false }
+  let presses = 0
+  function pressed(id, row) {
+    const { terminal, chatKey, fresh } = front
+    const seen = { stay, place: list?.place, terminal, chatKey, family: fresh ? front.family : '' }
+    last = { id, row, n: ++presses, at: Date.now(), busy: true, ...seen }
+    return last
+  }
+  const sameTarget = () =>
+    last.stay === stay &&
+    last.place === list?.place &&
+    last.terminal === front.terminal &&
+    (front.chatKey === undefined || last.chatKey === front.chatKey) &&
+    (!last.family || !front.family || last.family === front.family)
+  const isRecent = (id) => last.id === id && !last.failed && Date.now() - last.at < DOUBLE_MS
+  /** WHY: after "Click again", and in another Chat, the next click counts at once. */
+  const isTwice = (id) => isRecent(id) && sameTarget()
+
+  const hasNewer = (at, n) => said.get(at)?.n > n
+
+  let clip = 0
+  /** WHY: only a copy that worked takes the one before off the clipboard, so only then the other rows change their word. */
+  function copied(n, at) {
+    if (n < clip) return
+    clip = n
+    for (const [row, { say, since, ...more }] of [...said]) {
+      const now = outdated(say, since)
+      if (row !== at && now !== say) tell(row, now, { ...more, quiet: true })
+    }
+  }
+
+  function stampSeen(mine, got, asked) {
+    if (asked === stay && mine.chatKey === undefined && got?.chatKey !== undefined) {
+      mine.chatKey = got.chatKey
+      mine.terminal = got.terminal === true
+      mine.family = got.family ?? mine.family
+    }
+  }
+
   async function ask(id, method, params, at, call = '') {
-    // WHY: after "Click again" the next click counts everywhere; in a Chat, a focus bounce within 500 ms must not toggle
-    // the row back off, while in a terminal `again` tells the worker the panel lost focus between presses (ADR-0162, ADR-0168).
-    const twice = last.id === id && !last.failed && (last.busy || Date.now() - last.at < DOUBLE_MS)
-    const again = twice && last.left === true
-    if (twice && !again) {
+    // WHY: typing gives the keyboard back to the terminal between the two presses of a double click, and what the panel
+    // saw in front can be 2 s old at the first and new at the second. The worker looked at both, so it decides.
+    const withinWindow = last.stay === stay && isRecent(id)
+    if (withinWindow && !last.left && sameTarget()) {
       last.at = Date.now()
       return undefined
     }
-    ++actionSeq
-    clearRecopyState()
-    // WHY: in a Chat the call of the row before is still on the clipboard, beside this one (ADR-0162).
-    const settle = () => {
-      for (const [row, { say, since, name }] of [...said]) {
-        const now = clip.taken.includes(name) && !STAYS.includes(say) ? null : outdated(say, since)
-        if (row !== at && now !== say) tell(row, now)
-      }
-    }
-    if (!front.chat) settle()
-    const mine = { id, row: at, chatKey: front.chatKey, at: Date.now(), busy: true }
-    last = mine
-    const here = stay
-    const asks = { ...params, stay, ...(again ? { again } : {}) }
-    const got = (await request(method, asks).catch(() => null)) ?? { say: 'no-answer' }
-    mine.busy = false
-    if (startedOver > mine.at || here !== stay) return got
-    mine.failed = got.say === 'not-copied'
-    if (!got.frontSeq || got.frontSeq >= newestFrontSeq) {
-      if (got.frontSeq) newestFrontSeq = got.frontSeq
-      if (got.chatKey !== undefined) front.chatKey = got.chatKey
-    }
-    know(got, true)
-    if (front.chat) settle()
-    const more = { call, name: params.name }
-    if (
-      last === mine &&
-      (!got.frontSeq || got.frontSeq >= newestFrontSeq) &&
-      got.family !== undefined &&
-      got.family !== front.family
-    ) {
-      front.family = got.family
-      draw()
-    }
-    if (last === mine) tell(at, got.say, more)
-    else if (last.row !== at)
-      tell(at, clip.taken.includes(params.name) ? null : outdated(got.say, Date.now()), more)
-    return got
+    return send(pressed(id, at), method, withinWindow ? { ...params, again: true } : params, call)
   }
-  // ADR-0168: when Orca offers `chat.insertInput`, call it synchronously inside the user gesture; while a cold first pick
-  // awaits Orca's list, hold off overlapping clicks so a warm second pick never commits ahead of it.
-  async function chooseSkill(s, at, id = `use ${at}`) {
-    if (front.chat && canInsert) {
-      const sameDest = !front.chatKey || !last.chatKey || front.chatKey === last.chatKey
-      const twice =
-        last.id === id && sameDest && !last.failed && (inserting || Date.now() - last.at < DOUBLE_MS)
-      if (twice) {
-        last.at = Date.now()
-        return undefined
-      }
-      if (inserting) {
-        tell(at, 'chat-busy', { name: s.name })
-        return { say: 'chat-busy' }
-      }
-      const seq = ++actionSeq
-      clearRecopyState()
-      const originChat = front.chatKey
-      const originFamily = front.family
-      let p
-      try {
-        p = insertSkill(s.name)
-      } catch (err) {
-        p = Promise.reject(err)
-      }
-      inserting = true
-      const res = await p.then(
-        (v) => ({ ok: true, v }),
-        (err) => ({ ok: false, code: err?.code ?? '' }),
-      )
-      inserting = false
-      if (res.ok && (res.v?.inserted === 'skill' || res.v?.inserted === 'text')) {
-        const latest = seq === actionSeq
-        last = { id, row: at, chatKey: originChat, at: Date.now(), busy: false, failed: false }
-        if (latest) for (const [r] of [...said]) tell(r)
-        clip = NONE
-        hold([])
-        void request('skills.use', {
-          name: s.name,
-          stay,
-          inserted: true,
-          mirror: latest,
-          originFamily,
-        }).catch(() => {})
-        return { say: null }
-      }
-      if (['not_permitted', 'capability_denied', 'unknown_method'].includes(res.code)) {
-        canInsert = false
+  async function send(mine, method, params, call = '') {
+    const { row: at, n } = mine
+    const asked = stay
+    const got = (await request(method, params).catch(() => null)) ?? { say: 'no-answer' }
+    mine.busy = false
+    mine.failed = got.say === 'not-copied'
+    stampSeen(mine, got, asked)
+    if (last === mine && asked === stay && got.family !== undefined && isNewest(got)) {
+      if (got.family !== front.family) {
+        front.family = got.family
         draw()
       }
-      if (seq !== actionSeq) return { say: 'replaced' }
-      return ask(id, 'skills.use', { name: s.name, copyOnly: true, originChat, originFamily }, at)
     }
-    return ask(id, 'skills.use', { name: s.name }, at)
+    if (got.copied ?? !['not-copied', 'replaced', 'no-answer'].includes(got.say)) copied(n, at)
+    // WHY: a later press of the same row has its own word.
+    if ((last === mine || last.row !== at) && !hasNewer(at, n))
+      tell(at, n < clip ? outdated(got.say, Date.now()) : got.say, { call, n })
+    return got
+  }
+
+  // ADR-0168, ADR-0169: where Orca lets a panel put a skill into a Chat, that is tried first and inside the click itself,
+  // which Orca asks for. WHY: only Orca knows whether a Chat's input is there: sideby sees neither the page of a new Chat
+  // nor the tabs of some workspaces. A terminal in front is left to the worker, which types the call.
+  async function chooseSkill(s, at, id = `use ${at}`) {
+    // WHY: the user can be in another Chat or workspace by the time Orca or the worker has looked, and the worker has to
+    // know which skill was clicked and for whom.
+    const origin = {
+      originPlace: list.place ?? '',
+      originChat: front.chatKey ?? '',
+      originFamily: front.fresh ? front.family : '',
+    }
+    if (!canInsert || front.terminal) return ask(id, 'skills.use', { name: s.name, ...origin }, at)
+    if (isTwice(id)) {
+      last.at = Date.now()
+      return undefined
+    }
+    // WHY: Orca may still be reading a Chat's skills, and a second one would land in front of the first.
+    if (inserting) {
+      tell(at, 'chat-busy', { n: ++presses })
+      return { say: 'chat-busy' }
+    }
+    const mine = pressed(id, at)
+    const asked = stay
+    inserting = true
+    let res
+    try {
+      res = { got: (await insertSkill(s.name))?.inserted }
+    } catch (err) {
+      res = { code: err?.code }
+    }
+    inserting = false
+    const latest = last === mine
+    if (res.got === 'skill' || res.got === 'text') {
+      mine.busy = false
+      // WHY: a press made while this one was on its way was not done, and its row goes on saying so.
+      if (!hasNewer(at, mine.n)) tell(at)
+      void request('skills.use', { name: s.name, inserted: true, mirror: latest, ...origin }).then(
+        (got) => {
+          stampSeen(mine, got, asked)
+          if (got?.copied) copied(mine.n, at)
+        },
+        () => {},
+      )
+      return { say: null }
+    }
+    if (REFUSED.includes(res.code)) {
+      canInsert = false
+      draw()
+    }
+    if (!latest) {
+      mine.busy = false
+      if (last.row !== at && !hasNewer(at, mine.n)) tell(at, 'replaced', { n: mine.n })
+      return { say: 'replaced' }
+    }
+    return send(mine, 'skills.use', { name: s.name, copyOnly: true, ...origin })
   }
 
   // WHY: a press with the mouse gives the keyboard back to the terminal; someone who came by keyboard stays here.
@@ -505,19 +478,9 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
     // WHY: what a click answered says what to do next; where the row is too narrow for it, its tooltip has the rest.
     const say = (text) =>
       el('span', { class: word ? 'k-say said' : 'k-say', key: 'say', title: word || null }, text)
-    const nth = taken.indexOf(s.name) + 1
-    const number = nth || lastTaken.indexOf(s.name) + 1 || ''
-    const badge = el(
-      'span',
-      nth
-        ? { class: 'k-nth', key: 'nth', role: 'img', 'aria-label': t.nth(nth) }
-        : { class: 'k-nth', key: 'nth', 'aria-hidden': 'true' },
-      number ? svgIcon('check', 10) : null,
-      String(number),
-    )
     return el(
       'div',
-      { class: `k-row${sel ? ' sel' : ''}${nth ? ' taken' : ''}`, key: at },
+      { class: `k-row${sel ? ' sel' : ''}`, key: at },
       el(
         'button',
         {
@@ -531,7 +494,7 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
           },
         },
         label
-          ? [el('span', { class: 'k-name' }, label), say(word || (aside ? about : call)), badge]
+          ? [el('span', { class: 'k-name' }, label), say(word || (aside ? about : call))]
           : [
               el(
                 'span',
@@ -542,7 +505,6 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
                 day ? el('span', { class: 'k-day' }, day) : null,
               ),
               say(word || about || '\u00a0'),
-              badge,
             ],
       ),
       more ?? null,
@@ -684,8 +646,13 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
     const hadKeys = box.querySelector('.k-ask')?.contains(document.activeElement)
     move = { ...from, stage: 'busy', undo }
     draw()
+    const asked = stay
     const got = await request('skills.manual', { name: from.name, off, undo }).catch(() => null)
-    if (got?.ok) {
+    if (got?.ok && asked !== stay) {
+      // WHY: the choice holds everywhere, so its answer still shows, but that list is of the visit before, and the one on
+      // the screen may have been read before the choice was kept.
+      if (shown) void load()
+    } else if (got?.ok) {
       const manual = () => Boolean(list?.skills?.find((s) => s.name === from.name)?.manualBy)
       const before = manual()
       // WHY: the new list may be refused by `take` while the use is not counted, and the move must show all the same.
@@ -694,9 +661,9 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
         const { manualBy, hides, auto } = fresh.get(s.name) ?? { ...s, manualBy: off ? undefined : 'user' }
         return { ...s, manualBy, hides, auto }
       }
-      const patched = list?.ok && (!got.list?.place || got.list.place === list.place)
+      const patched = list?.ok && (got.list?.place === undefined || got.list.place === list.place)
       if (patched) list = { ...list, skills: list.skills.map((s) => (s.name === from.name ? now(s) : s)) }
-      if (got.list?.ok) take(got.list)
+      if (got.list?.ok) take(got.list, asked)
       // WHY: a row in the part itself stays for its Undo and leaves with it.
       if (manual() !== before && !inPart(from.at)) travel(from.name, before)
     }
@@ -804,10 +771,6 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
       ev.stopPropagation()
       search('')
       input.focus({ preventScroll: true })
-    } else if (taken.length) {
-      ev.preventDefault()
-      ev.stopPropagation()
-      startOver(ev)
     }
   })
 
@@ -973,9 +936,15 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
     choosing = id
     chooseSay = ''
     draw()
+    const asked = stay
     const got = await request('skills.workflow', { id }).catch(() => null)
+    if (asked !== stay) {
+      // WHY: that list is of the visit before, and the one on the screen may have been read before the choice was kept.
+      if (got?.ok && shown) void load()
+      return
+    }
     choosing = ''
-    if (got?.ok) take(got)
+    if (got?.ok) take(got, asked)
     else chooseSay = t.workflowFailed
     draw()
   }
@@ -1105,161 +1074,44 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
     )
   }
 
-  function startOver(ev) {
-    ++actionSeq
-    clearRecopyState()
-    startedOver = Date.now()
-    stay = newStay()
-    last = { id: '', row: '', chatKey: '', at: 0, busy: false }
-    for (const row of [...said.keys()]) tell(row)
-    clip = NONE
-    hold([])
-    void request('skills.clear').catch(() => {})
-    // WHY: the button goes away, and someone who came by keyboard would be nowhere.
-    if (ev && !ev.detail) input.focus()
-  }
-
-  async function recopyPicked() {
-    if (!taken.length) return
-    ++actionSeq
-    const had = clearRecopyState()
-    const seq = recopySeq
-    const here = stay
-    if (had) draw()
-    const got = (await request('skills.recopy', { stay }).catch(() => null)) ?? { say: 'no-answer' }
-    if (here !== stay || seq !== recopySeq) return
-    if (!got.frontSeq || got.frontSeq >= newestFrontSeq) {
-      if (got.frontSeq) newestFrontSeq = got.frontSeq
-      if (got.chatKey !== undefined) front.chatKey = got.chatKey
-    }
-    if (got.say === 'chat') {
-      know(got, true)
-      recopied = true
-      recopySay = ''
-      recopyTimer = setTimeout(() => {
-        if (seq !== recopySeq) return
-        recopied = false
-        draw()
-      }, SAID_MS.removed)
-      draw()
-      return
-    }
-    if (got.say === null && Array.isArray(got.taken) && !got.taken.length) {
-      know(got, true)
-      return
-    }
-    recopyFailed = true
-    recopySay = got.say || 'not-copied'
-    recopyTimer = setTimeout(() => {
-      if (seq !== recopySeq) return
-      recopyFailed = false
-      recopySay = ''
-      draw()
-    }, REASON_MS)
-    draw()
-  }
-
-  // ADR-0162, ADR-0168: what a click does here, said before it when copying is used. It folds, so nothing above it moves.
-  function drawFoot() {
-    const n = taken.length
-    const says =
-      !list?.ok || !list.skills.length
-        ? ''
-        : front.cutOff
-          ? 'cutOff'
-          : front.chat && (!canInsert || n > 0)
-            ? n
-              ? n > 1
-                ? 'many'
-                : 'one'
-              : !canInsert && !(input.value.trim() && !hits().length)
-                ? 'before'
-                : ''
-            : ''
-    const cls = says ? 'k-foot open' : 'k-foot'
-    // WHY: the text stays while its fold shuts.
-    if (!says) {
-      foot.className = cls
-      return
-    }
-    const words = says === 'before' ? (front.family ? t.inChat.before : t.inChat.single) : t.inChat[says]
-    const lines =
-      says === 'cutOff'
-        ? [t.cutOff]
-        : recopyFailed && n
-          ? [words[0].replace('{n}', n), t['not-copied']()]
-          : words.map((x, i) => (i === 1 && clip.apart ? t.inChat.apart : x.replace('{n}', n)))
-    const say = el(
-      'div',
-      { class: 'k-foot-say', key: n ? 'n' : says },
-      lines.map((x) => el('span', null, x)),
-    )
-    const acts = n
-      ? el(
-          'div',
-          { class: 'k-foot-acts', key: 'acts' },
-          el(
-            'button',
-            {
-              class: 'k-btn k-recopy',
-              key: 'recopy',
-              type: 'button',
-              title: t.recopyTip,
-              onclick: recopyPicked,
-            },
-            recopied ? t.recopyDone : recopyFailed ? t.retry : t.recopy,
-          ),
-          el(
-            'button',
-            {
-              class: 'k-btn k-over',
-              key: 'over',
-              type: 'button',
-              title: t.startOverTip,
-              onclick: startOver,
-            },
-            t.startOver,
-          ),
-        )
-      : null
-    const line = el('div', { class: 'k-foot-line' }, say, acts)
-    morph(foot, el('div', { class: cls }, el('div', { class: 'k-fold-in' }, line)))
-  }
-
   function draw() {
     wipe.hidden = !input.value
     if (!shown) return
     morph(box, el('div', { class: 'k-list' }, content()))
-    const recopyWord =
-      recopied && list?.ok
-        ? t.recopyDone
-        : recopyFailed && list?.ok
-          ? sayOf({ say: recopySay || 'not-copied' })
-          : ''
-    const now = said.get(last.row)
-    const word = recopyWord || (now && list?.ok ? sayOf(now) : moveWord())
+    const now = said.get(spoken)
+    const word = now && list?.ok ? sayOf(now) : moveWord()
     if (live.textContent !== word) live.textContent = word
-    drawFoot()
+    const cannotTell = front.cutOff && !canInsert && list?.ok && list.skills.length > 0
+    foot.className = cannotTell ? 'k-foot open' : 'k-foot'
   }
 
   function see(got) {
-    if (!got) return
-    if (got.frontSeq && got.frontSeq < newestFrontSeq) return
-    if (got.frontSeq) newestFrontSeq = got.frontSeq
-    const chat = got.chat === true
+    if (!got || !isNewest(got)) return
     const next = {
       family: got.family ?? front.family,
-      chat,
-      chatKey: chat ? (got.chatKey ?? front.chatKey) : '',
+      terminal: got.terminal === true,
+      chatKey: got.chatKey,
       cutOff: got.cutOff === true,
+      fresh: true,
     }
     if (JSON.stringify(next) === JSON.stringify(front)) return
     front = next
     draw()
   }
-  function take({ family, chat, chatKey, frontSeq, cutOff, ...got }) {
-    // WHY: no answer says nothing about the tab in front.
-    if (!got.lost) see({ family, chat, chatKey, frontSeq, cutOff })
+  // WHY: `opening` marks the first list of this visit, whose look was taken when the view opened before any press.
+  function take(
+    { family, chat, terminal, chatKey, workerId, frontSeq, cutOff, ...got },
+    asked = stay,
+    opening = false,
+  ) {
+    if (asked !== stay || !isRunning(workerId)) return
+    // WHY: only against another list. A look at the front alone is quick, and must not turn away a list that took longer.
+    if (frontSeq && frontSeq < heard.list) return
+    heard.list = frontSeq || heard.list
+    if (opening && !front.fresh && last.stay === stay && last.chatKey === undefined)
+      Object.assign(last, { chatKey, terminal: terminal === true, family: family ?? '' })
+    // WHY: no answer says nothing about the tab in front, nor does a list the worker sends once its uses are counted.
+    if (!got.lost && family !== undefined) see({ family, terminal, chatKey, workerId, frontSeq, cutOff })
     if (got.ok) tries = 0
     // WHY: a list on the screen stays when a later read fails or could not count the use, and the same list draws
     // nothing again.
@@ -1270,14 +1122,15 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
     list = got
     draw()
   }
-  const load = (params) =>
-    request('skills.list', params)
+  const load = (params, opening) => {
+    const asked = stay
+    return request('skills.list', params)
       .catch(() => ({ ok: false, lost: true }))
-      .then(take)
+      .then((got) => take(got, asked, opening))
+  }
   // WHY: a request made while Orca starts the plugin anew has no answer; the next one that has reads the list again.
-  function poll(got, asked) {
+  function poll(got) {
     see(got)
-    if (got && asked === stay && !last.busy) know(got, true)
     // WHY: sideby may still be starting; a failure that stays is left to the user's own click.
     if (list?.lost) void load()
     else if (list?.ok === false && tries < 3) {
@@ -1297,16 +1150,6 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
   return {
     node,
     take,
-    syncTaken(got) {
-      const next = got?.taken ?? []
-      if (!next.length) {
-        ++recopySeq
-        stay = newStay()
-      }
-      clip = next.length ? { taken: next, apart: got?.apart === true } : NONE
-      for (const [r, v] of [...said]) if (!STAYS.includes(v.say)) tell(r)
-      hold(next)
-    },
     refresh: () => load(),
     focusSearch: () => {
       input.focus()
@@ -1315,16 +1158,21 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
     show() {
       shown = true
       node.hidden = false
+      stay++
+      // WHY: another tab may have come to the front since; the family stays, so that the rows do not change twice.
+      front = { ...front, terminal: false, chatKey: undefined, fresh: false }
+      choosing = ''
+      chooseSay = ''
       // WHY: a failed answer may be long mended.
       if (list?.ok === false) list = null
       draw()
-      void load()
+      void load(undefined, true)
       // WHY: Orca tells a plugin nothing when another tab comes to the front, and the row shows that AI's form of the call.
       timer ??= setInterval(() => {
         if (document.visibilityState === 'hidden') return
         const asked = stay
-        void request('skills.front', { stay }).then(
-          (got) => poll(got, asked),
+        void request('skills.front').then(
+          (got) => asked === stay && poll(got),
           () => {},
         )
       }, FRONT_MS)
@@ -1332,6 +1180,7 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
     hide() {
       shown = false
       node.hidden = true
+      stay++
       clearInterval(timer)
       timer = null
     },

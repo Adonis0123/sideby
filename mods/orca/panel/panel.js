@@ -19955,11 +19955,12 @@ function createSideView({
 }
 
 // skills.js
-var SAID_MS2 = { copied: 3e3, paste: 3e3, chat: 3e3, removed: 2e3 };
+var SAID_MS2 = { copied: 3e3, paste: 3e3 };
 var REASON_MS = 6e3;
 var DOUBLE_MS = 500;
 var FRONT_MS = 2e3;
 var RETRY_QUIET_MS = 200;
+var REFUSED = ["not_permitted", "capability_denied", "unknown_method"];
 var MOST_USED = 8;
 var FEW_USED = 3;
 var FEW_MANUAL = 8;
@@ -19977,8 +19978,6 @@ var TEXT = {
   en: {
     search: "Search skills",
     paste: (key) => `Copied. Press ${key}.`,
-    chat: () => "Copied",
-    removed: () => "Removed",
     "chat-busy": () => "Inserting the previous skill. Click again.",
     copied: (_2, call) => `Copied ${call}`.trim(),
     "no-host": () => "Copied. No AI found. Paste into an AI.",
@@ -20028,19 +20027,6 @@ var TEXT = {
     less: "Show less",
     auto: "Auto",
     cutOff: "Cannot tell which tab is active here, so clicking a skill only copies it.",
-    inChat: {
-      before: ["Click to copy. Click more to combine, click again to remove."],
-      single: ["Click a skill to copy it."],
-      one: ["1 skill picked — paste in the Chat.", "If text is already there, paste at the very start."],
-      many: ["{n} skills picked — paste in the Chat.", "If text is already there, paste at the very start."],
-      apart: "In click order. Click a picked row to remove it."
-    },
-    recopy: "Copy",
-    recopyDone: "Copied",
-    recopyTip: "Copy the picked skills again.",
-    startOver: "Clear",
-    startOverTip: "Clear picked skills.",
-    nth: (n) => `Picked, number ${n} in click order`,
     emptyTitle: "No skills yet",
     emptyText: "Ask your AI to write a skill, or add one with this command:",
     noMatchTitle: (q2) => `No skills match “${q2}”`,
@@ -20055,8 +20041,6 @@ var TEXT = {
   zh: {
     search: "搜索技能",
     paste: (key) => `已复制，按 ${key} 粘贴`,
-    chat: () => "已复制",
-    removed: () => "已取消",
     "chat-busy": () => "正在填入前一个，再点一次",
     copied: (_2, call) => `已复制 ${call}`.trim(),
     "no-host": () => "已复制，没找到 AI，请粘贴到 AI 里",
@@ -20121,19 +20105,6 @@ var TEXT = {
     less: "收起",
     auto: "自动",
     cutOff: "无法识别当前所在的标签页，点击技能只会复制。",
-    inChat: {
-      before: ["点击即复制，可连点多选，再点取消"],
-      single: ["点击技能即可复制"],
-      one: ["已选 1 个，直接去输入框粘贴", "输入框已有字时，请粘贴在最开头"],
-      many: ["已选 {n} 个，直接去输入框粘贴", "输入框已有字时，请粘贴在最开头"],
-      apart: "按点击顺序排好，再点已选项可取消"
-    },
-    recopy: "复制",
-    recopyDone: "已复制",
-    recopyTip: "重新复制这组已选技能",
-    startOver: "清空",
-    startOverTip: "清空已选技能",
-    nth: (n) => `已选，排在第 ${n} 个`,
     emptyTitle: "还没有技能",
     emptyText: "让 AI 写一个技能，或运行这条命令添加：",
     noMatchTitle: (q2) => `没有找到「${q2}」`,
@@ -20148,7 +20119,7 @@ var TEXT = {
 };
 var FIX2 = { old: "sideby update", missing: "npm install -g sideby" };
 var CJK = /[\u3400-\u9fff]/;
-var STAYS = ["no-answer", "not-copied", "replaced"];
+var STAYS = ["no-answer", "not-copied", "replaced", "chat-busy"];
 var outdated = (say, since) => !say || STAYS.includes(say) ? say : Date.now() - since < DOUBLE_MS ? "replaced" : null;
 function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, insertSkill, zh, opened, mostUsed }) {
   const t = TEXT[zh ? "zh" : "en"];
@@ -20161,55 +20132,27 @@ function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, 
   let tries2 = 0;
   let canInsert = typeof insertSkill === "function";
   let inserting = false;
-  let front = { family: "", chat: false, chatKey: "", cutOff: false };
-  let newestFrontSeq = 0;
-  let stays = 0;
-  let actionSeq = 0;
-  let recopySeq = 0;
-  const newStay = () => `${Date.now()} ${++stays}`;
-  let stay = newStay();
-  let taken = [];
-  const NONE = { taken: [], apart: false };
-  let clip = NONE;
-  let lastTaken = [];
-  let recopied = false;
-  let recopyFailed = false;
-  let recopySay = "";
-  let recopyTimer = null;
-  let startedOver = 0;
-  function clearRecopyState() {
-    ++recopySeq;
-    if (!recopied && !recopyFailed && !recopySay) return false;
-    clearTimeout(recopyTimer);
-    recopied = false;
-    recopyFailed = false;
-    recopySay = "";
+  let front = { family: "", terminal: false, chatKey: void 0, cutOff: false, fresh: false };
+  let stay = 0;
+  let heard = { worker: "", seq: 0, list: 0 };
+  const ended = /* @__PURE__ */ new Set();
+  function isRunning(worker) {
+    if (!worker || worker === heard.worker) return true;
+    if (ended.has(worker)) return false;
+    if (heard.worker) ended.add(heard.worker);
+    heard = { worker, seq: 0, list: 0 };
     return true;
   }
-  function hold(names = []) {
-    if (names.join() === taken.join()) return;
-    if (names.length) lastTaken = names;
-    taken = names;
-    if (!names.length) clearRecopyState();
-    draw();
+  function isNewest({ workerId, frontSeq }) {
+    if (!isRunning(workerId)) return false;
+    if (!frontSeq) return true;
+    if (frontSeq < heard.seq) return false;
+    heard.seq = frontSeq;
+    return true;
   }
-  function onBlur() {
+  window.addEventListener("blur", () => {
     last.left = true;
-  }
-  function know(got, here) {
-    if (!got.taken) return;
-    if (got.taken.length) {
-      const was = clip;
-      clip = { taken: got.taken, apart: got.apart === true };
-      if (here) hold(got.taken);
-      if (was.apart !== clip.apart) draw();
-    } else {
-      if (got.say !== void 0 && ["not-copied", "replaced", "no-answer"].includes(got.say)) return;
-      if (here) hold();
-      clip = NONE;
-    }
-  }
-  window.addEventListener("blur", onBlur);
+  });
   let shown = false;
   let picked = 0;
   let timer = null;
@@ -20262,7 +20205,11 @@ function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, 
     svgIcon2("clear", 12)
   );
   const box = el2("div", { class: "k-list" });
-  const foot = el2("div", { class: "k-foot" });
+  const foot = el2(
+    "div",
+    { class: "k-foot" },
+    el2("div", { class: "k-fold-in" }, el2("div", { class: "k-foot-line" }, t.cutOff))
+  );
   const live = el2("p", { class: "k-live", role: "status" });
   const node2 = el2(
     "section",
@@ -20288,111 +20235,123 @@ function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, 
     picked = 0;
     draw();
   }
-  function tell(at2, say, more) {
+  let spoken = "";
+  function tell(at2, say, { quiet, ...more } = {}) {
     clearTimeout(hush.get(at2));
     if (!say && !said.has(at2)) return;
-    if (say) said.set(at2, { say, ...more, since: Date.now() });
-    else said.delete(at2);
-    if (say)
+    if (say) {
+      if (!quiet) spoken = at2;
+      said.set(at2, { say, ...more, since: Date.now() });
       hush.set(
         at2,
         setTimeout(() => tell(at2), SAID_MS2[say] ?? REASON_MS)
       );
+    } else said.delete(at2);
     draw();
   }
   let last = { id: "", row: "", at: 0, busy: false };
+  let presses = 0;
+  function pressed(id, row2) {
+    const { terminal, chatKey, fresh } = front;
+    const seen = { stay, place: list2?.place, terminal, chatKey, family: fresh ? front.family : "" };
+    last = { id, row: row2, n: ++presses, at: Date.now(), busy: true, ...seen };
+    return last;
+  }
+  const sameTarget = () => last.stay === stay && last.place === list2?.place && last.terminal === front.terminal && (front.chatKey === void 0 || last.chatKey === front.chatKey) && (!last.family || !front.family || last.family === front.family);
+  const isRecent = (id) => last.id === id && !last.failed && Date.now() - last.at < DOUBLE_MS;
+  const isTwice = (id) => isRecent(id) && sameTarget();
+  const hasNewer = (at2, n) => said.get(at2)?.n > n;
+  let clip = 0;
+  function copied(n, at2) {
+    if (n < clip) return;
+    clip = n;
+    for (const [row2, { say, since, ...more }] of [...said]) {
+      const now = outdated(say, since);
+      if (row2 !== at2 && now !== say) tell(row2, now, { ...more, quiet: true });
+    }
+  }
+  function stampSeen(mine2, got, asked) {
+    if (asked === stay && mine2.chatKey === void 0 && got?.chatKey !== void 0) {
+      mine2.chatKey = got.chatKey;
+      mine2.terminal = got.terminal === true;
+      mine2.family = got.family ?? mine2.family;
+    }
+  }
   async function ask(id, method, params, at2, call = "") {
-    const twice = last.id === id && !last.failed && (last.busy || Date.now() - last.at < DOUBLE_MS);
-    const again = twice && last.left === true;
-    if (twice && !again) {
+    const withinWindow = last.stay === stay && isRecent(id);
+    if (withinWindow && !last.left && sameTarget()) {
       last.at = Date.now();
       return void 0;
     }
-    ++actionSeq;
-    clearRecopyState();
-    const settle = () => {
-      for (const [row2, { say, since, name }] of [...said]) {
-        const now = clip.taken.includes(name) && !STAYS.includes(say) ? null : outdated(say, since);
-        if (row2 !== at2 && now !== say) tell(row2, now);
-      }
-    };
-    if (!front.chat) settle();
-    const mine2 = { id, row: at2, chatKey: front.chatKey, at: Date.now(), busy: true };
-    last = mine2;
-    const here = stay;
-    const asks = { ...params, stay, ...again ? { again } : {} };
-    const got = await request(method, asks).catch(() => null) ?? { say: "no-answer" };
+    return send(pressed(id, at2), method, withinWindow ? { ...params, again: true } : params, call);
+  }
+  async function send(mine2, method, params, call = "") {
+    const { row: at2, n } = mine2;
+    const asked = stay;
+    const got = await request(method, params).catch(() => null) ?? { say: "no-answer" };
     mine2.busy = false;
-    if (startedOver > mine2.at || here !== stay) return got;
     mine2.failed = got.say === "not-copied";
-    if (!got.frontSeq || got.frontSeq >= newestFrontSeq) {
-      if (got.frontSeq) newestFrontSeq = got.frontSeq;
-      if (got.chatKey !== void 0) front.chatKey = got.chatKey;
+    stampSeen(mine2, got, asked);
+    if (last === mine2 && asked === stay && got.family !== void 0 && isNewest(got)) {
+      if (got.family !== front.family) {
+        front.family = got.family;
+        draw();
+      }
     }
-    know(got, true);
-    if (front.chat) settle();
-    const more = { call, name: params.name };
-    if (last === mine2 && (!got.frontSeq || got.frontSeq >= newestFrontSeq) && got.family !== void 0 && got.family !== front.family) {
-      front.family = got.family;
-      draw();
-    }
-    if (last === mine2) tell(at2, got.say, more);
-    else if (last.row !== at2)
-      tell(at2, clip.taken.includes(params.name) ? null : outdated(got.say, Date.now()), more);
+    if (got.copied ?? !["not-copied", "replaced", "no-answer"].includes(got.say)) copied(n, at2);
+    if ((last === mine2 || last.row !== at2) && !hasNewer(at2, n))
+      tell(at2, n < clip ? outdated(got.say, Date.now()) : got.say, { call, n });
     return got;
   }
   async function chooseSkill(s, at2, id = `use ${at2}`) {
-    if (front.chat && canInsert) {
-      const sameDest = !front.chatKey || !last.chatKey || front.chatKey === last.chatKey;
-      const twice = last.id === id && sameDest && !last.failed && (inserting || Date.now() - last.at < DOUBLE_MS);
-      if (twice) {
-        last.at = Date.now();
-        return void 0;
-      }
-      if (inserting) {
-        tell(at2, "chat-busy", { name: s.name });
-        return { say: "chat-busy" };
-      }
-      const seq = ++actionSeq;
-      clearRecopyState();
-      const originChat = front.chatKey;
-      const originFamily = front.family;
-      let p;
-      try {
-        p = insertSkill(s.name);
-      } catch (err) {
-        p = Promise.reject(err);
-      }
-      inserting = true;
-      const res = await p.then(
-        (v2) => ({ ok: true, v: v2 }),
-        (err) => ({ ok: false, code: err?.code ?? "" })
-      );
-      inserting = false;
-      if (res.ok && (res.v?.inserted === "skill" || res.v?.inserted === "text")) {
-        const latest = seq === actionSeq;
-        last = { id, row: at2, chatKey: originChat, at: Date.now(), busy: false, failed: false };
-        if (latest) for (const [r] of [...said]) tell(r);
-        clip = NONE;
-        hold([]);
-        void request("skills.use", {
-          name: s.name,
-          stay,
-          inserted: true,
-          mirror: latest,
-          originFamily
-        }).catch(() => {
-        });
-        return { say: null };
-      }
-      if (["not_permitted", "capability_denied", "unknown_method"].includes(res.code)) {
-        canInsert = false;
-        draw();
-      }
-      if (seq !== actionSeq) return { say: "replaced" };
-      return ask(id, "skills.use", { name: s.name, copyOnly: true, originChat, originFamily }, at2);
+    const origin = {
+      originPlace: list2.place ?? "",
+      originChat: front.chatKey ?? "",
+      originFamily: front.fresh ? front.family : ""
+    };
+    if (!canInsert || front.terminal) return ask(id, "skills.use", { name: s.name, ...origin }, at2);
+    if (isTwice(id)) {
+      last.at = Date.now();
+      return void 0;
     }
-    return ask(id, "skills.use", { name: s.name }, at2);
+    if (inserting) {
+      tell(at2, "chat-busy", { n: ++presses });
+      return { say: "chat-busy" };
+    }
+    const mine2 = pressed(id, at2);
+    const asked = stay;
+    inserting = true;
+    let res;
+    try {
+      res = { got: (await insertSkill(s.name))?.inserted };
+    } catch (err) {
+      res = { code: err?.code };
+    }
+    inserting = false;
+    const latest = last === mine2;
+    if (res.got === "skill" || res.got === "text") {
+      mine2.busy = false;
+      if (!hasNewer(at2, mine2.n)) tell(at2);
+      void request("skills.use", { name: s.name, inserted: true, mirror: latest, ...origin }).then(
+        (got) => {
+          stampSeen(mine2, got, asked);
+          if (got?.copied) copied(mine2.n, at2);
+        },
+        () => {
+        }
+      );
+      return { say: null };
+    }
+    if (REFUSED.includes(res.code)) {
+      canInsert = false;
+      draw();
+    }
+    if (!latest) {
+      mine2.busy = false;
+      if (last.row !== at2 && !hasNewer(at2, mine2.n)) tell(at2, "replaced", { n: mine2.n });
+      return { say: "replaced" };
+    }
+    return send(mine2, "skills.use", { name: s.name, copyOnly: true, ...origin });
   }
   const press = (run) => (ev) => {
     run();
@@ -20414,17 +20373,9 @@ function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, 
     const about = !zh && CJK.test(line2 ?? "") ? s.description ?? line2 : line2;
     const note = s.manualBy && !mark ? tag ?? markOf(s) : "";
     const say = (text4) => el2("span", { class: word ? "k-say said" : "k-say", key: "say", title: word || null }, text4);
-    const nth = taken.indexOf(s.name) + 1;
-    const number = nth || lastTaken.indexOf(s.name) + 1 || "";
-    const badge = el2(
-      "span",
-      nth ? { class: "k-nth", key: "nth", role: "img", "aria-label": t.nth(nth) } : { class: "k-nth", key: "nth", "aria-hidden": "true" },
-      number ? svgIcon2("check", 10) : null,
-      String(number)
-    );
     return el2(
       "div",
-      { class: `k-row${sel ? " sel" : ""}${nth ? " taken" : ""}`, key: at2 },
+      { class: `k-row${sel ? " sel" : ""}`, key: at2 },
       el2(
         "button",
         {
@@ -20437,7 +20388,7 @@ function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, 
             void chooseSkill(s, at2);
           }
         },
-        label ? [el2("span", { class: "k-name" }, label), say(word || (aside ? about : call)), badge] : [
+        label ? [el2("span", { class: "k-name" }, label), say(word || (aside ? about : call))] : [
           el2(
             "span",
             { class: "k-top" },
@@ -20446,8 +20397,7 @@ function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, 
             note ? el2("span", { class: "k-tag" }, note) : null,
             day ? el2("span", { class: "k-day" }, day) : null
           ),
-          say(word || about || " "),
-          badge
+          say(word || about || " ")
         ]
       ),
       more ?? null,
@@ -20566,8 +20516,11 @@ function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, 
     const hadKeys = box.querySelector(".k-ask")?.contains(document.activeElement);
     move = { ...from, stage: "busy", undo };
     draw();
+    const asked = stay;
     const got = await request("skills.manual", { name: from.name, off, undo }).catch(() => null);
-    if (got?.ok) {
+    if (got?.ok && asked !== stay) {
+      if (shown) void load2();
+    } else if (got?.ok) {
       const manual = () => Boolean(list2?.skills?.find((s) => s.name === from.name)?.manualBy);
       const before = manual();
       const fresh = new Map((got.list?.skills ?? []).map((s) => [s.name, s]));
@@ -20575,9 +20528,9 @@ function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, 
         const { manualBy, hides, auto } = fresh.get(s.name) ?? { ...s, manualBy: off ? void 0 : "user" };
         return { ...s, manualBy, hides, auto };
       };
-      const patched = list2?.ok && (!got.list?.place || got.list.place === list2.place);
+      const patched = list2?.ok && (got.list?.place === void 0 || got.list.place === list2.place);
       if (patched) list2 = { ...list2, skills: list2.skills.map((s) => s.name === from.name ? now(s) : s) };
-      if (got.list?.ok) take(got.list);
+      if (got.list?.ok) take(got.list, asked);
       if (manual() !== before && !inPart(from.at)) travel(from.name, before);
     }
     if (got?.ok && (undo || got.changed === false)) {
@@ -20663,10 +20616,6 @@ function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, 
       ev.stopPropagation();
       search2("");
       input.focus({ preventScroll: true });
-    } else if (taken.length) {
-      ev.preventDefault();
-      ev.stopPropagation();
-      startOver(ev);
     }
   });
   let startsOpen = null;
@@ -20808,9 +20757,14 @@ function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, 
     choosing = id;
     chooseSay = "";
     draw();
+    const asked = stay;
     const got = await request("skills.workflow", { id }).catch(() => null);
+    if (asked !== stay) {
+      if (got?.ok && shown) void load2();
+      return;
+    }
     choosing = "";
-    if (got?.ok) take(got);
+    if (got?.ok) take(got, asked);
     else chooseSay = t.workflowFailed;
     draw();
   }
@@ -20924,129 +20878,36 @@ function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, 
       )
     );
   }
-  function startOver(ev) {
-    ++actionSeq;
-    clearRecopyState();
-    startedOver = Date.now();
-    stay = newStay();
-    last = { id: "", row: "", chatKey: "", at: 0, busy: false };
-    for (const row2 of [...said.keys()]) tell(row2);
-    clip = NONE;
-    hold([]);
-    void request("skills.clear").catch(() => {
-    });
-    if (ev && !ev.detail) input.focus();
-  }
-  async function recopyPicked() {
-    if (!taken.length) return;
-    ++actionSeq;
-    const had = clearRecopyState();
-    const seq = recopySeq;
-    const here = stay;
-    if (had) draw();
-    const got = await request("skills.recopy", { stay }).catch(() => null) ?? { say: "no-answer" };
-    if (here !== stay || seq !== recopySeq) return;
-    if (!got.frontSeq || got.frontSeq >= newestFrontSeq) {
-      if (got.frontSeq) newestFrontSeq = got.frontSeq;
-      if (got.chatKey !== void 0) front.chatKey = got.chatKey;
-    }
-    if (got.say === "chat") {
-      know(got, true);
-      recopied = true;
-      recopySay = "";
-      recopyTimer = setTimeout(() => {
-        if (seq !== recopySeq) return;
-        recopied = false;
-        draw();
-      }, SAID_MS2.removed);
-      draw();
-      return;
-    }
-    if (got.say === null && Array.isArray(got.taken) && !got.taken.length) {
-      know(got, true);
-      return;
-    }
-    recopyFailed = true;
-    recopySay = got.say || "not-copied";
-    recopyTimer = setTimeout(() => {
-      if (seq !== recopySeq) return;
-      recopyFailed = false;
-      recopySay = "";
-      draw();
-    }, REASON_MS);
-    draw();
-  }
-  function drawFoot() {
-    const n = taken.length;
-    const says = !list2?.ok || !list2.skills.length ? "" : front.cutOff ? "cutOff" : front.chat && (!canInsert || n > 0) ? n ? n > 1 ? "many" : "one" : !canInsert && !(input.value.trim() && !hits().length) ? "before" : "" : "";
-    const cls = says ? "k-foot open" : "k-foot";
-    if (!says) {
-      foot.className = cls;
-      return;
-    }
-    const words2 = says === "before" ? front.family ? t.inChat.before : t.inChat.single : t.inChat[says];
-    const lines = says === "cutOff" ? [t.cutOff] : recopyFailed && n ? [words2[0].replace("{n}", n), t["not-copied"]()] : words2.map((x, i) => i === 1 && clip.apart ? t.inChat.apart : x.replace("{n}", n));
-    const say = el2(
-      "div",
-      { class: "k-foot-say", key: n ? "n" : says },
-      lines.map((x) => el2("span", null, x))
-    );
-    const acts = n ? el2(
-      "div",
-      { class: "k-foot-acts", key: "acts" },
-      el2(
-        "button",
-        {
-          class: "k-btn k-recopy",
-          key: "recopy",
-          type: "button",
-          title: t.recopyTip,
-          onclick: recopyPicked
-        },
-        recopied ? t.recopyDone : recopyFailed ? t.retry : t.recopy
-      ),
-      el2(
-        "button",
-        {
-          class: "k-btn k-over",
-          key: "over",
-          type: "button",
-          title: t.startOverTip,
-          onclick: startOver
-        },
-        t.startOver
-      )
-    ) : null;
-    const line2 = el2("div", { class: "k-foot-line" }, say, acts);
-    morph2(foot, el2("div", { class: cls }, el2("div", { class: "k-fold-in" }, line2)));
-  }
   function draw() {
     wipe.hidden = !input.value;
     if (!shown) return;
     morph2(box, el2("div", { class: "k-list" }, content3()));
-    const recopyWord = recopied && list2?.ok ? t.recopyDone : recopyFailed && list2?.ok ? sayOf({ say: recopySay || "not-copied" }) : "";
-    const now = said.get(last.row);
-    const word = recopyWord || (now && list2?.ok ? sayOf(now) : moveWord());
+    const now = said.get(spoken);
+    const word = now && list2?.ok ? sayOf(now) : moveWord();
     if (live.textContent !== word) live.textContent = word;
-    drawFoot();
+    const cannotTell = front.cutOff && !canInsert && list2?.ok && list2.skills.length > 0;
+    foot.className = cannotTell ? "k-foot open" : "k-foot";
   }
   function see(got) {
-    if (!got) return;
-    if (got.frontSeq && got.frontSeq < newestFrontSeq) return;
-    if (got.frontSeq) newestFrontSeq = got.frontSeq;
-    const chat = got.chat === true;
+    if (!got || !isNewest(got)) return;
     const next = {
       family: got.family ?? front.family,
-      chat,
-      chatKey: chat ? got.chatKey ?? front.chatKey : "",
-      cutOff: got.cutOff === true
+      terminal: got.terminal === true,
+      chatKey: got.chatKey,
+      cutOff: got.cutOff === true,
+      fresh: true
     };
     if (JSON.stringify(next) === JSON.stringify(front)) return;
     front = next;
     draw();
   }
-  function take({ family, chat, chatKey, frontSeq, cutOff, ...got }) {
-    if (!got.lost) see({ family, chat, chatKey, frontSeq, cutOff });
+  function take({ family, chat, terminal, chatKey, workerId, frontSeq, cutOff, ...got }, asked = stay, opening = false) {
+    if (asked !== stay || !isRunning(workerId)) return;
+    if (frontSeq && frontSeq < heard.list) return;
+    heard.list = frontSeq || heard.list;
+    if (opening && !front.fresh && last.stay === stay && last.chatKey === void 0)
+      Object.assign(last, { chatKey, terminal: terminal === true, family: family ?? "" });
+    if (!got.lost && family !== void 0) see({ family, terminal, chatKey, workerId, frontSeq, cutOff });
     if (got.ok) tries2 = 0;
     const same2 = got.place === void 0 || got.place === list2?.place;
     const uncounted = list2?.ranked && !got.ranked && got.workflow === list2.workflow;
@@ -21055,10 +20916,12 @@ function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, 
     list2 = got;
     draw();
   }
-  const load2 = (params) => request("skills.list", params).catch(() => ({ ok: false, lost: true })).then(take);
-  function poll(got, asked) {
+  const load2 = (params, opening) => {
+    const asked = stay;
+    return request("skills.list", params).catch(() => ({ ok: false, lost: true })).then((got) => take(got, asked, opening));
+  };
+  function poll(got) {
     see(got);
-    if (got && asked === stay && !last.busy) know(got, true);
     if (list2?.lost) void load2();
     else if (list2?.ok === false && tries2 < 3) {
       tries2++;
@@ -21075,16 +20938,6 @@ function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, 
   return {
     node: node2,
     take,
-    syncTaken(got) {
-      const next = got?.taken ?? [];
-      if (!next.length) {
-        ++recopySeq;
-        stay = newStay();
-      }
-      clip = next.length ? { taken: next, apart: got?.apart === true } : NONE;
-      for (const [r, v2] of [...said]) if (!STAYS.includes(v2.say)) tell(r);
-      hold(next);
-    },
     refresh: () => load2(),
     focusSearch: () => {
       input.focus();
@@ -21093,14 +20946,18 @@ function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, 
     show() {
       shown = true;
       node2.hidden = false;
+      stay++;
+      front = { ...front, terminal: false, chatKey: void 0, fresh: false };
+      choosing = "";
+      chooseSay = "";
       if (list2?.ok === false) list2 = null;
       draw();
-      void load2();
+      void load2(void 0, true);
       timer ??= setInterval(() => {
         if (document.visibilityState === "hidden") return;
         const asked = stay;
-        void request("skills.front", { stay }).then(
-          (got) => poll(got, asked),
+        void request("skills.front").then(
+          (got) => asked === stay && poll(got),
           () => {
           }
         );
@@ -21109,6 +20966,7 @@ function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, 
     hide() {
       shown = false;
       node2.hidden = true;
+      stay++;
       clearInterval(timer);
       timer = null;
     }
@@ -27926,7 +27784,6 @@ async function init() {
     orca.plugin.on("agy.openPicker", () => openAgyPickerFromBar());
     orca.plugin.on("skills.open", () => openSkills(true));
     orca.plugin.on("skills.list", (list2) => skills.take(list2));
-    orca.plugin.on("skills.taken", (got) => skills.syncTaken(got));
     orca.plugin.on("sidechat.progress", (ev) => side.progress(ev));
     orca.plugin.on("sidechat.lost", (ev) => side.lost(ev.chats));
     orca.plugin.on("history.tools", (ev) => {

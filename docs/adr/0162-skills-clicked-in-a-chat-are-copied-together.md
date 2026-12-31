@@ -1,6 +1,6 @@
 # ADR-0162: Skills clicked one after another in a Chat are copied together
 
-Date: 2026-12-29. Status: accepted. Reverses "no stack" of ADR-0139 decision 1 for Orca Chats, and adds to ADR-0160 decision 4 what is copied there. Clicks into a terminal stay as they were.
+Date: 2026-12-29. Status: superseded by ADR-0169, which goes back to one skill per click and says what stays. Reversed "no stack" of ADR-0139 decision 1 for Orca Chats, and added to ADR-0160 decision 4 what is copied there. Clicks into a terminal stay as they were.
 
 ## Context
 

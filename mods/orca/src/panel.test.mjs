@@ -1,4 +1,5 @@
-import { afterEach, assert, test } from 'orca/testing'
+import { afterEach, assert, mockHost, mountWorker, test } from 'orca/testing'
+import * as main from './worker.mjs'
 
 let caseSeq = 0
 let activeCleanup = null
@@ -443,11 +444,18 @@ async function mountPanel(requestHandler, itsStorage, slowMs = 0, itsOrca) {
   globalThis.setTimeout = (fn, ms) => clock.setTimeout(fn, ms)
   globalThis.clearTimeout = (id) => clock.clearTimeout(id)
   globalThis.setInterval = (fn, ms) => {
-    const id = clock.setTimeout(fn, ms)
-    intervals.push(id)
-    return id
+    const every = { id: 0 }
+    const arm = () => {
+      every.id = clock.setTimeout(() => {
+        arm()
+        fn()
+      }, ms)
+    }
+    arm()
+    intervals.push(every)
+    return every
   }
-  globalThis.clearInterval = (id) => clock.clearTimeout(id)
+  globalThis.clearInterval = (every) => every && clock.clearTimeout(every.id)
   globalThis.ResizeObserver = undefined
   globalThis.MutationObserver = undefined
   globalThis.matchMedia = () => ({ matches: true, addEventListener() {} })
@@ -471,7 +479,7 @@ async function mountPanel(requestHandler, itsStorage, slowMs = 0, itsOrca) {
 
   activeCleanup = () => {
     clock.clearAll()
-    for (const id of intervals) clock.clearTimeout(id)
+    for (const every of intervals) clock.clearTimeout(every.id)
     for (const [k, v] of Object.entries(prev)) {
       if (v === undefined) delete globalThis[k]
       else globalThis[k] = v
@@ -967,17 +975,23 @@ test('the panel says which copy to switch off only while both are on (ADR-0160)'
   }
 })
 
-async function mountSkills({ chat = true, family = 'claude', names = ['draft', 'plan', 'ship'], host } = {}) {
+async function mountSkills({ at = 'chat', names = ['draft', 'plan', 'ship'], host, worker } = {}) {
   const base = makeBaseResponses()
   const both = (name) => ({ claude: `/${name}`, codex: `$${name}` })
-  const chatKey = chat ? 'c1' : ''
+  const front = (of) => ({
+    family: of === 'chat' || of === 'terminal' ? 'claude' : '',
+    chat: of === 'chat',
+    terminal: of === 'terminal',
+    chatKey: of === 'chat' ? 'c1' : '',
+    cutOff: of === 'cutOff',
+    ...(typeof of === 'object' ? of : {}),
+  })
   const list = {
     ok: true,
     ranked: true,
     place: '/work/app',
-    family,
-    chat,
-    chatKey,
+    paste: '⌘V',
+    ...front(at),
     skills: names.map((name) => ({ name, calls: both(name), hint: name, used: false })),
     flow: [],
     recent: [],
@@ -985,17 +999,19 @@ async function mountSkills({ chat = true, family = 'claude', names = ['draft', '
   const uses = []
   const view = {
     uses,
-    front: { family, chat, chatKey, taken: [] },
-    answer: (name) => ({ say: 'chat', family, chatKey, taken: [name] }),
+    list: () => list,
+    front: front(at),
+    answer: () => ({ say: 'paste', family: front(at).family }),
   }
   const { root, clock, heard, windowListeners } = await mountPanel(
     async (method, params) => {
-      if (method === 'skills.list') return list
+      if (worker && method.startsWith('skills.')) return worker(method, params)
+      if (method === 'skills.list') return view.list()
       if (method === 'skills.front') return view.front
-      if (!['skills.use', 'skills.copy', 'skills.recopy', 'skills.clear'].includes(method))
-        return base[method] ?? { ok: true }
+      if (method === 'skills.workflow') return view.workflow(params)
+      if (method === 'skills.manual' && view.manual) return view.manual(params)
+      if (!['skills.use', 'skills.copy'].includes(method)) return base[method] ?? { ok: true }
       uses.push({ method, ...params })
-      if (method === 'skills.clear') return { ok: true, taken: [], apart: false }
       return view.answer(params?.name, method, params)
     },
     undefined,
@@ -1006,16 +1022,30 @@ async function mountSkills({ chat = true, family = 'claude', names = ['draft', '
   root.querySelectorAll('.sb-seg-btn')[2].click()
   await settle()
   return {
-    ...view,
+    uses,
     root,
-    heard,
+    sends: (more) => heard.get('skills.list')({ ...list, ...more }),
+    tab: (i) => root.querySelectorAll('.sb-seg-btn')[i].click(),
     set: (more) => Object.assign(view, more),
+    async goes(to) {
+      heard.get('skills.list')({ ...list, ...front(to) })
+      await settle()
+    },
+    async counted() {
+      const { family, chat, terminal, chatKey, cutOff, ...counted } = list
+      heard.get('skills.list')({ ...counted, recent: ['draft'] })
+      await settle()
+    },
+    answered: async (to) => ({ ...list, ...front(to) }),
+    async asks(to) {
+      view.front = front(to)
+      clock.advance(2_100)
+      await settle()
+    },
     settle,
     clock,
     rows: () => root.querySelectorAll('.k-go'),
-    foot: () => root.querySelector('.k-foot'),
-    text: () => root.querySelector('.k-foot').textContent,
-    badge: (i) => root.querySelectorAll('.k-nth')[i],
+    foot: () => root.querySelector('.k-foot').className.includes('open'),
     says: (i) => root.querySelectorAll('.k-say')[i].textContent,
     leave: () => {
       for (const fn of windowListeners.get('blur')) fn()
@@ -1052,337 +1082,846 @@ async function mountSkills({ chat = true, family = 'claude', names = ['draft', '
   }
 }
 
-test('the line at the bottom of a Chat keeps picked skills across blur, supports Copy and Clear, and omits Tab (ADR-0162, ADR-0168)', async () => {
-  const at = await mountSkills()
-  const open = () => at.foot().className.includes('open')
-  assert.ok(open())
-  assert.match(at.text(), /Click to copy.*click again to remove/)
-  assert.doesNotMatch(at.text(), /Tab/)
-  await at.search('zzzz')
-  assert.ok(!open(), 'nothing to click, so nothing about clicking')
-  await at.search('')
-  await at.tap(0)
-  assert.match(at.text(), /1 skill picked — paste in the Chat\..*paste at the very start/)
-  await at.search('zzzz')
-  assert.ok(open(), 'what was picked is still there to paste')
-  await at.search('')
-  at.set({ answer: () => ({ say: 'not-copied', family: 'claude', taken: ['draft'] }) })
-  await at.tap(1)
-  assert.match(at.text(), /1 skill picked/)
-  at.leave()
-  assert.equal(at.badge(0).textContent, '1', 'blur keeps the picked set')
-  assert.match(at.text(), /1 skill picked/)
-
-  at.set({ answer: () => ({ say: 'chat', family: 'claude', taken: ['draft'] }) })
-  at.root.querySelector('.k-recopy').click()
-  await at.settle()
-  assert.equal(at.root.querySelector('.k-recopy').textContent, 'Copied')
-  assert.equal(at.uses.at(-1)?.method, 'skills.recopy')
-
-  at.set({ answer: () => ({ say: 'not-copied', family: 'claude', taken: ['draft'] }) })
-  at.root.querySelector('.k-recopy').click()
-  await at.settle()
-  assert.equal(at.root.querySelector('.k-recopy').textContent, 'Try again')
-  assert.match(at.text(), /Couldn't copy\. Click again\./)
-  assert.equal(at.root.querySelector('.k-live').textContent, "Couldn't copy. Click again.")
-  assert.equal(at.badge(0).textContent, '1')
-
-  const fresh = await mountSkills()
-  await fresh.tap(0)
-  fresh.root.querySelector('.k-recopy').click()
-  await fresh.settle()
-  assert.equal(fresh.root.querySelector('.k-live').textContent, 'Copied')
-  fresh.set({ answer: () => ({ say: 'not-copied', family: 'claude', taken: ['draft'] }) })
-  fresh.root.querySelector('.k-recopy').click()
-  await fresh.settle()
-  assert.equal(
-    fresh.root.querySelector('.k-live').textContent,
-    "Couldn't copy. Click again.",
-    'failed recopy announces failure even while prior row Copied timer is still active',
-  )
-  const heldRecopy1 = deferred()
-  const heldShip1 = deferred()
-  fresh.set({
-    answer: (_name, method) => (method === 'skills.recopy' ? heldRecopy1.promise : heldShip1.promise),
-  })
-  fresh.root.querySelector('.k-recopy').click()
-  void fresh.tap(2)
-  heldRecopy1.resolve({ say: 'chat', family: 'claude', taken: ['draft'] })
-  await fresh.settle()
-  heldShip1.resolve({ say: 'not-copied', family: 'claude', taken: ['draft'] })
-  await fresh.settle()
-  assert.equal(
-    fresh.root.querySelector('.k-live').textContent,
-    "Couldn't copy. Click again.",
-    'pending recopy success does not override newer row failure',
-  )
-  const heldRecopy2 = deferred()
-  const heldShip2 = deferred()
-  fresh.set({
-    answer: (_name, method) => (method === 'skills.recopy' ? heldRecopy2.promise : heldShip2.promise),
-  })
-  fresh.root.querySelector('.k-recopy').click()
-  void fresh.tap(1)
-  heldRecopy2.resolve({ say: 'not-copied', family: 'claude', taken: ['draft'] })
-  await fresh.settle()
-  heldShip2.resolve({ say: 'chat', family: 'claude', taken: ['draft', 'plan'] })
-  await fresh.settle()
-  assert.equal(fresh.root.querySelector('.k-live').textContent, 'Copied')
-  assert.equal(fresh.root.querySelector('.k-recopy').textContent, 'Copy')
-
-  await at.search('ship')
-  const usesBeforeEsc = at.uses.length
-  await at.pressKey('Escape', at.root.querySelector('.sb-skills input'), { isComposing: true, keyCode: 229 })
-  assert.equal(at.root.querySelector('.sb-skills input').value, 'ship', 'IME Escape leaves query intact')
-  assert.equal(at.uses.length, usesBeforeEsc)
-  await at.pressKey('Escape', at.rows()[0])
-  assert.equal(at.root.querySelector('.sb-skills input').value, '')
-  assert.equal(at.uses.length, usesBeforeEsc, 'Escape with an active query does not clear picks')
-  await at.pressKey('Escape', at.root.querySelector('.k-recopy'))
-  assert.equal(at.uses.at(-1)?.method, 'skills.clear')
-  assert.equal(at.badge(0).getAttribute('aria-hidden'), 'true')
-
-  at.set({ answer: (name) => ({ say: 'chat', family: 'codex', apart: true, taken: [name] }) })
-  await at.tap(2)
-  assert.match(at.text(), /1 skill picked.*Click a picked row to remove it/)
-
-  at.root.querySelector('.k-over').click()
-  await at.settle()
-  assert.equal(at.uses.at(-1)?.method, 'skills.clear')
-  assert.equal(at.badge(2).getAttribute('aria-hidden'), 'true')
-
-  const slowRecopy = deferred()
-  at.set({ answer: () => ({ say: 'chat', family: 'claude', taken: ['draft', 'ship'] }) })
-  await at.tap(0)
-  assert.match(at.text(), /2 skills picked/)
-  at.set({ answer: () => slowRecopy.promise })
-  at.root.querySelector('.k-recopy').click()
-  await at.settle()
-  at.heard.get('skills.taken')({ taken: [], apart: false })
-  await at.settle()
-  assert.equal(at.badge(0).getAttribute('aria-hidden'), 'true', 'cleared when the Chat starts its turn')
-  slowRecopy.resolve({ say: 'chat', family: 'claude', taken: ['draft', 'ship'] })
-  await at.settle()
-  assert.equal(at.badge(0).getAttribute('aria-hidden'), 'true', 'stale reply after turn start is discarded')
-
-  const nobody = await mountSkills({ family: '' })
-  assert.doesNotMatch(nobody.text(), /combine/, 'no set where the AI is unknown')
-})
-
-test('chat.insertInput inserts directly, guards cold-start ordering, and falls back to copy on refusal (ADR-0168)', async () => {
-  const inserted = []
-  let impl = async (params) => {
-    inserted.push(params.skill)
-    return { inserted: 'skill' }
-  }
-  const host = {
-    has: (method) => method === 'chat.insertInput',
-    call: (method, params) => {
-      assert.equal(method, 'chat.insertInput')
-      return impl(params)
-    },
-  }
-  const at = await mountSkills({ host })
-  assert.equal(
-    at.foot().className.includes('open'),
-    false,
-    'no copy banner when chat.insertInput is available',
-  )
-  await at.tap(0)
-  at.leave()
-  await at.tap(0)
-  assert.deepEqual(inserted, ['draft'], '500 ms double-click guard holds across blur for direct insertion')
-  assert.equal(at.uses.at(-1)?.inserted, true, 'worker mirrors single call to clipboard in the background')
-  assert.equal(at.uses.at(-1)?.originFamily, 'claude')
-  at.front.chatKey = 'c2'
-  at.clock.advance(2100)
-  await at.settle()
-  await at.tap(0)
-  assert.deepEqual(
-    inserted,
-    ['draft', 'draft'],
-    'distinct Chat polled within 500 ms is not blocked by double-click guard',
-  )
-  assert.equal(
-    at.badge(0).getAttribute('aria-hidden'),
-    'true',
-    'no multi-select badge when inserted directly',
-  )
-
-  const cold = deferred()
-  impl = (params) => {
-    inserted.push(params.skill)
-    return cold.promise
-  }
-  await at.tap(1)
-  await at.tap(2)
-  assert.deepEqual(
-    inserted,
-    ['draft', 'draft', 'plan'],
-    'second click does not race ahead of cold first pick',
-  )
-  assert.match(at.says(2), /Inserting the previous skill/)
-  at.set({ answer: (_name, method) => (method === 'skills.copy' ? { say: 'copied' } : { say: null }) })
-  await at.other(2)
-  assert.equal(at.uses.at(-1)?.method, 'skills.copy')
-  cold.resolve({ inserted: 'skill' })
-  await at.settle()
-  assert.equal(
-    at.uses.at(-1)?.mirror,
-    false,
-    'older pending insertion does not overwrite a newer explicit copy',
-  )
-  assert.match(at.says(2), /Copied \$ship/)
-
-  const lateRefuse = deferred()
-  impl = () => lateRefuse.promise
-  await at.tap(2)
-  await at.other(1)
-  const usesBeforeLateRefuse = at.uses.length
-  lateRefuse.reject(Object.assign(new Error('gone'), { code: 'unavailable' }))
-  await at.settle()
-  assert.equal(
-    at.uses.length,
-    usesBeforeLateRefuse,
-    'late rejected insertion does not overwrite newer explicit copy via fallback',
-  )
-
-  at.set({ answer: (name) => ({ say: 'chat', family: 'claude', chatKey: 'c2', taken: [name] }) })
-  impl = async () => {
-    throw Object.assign(new Error('split'), { code: 'unavailable' })
-  }
-  await at.tap(2)
-  assert.equal(at.uses.at(-1)?.method, 'skills.use')
-  assert.equal(at.uses.at(-1)?.copyOnly, true, 'rejected insertion uses copy-only fallback bound to origin')
-  assert.equal(at.uses.at(-1)?.originChat, 'c2')
-  assert.equal(at.uses.at(-1)?.originFamily, 'claude')
-  assert.equal(
-    at.foot().className.includes('open'),
-    true,
-    'fallback set exposes Copy and Clear actions even while direct insertion stays armed',
-  )
-  assert.ok(at.root.querySelector('.k-recopy'))
-
-  let nowMs = Date.now()
+test('a click in a Chat copies one skill, and only the row clicked last says to paste it (ADR-0169)', async () => {
   const origNow = Date.now
-  Date.now = () => nowMs
+  let now = origNow()
+  Date.now = () => now
   try {
-    nowMs += 600
-    impl = async (params) => {
-      inserted.push(params.skill)
-      return { inserted: 'skill' }
-    }
+    const at = await mountSkills()
+    assert.equal(at.foot(), false, 'nothing is explained before a click')
     await at.tap(0)
-    assert.deepEqual(inserted, ['draft', 'draft', 'plan', 'draft'], 'later clicks still use direct insertion')
-    assert.equal(at.foot().className.includes('open'), false, 'direct insertion clears fallback footer')
+    assert.equal(at.says(0), 'Copied. Press ⌘V.')
+    assert.equal(at.root.querySelector('.k-live').textContent, 'Copied. Press ⌘V.')
+    const origin = { originPlace: '/work/app', originChat: 'c1', originFamily: 'claude' }
+    assert.deepEqual(at.uses, [{ method: 'skills.use', name: 'draft', ...origin }])
+    await at.tap(1)
+    assert.deepEqual(
+      [at.says(0), at.says(1)],
+      ['Replaced. Click to copy again.', 'Copied. Press ⌘V.'],
+      'there was no time to paste the first',
+    )
+    now += 600
+    await at.tap(2)
+    assert.deepEqual([at.says(1), at.says(2)], ['plan', 'Copied. Press ⌘V.'], 'it may be pasted by now')
+    now += 600
+    await at.tap(2)
+    assert.equal(at.uses.length, 4)
+    assert.equal(at.says(2), 'Copied. Press ⌘V.', 'a second click copies again and takes nothing out')
+    assert.equal(at.foot(), false)
 
-    nowMs += 600
-    impl = async () => {
-      throw Object.assign(new Error('proposed'), { code: 'not_permitted' })
-    }
+    at.clock.advance(6_100)
+    const slow = deferred()
+    at.set({ answer: () => slow.promise })
     await at.tap(0)
-    assert.equal(at.foot().className.includes('open'), true, 'not_permitted switches panel to copy mode')
+    assert.equal(at.says(0), 'draft', 'nothing is said before it is copied')
+    at.set({ answer: () => ({ say: 'not-copied', family: 'claude' }) })
+    await at.tap(1)
+    slow.resolve({ say: 'paste', family: 'claude' })
+    await at.settle()
+    assert.equal(at.says(0), 'Copied. Press ⌘V.', 'the later copy failed, so this one is still there')
+    assert.equal(at.says(1), "Couldn't copy. Click again.")
+    const third = deferred()
+    at.set({ answer: () => third.promise })
+    await at.tap(1)
+    assert.equal(at.uses.length, 7, 'told to click again, the next click counts at once')
+    assert.equal(at.says(0), 'Copied. Press ⌘V.', 'not replaced before the new copy is there')
+    third.resolve({ say: 'paste', family: 'claude' })
+    await at.settle()
+    assert.deepEqual([at.says(0), at.says(1)], ['Replaced. Click to copy again.', 'Copied. Press ⌘V.'])
+    const [fourth, fifth] = [deferred(), deferred()]
+    at.set({ answer: (name) => (name === 'draft' ? fourth : fifth).promise })
+    now += 600
+    await at.tap(0)
+    await at.tap(2)
+    fifth.resolve({ say: 'paste', family: 'claude' })
+    await at.settle()
+    fourth.resolve({ say: 'paste', family: 'claude' })
+    await at.settle()
+    assert.deepEqual([at.says(0), at.says(2)], ['Replaced. Click to copy again.', 'Copied. Press ⌘V.'])
+    now += 600
+    at.set({ answer: () => null })
+    await at.tap(2)
+    assert.equal(at.says(2), 'Might be in the input. Check it first.')
+
+    const input = at.root.querySelector('.sb-skills input')
+    const uses = at.uses.length
+    await at.search('ship')
+    await at.pressKey('Escape', input, { isComposing: true, keyCode: 229 })
+    assert.equal(input.value, 'ship', 'an Escape of the input method leaves the words')
+    await at.pressKey('Escape', at.rows()[0])
+    assert.equal(input.value, '')
+    const bare = { key: 'Escape', target: input, stopped: false }
+    await at.pressKey('Escape', input, bare)
+    assert.equal(at.uses.length, uses, 'Escape asks the worker nothing')
   } finally {
     Date.now = origNow
   }
 })
 
-test('one row twice within 500 ms is one click; after leaving or 500 ms it counts, and selected text ignores clicks (ADR-0162, ADR-0168)', async () => {
-  const term = await mountSkills({ chat: false })
-  term.set({ answer: () => ({ say: null, family: 'claude', taken: [] }) })
-  await term.tap(0)
-  term.leave()
-  await term.tap(0)
-  const sent = (at) => at.uses.map((u) => u.again === true)
-  assert.deepEqual(sent(term), [false, true], 'the worker knows whether that was one double click')
-  let go
-  term.set({
-    answer: () =>
-      new Promise((done) => {
-        go = () => done({ say: null, family: 'claude', taken: [] })
-      }),
-  })
-  await term.tap(1)
-  term.leave()
-  await term.tap(1)
-  go()
-  await term.settle()
-  await term.tap(1)
-  assert.deepEqual(sent(term), [false, true, false, true], 'also while it is typed')
-
-  const chat = await mountSkills()
-  const now = Date.now()
-  const origDateNow = Date.now
+test('chat.insertInput is tried in the click wherever no terminal is in front, and a refusal copies on the same click (ADR-0168, ADR-0169)', async () => {
+  const origNow = Date.now
+  let now = origNow()
   Date.now = () => now
+  const later = () => {
+    now += 600
+  }
+  const tried = []
+  let answer = () => ({ inserted: 'skill' })
+  const host = {
+    has: (method) => method === 'chat.insertInput',
+    call: async (method, { skill }) => {
+      assert.equal(method, 'chat.insertInput')
+      tried.push(skill)
+      return answer()
+    },
+  }
+  const refuse = (code) => () => {
+    throw Object.assign(new Error(code), { code })
+  }
   try {
-    await chat.tap(0)
-    await chat.tap(0)
-    assert.equal(chat.uses.length, 1)
-    chat.leave()
-    await chat.tap(0)
-    await chat.tap(0)
-    assert.deepEqual(
-      sent(chat),
-      [false, true],
-      'sends one again:true probe with same stay so worker deduplicates same-Chat focus bounce while allowing tab switches',
-    )
-    assert.equal(chat.uses[1].stay, chat.uses[0].stay, 'blur keeps the same stay')
+    const at = await mountSkills({ host })
+    at.rows()[0].click()
+    assert.deepEqual(tried, ['draft'], 'Orca asks for a call made inside the click itself')
+    await at.settle()
+    const origin = { originPlace: '/work/app', originChat: 'c1', originFamily: 'claude' }
+    const told = { method: 'skills.use', inserted: true, mirror: true, ...origin }
+    assert.deepEqual(at.uses, [{ ...told, name: 'draft' }])
+    assert.equal(at.says(0), 'draft', 'the skill is in the input, so the row says nothing')
+    at.leave()
+    await at.tap(0)
+    assert.equal(tried.length, 1, 'the second press of a double click, also as Orca moved the keyboard')
+    later()
+    await at.tap(0)
+    assert.equal(tried.length, 2)
 
-    const origSel = globalThis.window.getSelection
-    globalThis.window.getSelection = () => ({ isCollapsed: false, toString: () => 'picked hint' })
-    await chat.tap(2)
-    assert.equal(chat.uses.length, 2, 'selecting description text does not trigger a row click')
-    globalThis.window.getSelection = origSel
+    // WHY: Orca may still be reading the skills of the Chat.
+    const cold = deferred()
+    answer = () => cold.promise
+    await at.tap(1)
+    await at.tap(1)
+    assert.equal(at.says(1), 'plan', 'a double click is no second skill')
+    later()
+    await at.tap(2)
+    assert.deepEqual(tried.slice(2), ['plan'], 'none gets in before the one on its way')
+    assert.equal(at.says(2), 'Inserting the previous skill. Click again.')
+    at.set({ answer: () => ({ say: 'copied' }) })
+    await at.other(2)
+    cold.resolve({ inserted: 'text' })
+    await at.settle()
+    assert.deepEqual(at.uses.at(-1), { ...told, name: 'plan', mirror: false }, 'the later copy stays')
+    assert.equal(at.says(2), 'Copied $ship')
 
-    chat.set({ answer: () => ({ say: 'not-copied', family: 'claude', taken: ['draft'] }) })
-    await chat.tap(1)
-    await chat.tap(1)
-    assert.equal(chat.uses.length, 4, 'told to click again, the next click counts')
+    const late = deferred()
+    answer = () => late.promise
+    later()
+    await at.tap(0)
+    await at.other(1)
+    const uses = at.uses.length
+    late.reject(Object.assign(new Error('gone'), { code: 'unavailable' }))
+    await at.settle()
+    assert.equal(at.uses.length, uses, 'a refusal that comes late replaces no later copy')
+    assert.equal(at.says(0), 'Replaced. Click to copy again.')
+
+    at.set({
+      answer: (_name, _method, p) =>
+        p.inserted ? { say: null, copied: true } : { say: 'paste', family: 'claude' },
+    })
+    const copied = { method: 'skills.use', name: 'draft', copyOnly: true, ...origin }
+    for (const code of ['unavailable', 'action_failed', 'timeout']) {
+      answer = refuse(code)
+      later()
+      const before = [tried.length, at.uses.length]
+      await at.tap(0)
+      assert.deepEqual([tried.length, at.uses.length], [before[0] + 1, before[1] + 1], `${code}: one click`)
+      assert.deepEqual(at.uses.at(-1), copied)
+      assert.equal(at.says(0), 'Copied. Press ⌘V.')
+    }
+    answer = () => ({ inserted: 'skill' })
+    later()
+    await at.tap(1)
+    assert.equal(tried.at(-1), 'plan', 'it is tried again after that')
+    assert.equal(at.says(0), 'draft')
+
+    for (const place of ['other', 'cutOff']) {
+      await at.goes(place)
+      later()
+      const before = tried.length
+      await at.tap(0)
+      assert.equal(tried.length, before + 1, place)
+      assert.deepEqual(at.uses.at(-1), { ...told, name: 'draft', originChat: '', originFamily: '' })
+      assert.equal(at.foot(), false, 'no line says that a click only copies')
+    }
+
+    await at.goes('terminal')
+    later()
+    const before = tried.length
+    at.set({ answer: () => ({ say: null, family: 'claude' }) })
+    await at.tap(0)
+    assert.equal(tried.length, before, 'a call for a terminal is typed by the worker')
+    assert.deepEqual(at.uses.at(-1), { method: 'skills.use', name: 'draft', ...origin, originChat: '' })
+    // WHY: opened again, the panel shows its rows before it knows what is in front.
+    at.root.querySelectorAll('.sb-seg-btn')[0].click()
+    at.set({ list: () => new Promise(() => {}) })
+    at.root.querySelectorAll('.sb-seg-btn')[2].click()
+    await at.settle()
+    later()
+    await at.tap(1)
+    assert.equal(tried.length, before + 1, 'an old look at a terminal keeps nothing from a Chat')
+
+    for (const code of ['not_permitted', 'capability_denied', 'unknown_method']) {
+      const no = await mountSkills({ host, at: 'cutOff' })
+      answer = refuse(code)
+      const first = tried.length
+      await no.tap(0)
+      assert.equal(no.uses.at(-1)?.copyOnly, true)
+      assert.equal(no.foot(), true, 'from now on a click here only copies')
+      await no.tap(1)
+      assert.equal(tried.length, first + 1, `${code}: not asked again`)
+      assert.equal(no.uses.at(-1).name, 'plan')
+      assert.equal('copyOnly' in no.uses.at(-1), false)
+    }
   } finally {
-    Date.now = origDateNow
+    Date.now = origNow
   }
 })
 
-test('an answer that comes after blur, or not at all, still leaves true words and numbers (ADR-0162, ADR-0168)', async () => {
-  const at = await mountSkills()
-  let go
-  const later = (got) =>
-    at.set({
-      answer: () =>
-        new Promise((done) => {
-          go = async () => {
-            done({ say: 'chat', family: 'claude', ...got })
-            await at.settle()
+test('a double click is measured from the press, and the same row in another Chat is a new click (ADR-0169)', async () => {
+  const origNow = Date.now
+  let now = origNow()
+  Date.now = () => now
+  const tried = []
+  let answer = async () => ({ inserted: 'skill' })
+  const host = { has: () => true, call: (_method, { skill }) => tried.push(skill) && answer() }
+  try {
+    const at = await mountSkills({ host })
+    const slow = deferred()
+    answer = () => slow.promise
+    await at.tap(0)
+    now += 950
+    slow.resolve({ inserted: 'skill' })
+    await at.settle()
+    answer = async () => ({ inserted: 'skill' })
+    now += 100
+    await at.tap(0)
+    assert.equal(tried.length, 2, '1,050 ms after the first press, which took 950 ms')
+
+    now += 100
+    await at.tap(0)
+    assert.equal(tried.length, 2, 'a double click in place goes in once')
+    await at.goes({ family: 'claude', chat: true, chatKey: 'c2' })
+    now += 100
+    await at.tap(0)
+    assert.equal(tried.length, 3, 'another Chat of the same AI')
+    assert.equal(at.uses.at(-1).originChat, 'c2')
+    now += 100
+    await at.tap(0)
+    assert.equal(tried.length, 3)
+
+    const refused = deferred()
+    answer = () => refused.promise
+    now += 600
+    await at.tap(0)
+    now += 700
+    await at.tap(0)
+    assert.equal(
+      at.says(0),
+      'Inserting the previous skill. Click again.',
+      'no click is dropped without a word',
+    )
+    refused.reject(Object.assign(new Error('gone'), { code: 'unavailable' }))
+    await at.settle()
+    assert.equal(at.uses.at(-1).copyOnly, true)
+    const wait = 'Inserting the previous skill. Click again.'
+    assert.equal(at.says(0), wait, 'the copy of the first press does not answer the second')
+    assert.equal(at.root.querySelector('.k-live').textContent, wait)
+    answer = async () => ({ inserted: 'skill' })
+    now += 100
+    await at.tap(0)
+    assert.equal(tried.length, 5, 'also after a refusal that took its time')
+  } finally {
+    Date.now = origNow
+  }
+})
+
+test('a row that was told to wait keeps saying so, and a screen reader hears it (ADR-0169)', async () => {
+  for (const ends of ['skill', 'refused']) {
+    const cold = deferred()
+    const at = await mountSkills({ host: { has: () => true, call: () => cold.promise } })
+    at.set({ answer: (_name, _method, p) => (p.inserted ? { say: null, copied: true } : { say: 'paste' }) })
+    const live = () => at.root.querySelector('.k-live').textContent
+    const wait = 'Inserting the previous skill. Click again.'
+    await at.tap(0)
+    await at.tap(1)
+    assert.deepEqual([at.says(1), live()], [wait, wait])
+    if (ends === 'skill') cold.resolve({ inserted: 'skill' })
+    else cold.reject(Object.assign(new Error('no'), { code: 'unavailable' }))
+    await at.settle()
+    assert.equal(at.says(1), wait, `${ends}: this skill was never put in or copied`)
+    assert.equal(at.says(0), ends === 'skill' ? 'draft' : 'Copied. Press ⌘V.')
+    assert.equal(live(), ends === 'skill' ? wait : 'Copied. Press ⌘V.')
+  }
+})
+
+async function mountBoth({ insert = false, open } = {}) {
+  const orca = { tab: null, typed: [], inserted: [], clip: '', keeps: true }
+  const see = (kind, id, agent) => {
+    orca.tab =
+      kind === 'chat'
+        ? { type: 'agent-session', id, agent, isActive: true }
+        : {
+            type: 'terminal',
+            id: `tab_${id}`,
+            terminal: id,
+            isActive: true,
+            viewMode: 'terminal',
+            parentLayout: {},
+            agentStatus: { agentType: agent, state: 'done' },
           }
-        }),
-    })
-  later({ taken: ['draft'] })
-  await at.tap(0)
-  assert.deepEqual(
-    [at.says(0), at.badge(0).textContent],
-    ['draft', ''],
-    'nothing is said before it is copied',
-  )
-  at.leave()
-  await go()
-  assert.match(at.text(), /1 skill picked/, 'the copy stays picked across blur')
-  assert.equal(at.says(0), 'Copied')
-
-  at.set({ answer: () => ({ say: 'copied', taken: [] }) })
-  await at.other(1)
-  assert.equal(at.badge(0).getAttribute('aria-hidden'), 'true', 'another form alone ends the set')
-
-  const lost = await mountSkills()
-  lost.set({ answer: (name) => ({ say: 'chat', family: 'claude', taken: [name] }) })
-  await lost.tap(0)
-  lost.set({
-    answer: () => null,
-    front: { family: 'claude', chat: true, taken: ['draft', 'plan'] },
+  }
+  see(...open)
+  main.setWorkerDepsForTest({
+    readSessions: async () => ({ sessions: [], error: null }),
+    readOrcaChats: async () => null,
+    readOrcaCliAgents: async () => [],
+    platform: 'darwin',
+    copyText: async (t) => {
+      if (orca.keeps) orca.clip = t
+      return orca.keeps
+    },
+    readScreen: async () => ({ source: 'screen', tail: [] }),
+    addSkill: async ({ name }) => ({ ok: true, data: { text: `/${name} ` } }),
+    skillTyped: async () => ({ ok: true }),
+    skillUsage: async () => ({ ok: true, data: { calls: {} } }),
+    listSkills: async () => ({
+      ok: true,
+      data: {
+        skills: ['draft', 'plan'].map((name) => ({
+          name,
+          families: {
+            claude: { state: 'listed', invocation: `/${name}` },
+            codex: { state: 'listed', invocation: `$${name}` },
+          },
+        })),
+      },
+    }),
+    readTabs: async () => ({
+      worktree: 'repo::/work/app',
+      activeTabId: orca.tab.id,
+      activeTabType: orca.tab.type,
+      tabs: [orca.tab],
+    }),
+    pollIntervalMs: 0,
   })
-  await lost.tap(1)
-  lost.clock.advance(2500)
-  await lost.settle()
-  assert.match(lost.text(), /2 skills picked/)
+  const host = mockHost({
+    results: {
+      'workspace.readContext': {
+        workspaceId: 'ws-1',
+        branch: 'main',
+        displayName: 'app',
+        terminals: [{ id: 'term_a' }, { id: 'term_b' }],
+      },
+      'workspace.list': {
+        workspaces: [
+          { id: 'ws-1', kind: 'worktree', name: 'app', branch: 'main', path: '/work/app', hostId: 'local' },
+        ],
+        truncated: false,
+      },
+      'agents.list': { agents: [] },
+      'terminal.focus': { focused: true },
+      'terminal.sendText': ({ terminalId, text }) => {
+        orca.typed.push([terminalId, text])
+        return { accepted: true }
+      },
+    },
+  })
+  const running = await mountWorker(main, { host })
+  const holds = { list: null }
+  const at = await mountSkills({
+    host: insert
+      ? {
+          has: () => true,
+          call: async (_method, { skill }) => {
+            orca.inserted.push([orca.tab.id, skill])
+            return { inserted: 'skill' }
+          },
+        }
+      : undefined,
+    worker: async (method, params) => {
+      const got = await running.request(method, params)
+      if (method === 'skills.list') await holds.list
+      return got
+    },
+  })
+  const settle = async () => {
+    for (let i = 0; i < 12; i++) await new Promise((done) => setImmediate(done))
+  }
+  await settle()
+  return {
+    ...at,
+    orca,
+    see,
+    holds,
+    settle,
+    async tap(i) {
+      at.rows()[i].click()
+      await settle()
+    },
+    async polls() {
+      at.clock.advance(2_100)
+      await settle()
+    },
+    async close() {
+      await running.deactivate()
+      main.setWorkerDepsForTest(null)
+    },
+  }
+}
+
+test('a double click types once into a terminal, also when the panel learns between its presses that it is one (ADR-0169)', async () => {
+  const origNow = Date.now
+  let now = origNow()
+  Date.now = () => now
+  const at = await mountBoth({ open: ['chat', 'chat_a', 'claude'] })
+  try {
+    at.see('terminal', 'term_a', 'claude')
+    await at.tap(0)
+    at.leave()
+    await at.polls()
+    now += 160
+    await at.tap(0)
+    assert.deepEqual(at.orca.typed, [['term_a', '/draft ']])
+    now += 600
+    await at.tap(0)
+    assert.equal(at.orca.typed.length, 2, 'a click of its own')
+
+    now += 600
+    at.see('chat', 'chat_a', 'claude')
+    await at.polls()
+    at.see('terminal', 'term_a', 'claude')
+    await at.tap(1)
+    await at.polls()
+    now += 160
+    await at.tap(1)
+    assert.equal(at.orca.typed.length, 3)
+
+    at.see('terminal', 'term_b', 'claude')
+    at.leave()
+    now += 160
+    await at.tap(1)
+    assert.deepEqual(at.orca.typed.at(-1), ['term_b', '/plan '])
+    assert.equal(at.orca.typed.length, 4)
+    at.see('chat', 'chat_a', 'claude')
+    at.leave()
+    at.orca.clip = ''
+    now += 160
+    await at.tap(1)
+    assert.equal(at.orca.clip, '/plan ')
+    at.see('chat', 'chat_b', 'codex')
+    at.leave()
+    now += 160
+    await at.tap(1)
+    assert.equal(at.orca.clip, ' $plan ', 'each Chat gets its own')
+    at.see('terminal', 'term_b', 'claude')
+    at.leave()
+    now += 160
+    await at.tap(1)
+    assert.equal(at.orca.typed.length, 5)
+  } finally {
+    Date.now = origNow
+    await at.close()
+  }
+})
+
+test('a click made while the view opens belongs to the Chat of that moment, and one in the next Chat counts (ADR-0169)', async () => {
+  const origNow = Date.now
+  let now = origNow()
+  Date.now = () => now
+  try {
+    for (const insert of [true, false]) {
+      for (const first of ['the list', 'the look']) {
+        const at = await mountBoth({ insert, open: ['chat', 'chat_a', 'claude'] })
+        const count = () => (insert ? at.orca.inserted.length : at.orca.clip)
+        at.tab(0)
+        const slow = deferred()
+        at.holds.list = slow.promise
+        at.tab(2)
+        await at.settle()
+        await at.tap(0)
+        const once = count()
+        assert.equal(once, insert ? 1 : '/draft ')
+        now += 100
+        await at.tap(0)
+        assert.equal(count(), once, 'a double click before anything is known')
+        if (first === 'the list') {
+          slow.resolve()
+          await at.settle()
+          now += 100
+          await at.tap(0)
+          assert.equal(count(), once, 'nor after the list came')
+        }
+        at.see('chat', 'chat_b', 'codex')
+        await at.polls()
+        now += 300
+        await at.tap(0)
+        if (insert)
+          assert.deepEqual(at.orca.inserted, [
+            ['chat_a', 'draft'],
+            ['chat_b', 'draft'],
+          ])
+        assert.equal(at.orca.clip, ' $draft ', `${insert ? 'put in' : 'copied'}, ${first} first`)
+        slow.resolve()
+        await at.settle()
+        await at.close()
+        now += 10_000
+      }
+    }
+  } finally {
+    Date.now = origNow
+  }
+})
+
+test('what was typed but could not be copied leaves the row before it as it is (ADR-0169)', async () => {
+  const at = await mountBoth({ open: ['chat', 'chat_a', 'claude'] })
+  await at.tap(0)
+  at.see('terminal', 'term_a', 'claude')
+  at.orca.keeps = false
+  await at.tap(1)
+  assert.deepEqual([at.orca.typed, at.orca.clip], [[['term_a', '/plan ']], '/draft '])
+  assert.equal(at.says(0), 'Copied. Press ⌘V.')
+  at.orca.keeps = true
+  at.see('terminal', 'term_b', 'claude')
+  at.leave()
+  await at.tap(1)
+  assert.equal(at.orca.clip, '/plan ')
+  assert.equal(at.says(0), 'Replaced. Click to copy again.')
+  await at.close()
+})
+
+test('slow clipboard writes, hung reopen lists, ranked pushes, cross-workspace terminal switches and Chat-to-terminal clicks stay isolated (ADR-0169)', async () => {
+  const origNow = Date.now
+  let now = origNow()
+  Date.now = () => now
+  try {
+    const hung = await mountBoth({ insert: true, open: ['chat', 'chat_a', 'claude'] })
+    hung.tab(0)
+    hung.holds.list = new Promise(() => {})
+    hung.tab(2)
+    await hung.settle()
+    now += 1_900
+    await hung.tap(0)
+    await hung.polls()
+    now += 160
+    await hung.tap(0)
+    assert.deepEqual(hung.orca.inserted, [['chat_a', 'draft']], 'same Chat double-click after poll')
+
+    hung.holds.list = null
+    now += 1_000
+    await hung.tap(1)
+    hung.see('terminal', 'term_a', 'claude')
+    await hung.polls()
+    now += 160
+    await hung.tap(1)
+    assert.deepEqual(hung.orca.typed, [['term_a', '/plan ']], 'first terminal click after Chat insert')
+    await hung.close()
+
+    const slowClip = await mountBoth({ open: ['terminal', 'term_a', 'claude'] })
+    const clipHold = deferred()
+    main.setWorkerDepsForTest({
+      readSessions: async () => ({ sessions: [], error: null }),
+      readOrcaChats: async () => null,
+      readOrcaCliAgents: async () => [],
+      platform: 'darwin',
+      copyText: async (t) => {
+        const wait = clipHold.promise
+        await wait
+        slowClip.orca.clip = t
+        return true
+      },
+      readScreen: async () => ({ source: 'screen', tail: [] }),
+      addSkill: async ({ name }) => ({ ok: true, data: { text: `/${name} ` } }),
+      skillTyped: async () => ({ ok: true }),
+      skillUsage: async () => ({ ok: true, data: { calls: {} } }),
+      listSkills: async () => ({
+        ok: true,
+        data: {
+          skills: ['draft', 'plan'].map((name) => ({
+            name,
+            families: { claude: { state: 'listed', invocation: `/${name}` } },
+          })),
+        },
+      }),
+      readTabs: async () => ({
+        worktree: 'repo::/work/app',
+        activeTabId: slowClip.orca.tab.id,
+        activeTabType: slowClip.orca.tab.type,
+        tabs: [slowClip.orca.tab],
+      }),
+      pollIntervalMs: 0,
+    })
+    await slowClip.tap(0)
+    now += 750
+    await slowClip.tap(0)
+    now += 100
+    await slowClip.tap(1)
+    assert.deepEqual(slowClip.orca.typed, [
+      ['term_a', '/draft '],
+      ['term_a', '/draft '],
+      ['term_a', '/plan '],
+    ])
+    clipHold.resolve()
+    await slowClip.settle()
+    assert.equal(slowClip.orca.clip, '/plan ')
+    await slowClip.close()
+
+    const ranked = await mountSkills()
+    ranked.sends({
+      workerId: 'one',
+      frontSeq: 2,
+      place: '/work/b',
+      skills: [{ name: 'other', calls: { claude: '/other' }, hint: 'other' }],
+    })
+    ranked.sends({
+      workerId: 'one',
+      frontSeq: 1,
+      ranked: true,
+      place: '/work/app',
+      skills: [{ name: 'draft', calls: { claude: '/draft' }, hint: 'draft', used: 5 }],
+    })
+    await ranked.settle()
+    assert.deepEqual(
+      ranked.root.querySelectorAll('.k-name').map((n) => n.textContent),
+      ['/other'],
+    )
+  } finally {
+    Date.now = origNow
+  }
+})
+
+test('a list of an earlier visit or an ended worker does not come back, and one that took long still shows (ADR-0169)', async () => {
+  const names = (at) => at.root.querySelectorAll('.k-name').map((n) => n.textContent)
+  const other = { place: '/work/b', skills: [{ name: 'other', calls: { claude: '/other' }, hint: 'other' }] }
+  const flows = ['one', 'two'].map((id) => ({ id, name: id, own: true }))
+  const flow = (name, workflow) => ({
+    workflow,
+    workflows: flows,
+    flow: [{ steps: [[{ label: name, skills: [name] }]] }],
+  })
+
+  const at = await mountSkills()
+  at.sends(flow('draft', 'one'))
+  await at.settle()
+  const chosen = deferred()
+  at.set({ workflow: () => chosen.promise })
+  const select = at.root.querySelector('.k-pick select')
+  for (const fn of select.listeners.get('change')) fn({ target: { value: 'two' } })
+  await at.settle()
+  at.tab(0)
+  const late = await at.answered(flow('draft', 'two'))
+  let lists = 0
+  at.set({ list: () => at.answered({ ...other, ...flow('other', ++lists > 1 ? 'two' : 'one') }) })
+  at.tab(2)
+  await at.settle()
+  assert.deepEqual(names(at), ['other'])
+  chosen.resolve(late)
+  await at.settle()
+  assert.deepEqual(names(at), ['other'], 'the answer to a choice made in the workspace before')
+  assert.equal(lists, 2, 'the choice was kept, so the list is read once more')
+
+  const next = await mountSkills()
+  next.sends({ workerId: 'one', frontSeq: 5 })
+  next.sends({ workerId: 'two', frontSeq: 1, ...other })
+  next.sends({ workerId: 'one', frontSeq: 6 })
+  next.sends({ workerId: 'one', family: undefined })
+  await next.settle()
+  assert.deepEqual(names(next), ['/other'], 'also a list without a look')
+  next.sends({ workerId: 'two', frontSeq: 4 })
+  next.sends({ workerId: 'two', frontSeq: 3, ...other })
+  await next.settle()
+  assert.deepEqual(names(next), ['/draft', '/plan', '/ship'], 'an older list of the same worker')
+
+  const slow = await mountSkills()
+  slow.tab(0)
+  const first = deferred()
+  slow.set({ list: () => first.promise })
+  slow.tab(2)
+  await slow.asks({ family: 'codex', chat: true, chatKey: 'c2', workerId: 'one', frontSeq: 2 })
+  first.resolve(await slow.answered({ ...other, family: 'claude', workerId: 'one', frontSeq: 1 }))
+  await slow.settle()
+  assert.deepEqual(names(slow), ['/other'], 'a look made after it says nothing about the skills')
+})
+
+test('a choice for one skill that is answered in the next visit changes no row of another workspace (ADR-0169)', async () => {
+  const origNow = Date.now
+  let now = origNow()
+  Date.now = () => now
+  try {
+    for (const from of ['', '/work/app']) {
+      const at = await mountSkills({ names: ['draft'] })
+      at.sends({ place: from })
+      const kept = deferred()
+      at.set({ manual: ({ look }) => (look ? { ok: true } : kept.promise) })
+      at.root.querySelector('button.k-eye').click()
+      await at.settle()
+      now += 1_000
+      at.root.querySelector('.k-ask').querySelector('.k-btn').click()
+      await at.settle()
+      const [skill] = (await at.answered({})).skills
+      const late = await at.answered({
+        place: from,
+        skills: [{ ...skill, manualBy: 'user', hides: { claude: true } }],
+      })
+      at.tab(0)
+      let lists = 0
+      at.set({ list: () => ++lists && at.answered({ place: '/work/b' }) })
+      at.tab(2)
+      await at.settle()
+      const marks = () => at.root.querySelectorAll('.k-eye').map((n) => n.getAttribute('title'))
+      const before = marks()
+      kept.resolve({ ok: true, changed: true, list: late })
+      await at.settle()
+      assert.deepEqual(marks(), before, `made in "${from}"`)
+      assert.equal(lists, 2, 'the choice was kept, so the list is read once more')
+    }
+  } finally {
+    Date.now = origNow
+  }
+})
+
+test('a click keeps the workspace, Chat and AI it was made for while Orca takes its time (ADR-0169)', async () => {
+  for (const ends of ['inserted', 'copyOnly']) {
+    const slow = deferred()
+    const at = await mountSkills({ host: { has: () => true, call: () => slow.promise } })
+    await at.tap(0)
+    await at.goes({ place: '/work/other', chatKey: 'c9', family: 'codex' })
+    if (ends === 'inserted') slow.resolve({ inserted: 'skill' })
+    else slow.reject(Object.assign(new Error('gone'), { code: 'unavailable' }))
+    await at.settle()
+    const { originPlace, originChat, originFamily, ...sent } = at.uses.at(-1)
+    assert.equal(sent[ends], true)
+    assert.deepEqual([originPlace, originChat, originFamily], ['/work/app', 'c1', 'claude'], ends)
+  }
+})
+
+test('a view opened again trusts no look from before: a skill is tried in Orca, and no old AI is named for it (ADR-0169)', async () => {
+  const tried = []
+  const host = {
+    has: () => true,
+    call: async (_method, { skill }) => {
+      tried.push(skill)
+      throw Object.assign(new Error('no'), { code: 'unavailable' })
+    },
+  }
+  const terminal = { family: 'codex', terminal: true, chatKey: '' }
+  for (const late of ['front', 'list']) {
+    const at = await mountSkills({ host, at: 'terminal' })
+    await at.goes(terminal)
+    const tab = (i) => at.root.querySelectorAll('.sb-seg-btn')[i].click()
+    const [front, list] = [deferred(), deferred()]
+    if (late === 'front') {
+      at.set({ front: front.promise })
+      at.clock.advance(2_100)
+    } else {
+      tab(0)
+      at.set({ list: () => list.promise })
+      tab(2)
+    }
+    tab(0)
+    const before = await at.answered(terminal)
+    if (late === 'front') front.resolve(before)
+    else list.resolve(before)
+    await at.settle()
+    at.set({ list: () => new Promise(() => {}) })
+    tab(2)
+    if (late === 'list') list.resolve(before)
+    await at.settle()
+    const n = tried.length
+    await at.tap(0)
+    assert.equal(tried.length, n + 1, `${late}: the terminal seen before is forgotten`)
+    const { copyOnly, originFamily, originChat } = at.uses.at(-1)
+    assert.deepEqual(
+      { copyOnly, originFamily, originChat },
+      { copyOnly: true, originFamily: '', originChat: '' },
+    )
+  }
+})
+
+test('a panel believes the worker that started last, whatever its clock says, and not a late answer of the one before (ADR-0169)', async () => {
+  const at = await mountSkills({ at: 'cutOff' })
+  const look = (workerId, frontSeq, cutOff) => ({ family: '', cutOff, chatKey: '', workerId, frontSeq })
+  await at.goes(look('one', 900, true))
+  assert.equal(at.foot(), true)
+  await at.goes(look('one', 899, false))
+  assert.equal(at.foot(), true, 'an older look')
+  await at.goes(look('two', 1, false))
+  assert.equal(at.foot(), false, 'the next worker counts from the start')
+  await at.goes(look('one', 901, true))
+  assert.equal(at.foot(), false, 'the worker before it answers late')
+  await at.goes(look('two', 2, true))
+  assert.equal(at.foot(), true)
+})
+
+test('the line at the bottom shows only where Orca does not say what is in front and a click can only copy (ADR-0169)', async () => {
+  const at = await mountSkills({ at: 'cutOff' })
+  assert.equal(at.foot(), true)
+  assert.match(at.root.querySelector('.k-foot').textContent, /clicking a skill only copies it/)
+  await at.asks('chat')
+  assert.equal(at.foot(), false)
+  for (const place of ['cutOff', 'terminal', 'cutOff', 'other']) {
+    await at.goes(place)
+    assert.equal(at.foot(), place === 'cutOff', place)
+  }
+  await at.goes('cutOff')
+  await at.counted()
+  assert.equal(at.foot(), true, 'a list without a look says nothing about what is in front')
+  assert.equal((await mountSkills({ at: 'cutOff', names: [] })).foot(), false, 'nothing to click')
+})
+
+test('one row twice within 500 ms is one click, the worker decides after the panel lost the keyboard, and selected text ignores clicks (ADR-0139, ADR-0169)', async () => {
+  const origNow = Date.now
+  const now = origNow()
+  Date.now = () => now
+  const sent = (of) => of.uses.map((u) => [u.name, u.again === true])
+  try {
+    const term = await mountSkills({ at: 'terminal' })
+    const typing = deferred()
+    term.set({ answer: () => typing.promise })
+    await term.tap(0)
+    await term.tap(0)
+    assert.deepEqual(sent(term), [['draft', false]], 'also while it is typed')
+    term.leave()
+    await term.tap(0)
+    await term.tap(1)
+    assert.deepEqual(sent(term), [
+      ['draft', false],
+      ['draft', true],
+      ['plan', false],
+    ])
+    typing.resolve({ say: null, family: 'claude' })
+    await term.settle()
+
+    const form = await mountSkills()
+    form.set({ answer: () => ({ say: 'copied', family: 'claude' }) })
+    await form.other(0)
+    await form.other(0)
+    form.leave()
+    await form.other(0)
+    assert.deepEqual(
+      sent(form),
+      [
+        ['draft', false],
+        ['draft', true],
+      ],
+      'the other form too',
+    )
+
+    const origSel = globalThis.window.getSelection
+    globalThis.window.getSelection = () => ({ isCollapsed: false, toString: () => 'picked hint' })
+    await form.tap(2)
+    assert.equal(form.uses.length, 2, 'selecting the text of a row is no click')
+    globalThis.window.getSelection = origSel
+  } finally {
+    Date.now = origNow
+  }
 })
 
 test('taking a skill out of "Only when you call it" names only the AIs that see it again (ADR-0143)', async () => {
@@ -3870,46 +4409,6 @@ test('an Antigravity Chat takes the old call only from a sideby that has no New 
     'the folder the panel shows is never sent as one',
   )
   assert.equal(old.here, true)
-})
-
-test('a click after leaving counts also while the copy before it is still going (ADR-0162)', async () => {
-  const at = await mountSkills()
-  const free = []
-  const slow = (more) => () => new Promise((done) => free.push(() => done(more)))
-  const chat = { say: 'chat', family: 'claude', tab: true }
-  await at.tap(0)
-  at.set({ answer: slow({ ...chat, taken: ['draft', 'ship'] }) })
-  await at.tap(2)
-  await at.tap(2)
-  assert.equal(at.uses.length, 2, 'who stayed clicked once')
-  at.leave()
-  at.set({ answer: slow({ ...chat, taken: ['ship'] }) })
-  await at.tap(2)
-  await at.tap(2)
-  at.set({ answer: slow({ ...chat, taken: ['ship', 'plan'] }) })
-  await at.tap(1)
-  assert.deepEqual(
-    at.uses.map((u) => [u.name, u.again === true]),
-    [
-      ['draft', false],
-      ['ship', false],
-      ['ship', true],
-      ['plan', false],
-    ],
-    'sent at once, with a word that it may be a double click',
-  )
-  assert.equal(at.uses[2].stay, at.uses[3].stay)
-  assert.equal(at.uses[2].stay, at.uses[1].stay, 'blur keeps the set in the same stay')
-  for (const go of free) go()
-  await at.settle()
-  assert.match(at.text(), /2 skills/)
-
-  const form = await mountSkills()
-  form.set({ answer: slow({ say: 'copied', family: 'claude', taken: [] }) })
-  await form.other(0)
-  form.leave()
-  await form.other(0)
-  assert.deepEqual([form.uses.length, form.uses[1]?.again], [2, true], 'the other form too')
 })
 
 test('a file pasted or dropped in Find is not added to the draft, and Enter there asks nothing (ADR-0161)', async () => {

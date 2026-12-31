@@ -315,7 +315,7 @@ AI 会用 `sideby skills list` 查你的 skill，在 `workflows/` 里写一个�
 在 Orca 面板里，任何地方的 skill 都能点。结果取决于前面是什么：
 
 - **当前工作区终端里的 AI**：`/deploy` 这样的写法出现在光标处。sideby 不按回车，你接着打字。要用几个 skill 就点几个。
-- **Orca Chat**：当所用 Orca 版本向插件开放 `chat.insertInput` 时，点击会直接把 skill 填进 Chat 输入框并聚焦；否则会复制写法，连着点的几个 skill 会一起复制，[粘贴一次就全部带上](#在-chat-里用几个-skill)。
+- **Orca Chat**：当所用 Orca 版本向插件开放 `chat.insertInput` 时，点击会直接把 skill 填进 Chat 输入框并聚焦；否则会复制写法，这一行会写明，由你[粘贴到 Chat 里](#在-chat-里用-skill)。点一下只管一个 skill。
 - **别的内容**，比如文件或网页：只复制写法，由你粘贴到需要的地方。
 
 AI 正在问你，或 sideby 找不到输入的地方时，只复制，这一行会写明原因。
@@ -324,18 +324,15 @@ AI 正在问你，或 sideby 找不到输入的地方时，只复制，这一行
 
 在面板里，点写法就是复制。
 
-### 在 Chat 里用几个 skill
+### 在 Chat 里用 skill
 
-1. 按想要的顺序点 skill。点过的行右边会有一个绿色标记，里面是对勾和序号。再点一次已选的行会取消它，其余序号自动重排。
-2. 点进 Chat 的输入框，粘贴一次：`/review /deploy `。复制的文字末尾自带空格，不会弹出遮挡画面的列表，也不用按 Tab，粘贴后可以直接接着打字。
-
-切去输入框或别的窗口时，已选标记都会保留，随时可以回来加选或取消；如果中途复制过别的内容，点底部的「**复制**」就能重新复制整组。当该 Chat 发出消息进入下一轮、切换到别的 Chat，或点「**清空**」（也可按 Escape）时，已选组会自动清空。
+这一行显示「已复制，按 ⌘V 粘贴」（Windows 和 Linux 上是 Ctrl+V）时，点进 Chat 的输入框粘贴。复制的文字末尾自带空格，不会弹出遮挡画面的列表，粘贴后可以直接接着打字。还要用另一个 skill，就再点一个、再粘贴一次。
 
 另外要知道：
 
-- 在 Claude Code 和 Antigravity CLI 里，请把它们粘贴在消息最开头：前面已经有文字时，这两个 AI 都不会启动开头的 `/name` skill。Codex 复制的文字前面自带空格，贴在消息任何位置都能生效。
-- 如果只选了一个与 Chat 内置命令同名的 skill（比如 `clear`），请在 `/clear ` 后面先打上提问文字再按回车：Orca 发送时会去掉末尾空格，单独发送 `/clear` 会触发内置清空会话命令。
-- 在 Claude Code 的 Chat 里选了两个以上 skill，且排在后面的有「**只在你点的时候用**」的 skill 时，sideby 会在该写法旁附上它的 `SKILL.md` 路径（`/deploy (~/.agents/skills/deploy/SKILL.md)`），确保每个选中的 skill 都被加载，而不是只有第一个生效。
+- Claude Code 和 Antigravity CLI 只在消息最开头启动 `/name` skill。如果这个 skill 在「**只在你点的时候用**」里，而且这个 AI 看不到它，sideby 会连它的 `SKILL.md` 路径一起复制（`/deploy (~/.agents/skills/deploy/SKILL.md)`），贴在图片或文字后面 AI 也找得到。其他 skill 请粘贴在最开头。
+- Codex 复制的文字前面自带空格，贴在消息任何位置都能生效。
+- 如果 skill 与 Chat 内置命令同名（比如 `clear`），请在 `/clear ` 后面先打上提问文字再按回车：Orca 发送时会去掉末尾空格，单独发送 `/clear` 会触发内置清空会话命令。
 
 在 Orca 的「运行中」里，等你下一条提问的会话还会给出最多 3 个你这时最常用的 skill。点那里的 skill 会**直接发送**给那个会话。
 
@@ -652,6 +649,6 @@ cd "$HOME"
 | 在搜索框里输入步骤里的字，比如「线上」 | 那一步的 skill |
 | 点进终端里的 AI，再点一个 skill | 写法出现在光标处，没有发送 |
 | 点进一个文件，再点一个 skill | 这一行显示「已复制」 |
-| 点进 Orca Chat，点两个 skill，再点进输入框粘贴 | 两行显示 1 和 2，输入框里有两个写法 |
+| 点进 Orca Chat，再点一个 skill | 写法已在输入框里；或者这一行显示「已复制，按 ⌘V 粘贴」，粘贴后就在输入框里 |
 
 **清理**：删掉 `broken.json`、`ship2.json`，不想留的话也删掉 `ship.json`，然后运行 `sideby skills workflow auto --yes`。
