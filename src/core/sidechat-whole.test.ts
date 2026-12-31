@@ -1465,8 +1465,9 @@ it('a question that waited is taken once, only behind the newest answer that end
     await mode('plan')
     const bridge = createOrcaBridgeHandler({ getRuntime: async () => t.rt, env: h.env })
     const about = { session: SID, sessionAccount: 'claude:main', chat, question: 'and then?' }
-    const { promise: free, resolve: letGo } = Promise.withResolvers<void>()
-    const { promise: looked, resolve: look } = Promise.withResolvers<void>()
+    let [letGo, look] = [() => {}, () => {}]
+    const free = new Promise<void>((r) => (letGo = r))
+    const looked = new Promise<void>((r) => (look = r))
     const held = st['draftLocked'](chat, () => free)
     const { stat } = fsp
     fsp.stat = (async (...a: Parameters<typeof stat>) => {
