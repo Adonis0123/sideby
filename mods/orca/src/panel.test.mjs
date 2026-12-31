@@ -3925,6 +3925,15 @@ test('what the user began while the session in front was read stays, and that se
   }
   await comes({ ok: false, code: 'lost' })
   assert.match(offerOf(side), /now in “Other”/)
+  // WHY: two looks, neither answered: the first will not count, so the line stops naming a session.
+  const pair = [deferred(), deferred()]
+  await comes(pair[0].promise)
+  assert.match(offerOf(side), /now in “Other”/)
+  await comes(pair[1].promise)
+  assert.match(offerOf(side), /cannot tell which session is in front/)
+  for (const x of pair) x.resolve({ session: front })
+  await side.tick()
+  assert.match(offerOf(side), /now in “Other”/)
   await comes({ session: null, unsure: true })
   assert.match(offerOf(side), /cannot tell which session is in front.*asking about “Mine”/)
   side.root.querySelector('.c-offer button').click()

@@ -4561,9 +4561,10 @@ export default function activate(orca) {
     if (!lastSnapshot) await refresh(false, undefined, false, { joinInFlight: true })
     const front = await lookFront()
     const { kind, terminal, pane, session, agent } = front
+    let joined = false
     /** ADR-0150: no running session: the ended one, or `unsure` where the tab is an AI's and nothing says which. */
     const notRunning = (unsure = kind === 'chat' || Boolean(agent)) => {
-      const ended = lastRawResult?.error ? null : endedSide(front)
+      const ended = joined || lastRawResult?.error ? null : endedSide(front)
       return { session: ended, ...(!ended && unsure ? { unsure } : {}) }
     }
     if (!(terminal || pane || session)) return notRunning()
@@ -4579,7 +4580,9 @@ export default function activate(orca) {
       // An ended one is named only from a listing begun after this look: it may run again, also in another Account.
       if (soon && here.none && nobodyIn.has(tab) && !endedSide(front)) return { ...notRunning(), again: true }
       // WHY: the listing can be older than the program that took over this place.
-      await refresh(true, undefined, false, { joinInFlight: !endedSide(front) })
+      const known = Boolean(endedSide(front))
+      joined = Boolean(inFlight) && !known
+      await refresh(true, undefined, false, { joinInFlight: !known })
       here = await inFront(front)
     }
     nobodyIn.delete(tab)

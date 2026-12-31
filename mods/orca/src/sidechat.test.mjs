@@ -142,12 +142,12 @@ const session = (id, family, more) => ({
   ...more,
 })
 const GONE = 2 ** 30
-async function mount({ sessions, agent, agents = [], tab, side, onBridgeEvent, retryBridge }) {
+async function mount({ sessions, agent, agents = [], tab, side, onBridgeEvent, retryBridge, chats }) {
   let list = sessions
   main.setWorkerDepsForTest({
     readSessions: async () => (typeof list === 'function' ? list() : { sessions: list, error: null }),
     readOrcaCliAgents: async () => [],
-    readOrcaChats: async () => null,
+    readOrcaChats: async () => (await chats?.()) ?? null,
     readTabs: async () => ({
       worktree: 'repo::/repo/one',
       activeTabId: 't',
@@ -327,6 +327,21 @@ test('a Chat in front is a session that runs there, of the AI Orca names', async
   read()
   await before
   assert.equal((await looked).session.account, 'claude:work')
+  // WHY: the listing under way saw the Chat for the first time, and its program has ended since.
+  await worker.deactivate()
+  let hold
+  const first = await mount({ sessions: [], tab: named, chats: () => hold?.promise })
+  await first.whole()
+  hold = Promise.withResolvers()
+  first.now([{ ...idle, pid: GONE }])
+  const seen = worker.request('sessions.refresh')
+  await new Promise((r) => setImmediate(r))
+  const asked = first.soon()
+  await new Promise((r) => setImmediate(r))
+  hold.resolve(null)
+  await seen
+  assert.deepEqual(await asked, { session: null, unsure: true })
+  assert.equal((await first.whole()).session.account, 'claude:main')
   assert.deepEqual(await ended([idle], { type: 'editor' }), [undefined, undefined, undefined])
 })
 

@@ -17605,13 +17605,19 @@ function createPlaces(side2) {
   }
   let lookedAt = 0;
   let looks = 0;
+  let answered = 0;
   async function comes() {
     if (!side2.now.shown || !side2.now.at || Date.now() - lookedAt < FRONT_QUIET_MS) return;
     lookedAt = Date.now();
     const mine = turnTo;
+    if (looks !== answered && side2.now.offer) {
+      side2.now.offer = { unsure: true };
+      side2.tabs.drawOffer();
+    }
     const look2 = ++looks;
     const { session, unsure, ok: ok3 } = await ask("front", {});
     if (look2 !== looks) return;
+    answered = look2;
     lookedAt = Date.now();
     if (!side2.now.shown || ok3 === false || mine !== turnTo) return;
     if (!session) side2.now.offer &&= unsure ? { unsure } : null;
