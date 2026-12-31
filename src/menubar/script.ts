@@ -31,6 +31,8 @@ function run(argv) {
   app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
   var item = $.NSStatusBar.systemStatusBar.statusItemWithLength($.NSVariableStatusItemLength);
   item.autosaveName = 'dev.sideby.menubar';
+  // WHY: macOS keeps a hidden status item under osascript's own defaults, so any other script that hides one would hide this too.
+  item.visible = true;
   var MARK_PNG = ${JSON.stringify(MENUBAR_ICON_PNG)};
   var icon = pngImage(MARK_PNG, 18);
   if (!icon) {

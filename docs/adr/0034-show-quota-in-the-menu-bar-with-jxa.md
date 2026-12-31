@@ -57,3 +57,8 @@ The default becomes ⌥X (config `opt+x`). Three-key combinations such as ⌥⌘
 - The menu is built when a snapshot or a change of appearance arrives, also while it is closed. Since 2026-12-08 that was left for the next open, which put 90 to 590 ms of building after the key press. 300 builds in a row neither slowed down nor kept growing in memory. An unchanged snapshot still builds nothing, so the cost is about one build of 50 to 90 ms per snapshot that changed something. Each row carries its own account, so a build that lands between a click and its action cannot start another one.
 - The restart after 6 hours stays: whether the low priority also explains the slow 18-hour item was not tested.
 - About 0.1 s remains, spent in AppKit laying out the rows and in the window server.
+
+## Amendment (2026-12-31): shown at every start
+
+- macOS keeps whether a status item is hidden in the defaults of the process that owns it, here `com.apple.osascript`, which every script run by `osascript` shares. On macOS 27 (2026-12-31), after another script set `visible = false` on its own unnamed item, `NSStatusItem VisibleCC Item-0` was 0 and every new item of any script started hidden, even with its own `autosaveName`: sideby's process ran, the state said "on" and no icon was drawn. The script now sets `visible = true` when it starts.
+- No choice of the user is lost: the item does not allow being dragged out of the menu bar, and turning it off stays `sideby menubar off`.
