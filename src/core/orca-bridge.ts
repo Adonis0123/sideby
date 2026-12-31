@@ -61,6 +61,7 @@ import {
   readSideFile,
   removeSide,
   replySide,
+  type SideAfter,
   type SideAsk,
   type SideDraftInput,
   type SideEvent,
@@ -1351,6 +1352,8 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
           ),
         )
         if (typeof params.draft === 'string') await draftTurns.get(params.draft)
+        // WHY: ADR-0169: its save may still be on the way, and would bring the waiting question back after it was taken.
+        if (params.after != null && optional.chat) await draftTurns.get(optional.chat)
         const { chat, turn } = await (opts.askSide ?? askSide)(
           rt,
           {
@@ -1365,6 +1368,7 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
             ...(params.skills == null ? {} : { skills: params.skills as { name: string }[] }),
             ...(params.draft == null ? {} : { draft: params.draft as string }),
             ...(params.expect ? { expect: params.expect } : {}),
+            ...(params.after == null ? {} : { after: params.after as SideAfter }),
           },
           side.on,
           { ...(known ? { live: known } : {}), ...(signal ? { signal } : {}) },
@@ -1416,7 +1420,19 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
       // ADR-0165: a question typed and not sent; with nothing in it what was kept goes.
       case 'sidechat.draft': {
         const { id, chat, session, sessionAccount, question, quotes, files, skills } = params
-        const given = { id, chat, session, sessionAccount, question: question ?? '', quotes, files, skills }
+        // ADR-0169: `next` is the question that waits, in the same row as the box of its side chat.
+        const next = params.next === true ? true : undefined
+        const given = {
+          id,
+          chat,
+          session,
+          sessionAccount,
+          question: question ?? '',
+          quotes,
+          files,
+          skills,
+          next,
+        }
         const draft = Object.fromEntries(Object.entries(given).filter(([, v]) => v != null))
         return draftTurn(str(params, 'chat') ?? str(params, 'id'), () =>
           saveSideDraft(rt, draft as unknown as SideDraftInput),
@@ -1444,7 +1460,8 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
           session && listSideDrafts(rt, session),
         ])
         return {
-          ...(drafts ? { drafts } : {}),
+          // ADR-0169: what this sideby can do that an older one cannot; a panel asks for it only when this says so.
+          ...(drafts ? { drafts, can: { wait: true } } : {}),
           chats: chats.map(({ turns, kept, ...c }) => ({
             ...c,
             // WHY: a list of every chat must stay inside Orca's frame limit; `show` brings the text.
@@ -1459,8 +1476,8 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
 
       case 'sidechat.show': {
         const chat = await getSide(rt, str(params, 'chat') ?? '')
-        const draft = await sideDraftOf(rt, chat.id)
-        return { chat: trimSide(chat), ...(draft ? { draft } : {}) }
+        const [draft, next] = await Promise.all([sideDraftOf(rt, chat.id), sideDraftOf(rt, chat.id, true)])
+        return { chat: trimSide(chat), ...(draft ? { draft } : {}), ...(next ? { next } : {}) }
       }
 
       // ADR-0163: the user's yes, no or answers to what an answer waits for, also when another process runs it.

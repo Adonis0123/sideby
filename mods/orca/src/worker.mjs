@@ -4818,6 +4818,8 @@ export default function activate(orca) {
       ...(input?.files === undefined ? {} : { files: input.files }),
       ...(input?.skills === undefined ? {} : { skills: input.skills }),
       ...(input?.draft === undefined ? {} : { draft: input.draft }),
+      // ADR-0169: the answer this question waited for; sideby takes it only while that one is the newest and ended whole.
+      ...(input?.after === undefined ? {} : { after: input.after }),
     }).finally(() => sideAsks--)
     if (res.ok && !sideEnded.delete(res.turn.id))
       sideAnswers.set(res.chat.id, { turn: res.turn.id, bridge: res.bridge })
@@ -4845,7 +4847,9 @@ export default function activate(orca) {
   orca.panels.handle('sidechat.draft', async (input) => {
     if (sideHuge(input?.question, input?.quotes)) return { ok: false, code: 'draft-too-long' }
     const { id, chat, session, sessionAccount, question, quotes, files, skills } = input ?? {}
-    return side('draft', { id, chat, session, sessionAccount, question, quotes, files, skills })
+    // ADR-0169: without `next` it would be kept as the box's own draft, over what the user is typing.
+    const next = input?.next === true ? { next: true } : {}
+    return side('draft', { id, chat, session, sessionAccount, question, quotes, files, skills, ...next })
   })
   orca.panels.handle('sidechat.file', async (input) => {
     const { id, chat, at } = input ?? {}

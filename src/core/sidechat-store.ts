@@ -27,6 +27,8 @@
 //    `drafts/<id>.lock`, and a chat's only while that chat is there, looked at in the same hold; `remove` takes it once
 //    the chat's file is gone, so none is left behind. That lock may be taken inside a chat's, never the other way round.
 //    One that cannot be read is an error, nothing is written over it, and files still waiting to be sent stay.
+//    ADR-0169: `drafts/<id>.next.json` is the question that waits for the answer before it, under the same lock and
+//    with the same rules. Nothing that finds one sends it: only the page or command it was given to does.
 import { randomBytes } from 'node:crypto'
 import { lstat, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -810,6 +812,7 @@ export class SidechatStore {
       await this.dropPrompts(id)
       await new SideFiles(this.stateDir).drop({ chat: id })
       await this.dropDraft(id).catch(() => {})
+      await this.dropDraft(id, undefined, true).catch(() => {})
       return chat
     })
   }
@@ -899,31 +902,51 @@ export class SidechatStore {
     return Boolean(dir) && exists(join(dir!, `${id}.json`))
   }
 
-  private async dropDraft(id: string, when: (drafts: SideDrafts) => Promise<boolean> = async () => true) {
+  private async dropDraft(
+    id: string,
+    when: (drafts: SideDrafts) => Promise<boolean> = async () => true,
+    next = false,
+  ) {
     // WHY: a look first: who removes a chat that never had a draft leaves no folder behind.
-    if ((await new SideDrafts(this.stateDir).changed(id)) === undefined) return
+    if ((await new SideDrafts(this.stateDir).changed(id, next)) === undefined) return
     await this.draftLocked(id, async (drafts) => {
-      if (await when(drafts)) await drafts.drop(id)
+      if (await when(drafts)) await drafts.drop(id, next)
     })
   }
 
-  /** ADR-0165: false when its chat is gone, and then nothing is written. */
-  async saveDraft(draft: StoredDraft): Promise<boolean> {
+  /** ADR-0165: false when its chat is gone, and then nothing is written. ADR-0169: `next`: the question that waits. */
+  async saveDraft(draft: StoredDraft, next = false): Promise<boolean> {
     const saved = await this.draftLocked(draft.id, async (drafts) => {
       if (draft.chat && !(await this.chatThere(draft.id))) return undefined
-      const first = !(await drafts.get(draft.id))
-      await drafts.put(draft)
+      const first = !(await drafts.get(draft.id, next))
+      await drafts.put(draft, next)
       return { first }
     })
     if (saved?.first) await this.sweepDrafts(draft.session).catch(() => {})
     return Boolean(saved)
   }
 
-  clearDraft(id: string): Promise<void> {
-    return this.dropDraft(id, async (drafts) => {
-      await drafts.get(id)
-      return true
-    })
+  clearDraft(id: string, next = false): Promise<void> {
+    return this.dropDraft(
+      id,
+      async (drafts) => {
+        await drafts.get(id, next)
+        return true
+      },
+      next,
+    )
+  }
+
+  /** ADR-0169: a waiting question that was taken waits no more; `sent` says, in the lock, whether it is that question. */
+  takeNext(chat: string, sent: (draft: StoredDraft) => boolean): Promise<void> {
+    return this.dropDraft(
+      chat,
+      async (d) => {
+        const now = await d.get(chat, true)
+        return Boolean(now && sent(now))
+      },
+      true,
+    )
   }
 
   /**
@@ -951,9 +974,12 @@ export class SidechatStore {
     await drafts.dropLeft()
     for (const { id, at } of await drafts.over(session))
       await this.dropDraft(id, async (d) => (await d.changed(id)) === at).catch(() => {})
+    for (const { id, at } of await drafts.overNext())
+      await this.dropDraft(id, async (d) => (await d.changed(id, true)) === at, true).catch(() => {})
     for (const id of await drafts.ofChats())
       if (!(await this.chatThere(id)))
-        await this.dropDraft(id, async () => !(await this.chatThere(id))).catch(() => {})
+        for (const next of [false, true])
+          await this.dropDraft(id, async () => !(await this.chatThere(id)), next).catch(() => {})
   }
 
   private async prefsFile(create: boolean): Promise<string | null> {

@@ -43,7 +43,7 @@
     }
   },
   "tests": {
-    "total": 991,
+    "total": 993,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/leak-check.test.ts": 1,
@@ -151,13 +151,13 @@
       "src/core/session-select.test.ts": 5,
       "src/core/share-modes.test.ts": 15,
       "src/core/shell-setup.test.ts": 2,
-      "src/core/sidechat-drafts.test.ts": 3,
+      "src/core/sidechat-drafts.test.ts": 4,
       "src/core/sidechat-excerpt.test.ts": 1,
       "src/core/sidechat-files.test.ts": 2,
       "src/core/sidechat-kept.test.ts": 5,
       "src/core/sidechat-safety.test.ts": 23,
       "src/core/sidechat-sources.test.ts": 11,
-      "src/core/sidechat-whole.test.ts": 15,
+      "src/core/sidechat-whole.test.ts": 16,
       "src/core/sidechat.test.ts": 3,
       "src/core/skill-check.test.ts": 1,
       "src/core/skill-delivery.test.ts": 2,
@@ -941,6 +941,12 @@
         "reason": "ADR-0166: a Chat tried again must keep its Account and an AI Task's restrictions, and never get those of another task (permissions, wrong Account)",
         "from": 990,
         "to": 991
+      },
+      {
+        "date": "2026-12-31",
+        "reason": "ADR-0169: a question that waited must start no Host after a stop, a failure or twice, nor in a wider mode than its user saw (permissions); and the file it is kept in beside the box (data write)",
+        "from": 991,
+        "to": 993
       }
     ]
   },
