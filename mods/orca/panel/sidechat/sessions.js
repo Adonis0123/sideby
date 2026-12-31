@@ -1,7 +1,7 @@
 import { isRowOf, keyOf } from './rules.js'
 
 export function createSessions(side) {
-  const { el, text: t, sessions, sessionsRead, familyBadge, morph } = side.host
+  const { el, text: t, sessions, sessionsRead, familyBadge, morph, openHistory } = side.host
   const { chats, answering, asking, wait, subject, wide, calm } = side.state
   const rail = el('nav', { class: 'c-rail', 'aria-label': t.chooseSession })
 
@@ -76,7 +76,12 @@ export function createSessions(side) {
     const was = side.now.open
     await side.sync.readEnded()
     if (!side.now.shown || wide() || side.now.open !== was) return
-    side.menus.openPop('subjects', sessionLists(), t.chooseSession)
+    const lists = sessionLists()
+    const none = () => [
+      el('div', { class: 'c-list-h' }, t.noSessionTitle),
+      el('button', { class: 'c-item', type: 'button', onclick: openHistory }, t.openHistory),
+    ]
+    side.menus.openPop('subjects', lists.length ? lists : none(), t.chooseSession)
   }
   function drawRail() {
     // WHY: the rail takes its room before its rows are known, or the side chat would move aside for it.

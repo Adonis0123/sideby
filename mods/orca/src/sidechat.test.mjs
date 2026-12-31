@@ -289,6 +289,25 @@ test('a Chat in front is a session that runs there, of the AI Orca names', async
   assert.deepEqual(await ended([over], was('other')), [undefined, undefined, undefined])
   assert.deepEqual(await ended([over, other], was('host-id'), [other]), unsure, 'another AI runs there now')
   assert.deepEqual(await ended([over], {}), [undefined, undefined, undefined], 'a plain terminal')
+  assert.deepEqual(
+    await ended([over], was('c')),
+    [undefined, undefined, undefined],
+    'the id of a Chat of Orca',
+  )
+  const there = { ...idle, account: 'claude:work', orcaTerminal: 'term_b' }
+  assert.deepEqual(
+    await ended([there, { ...idle, orcaTerminal: 'term_a' }], was('host-id'), [there]),
+    [undefined, undefined, undefined],
+    'the same id still runs in another place, for another Account',
+  )
+  // WHY: the Chat runs again, for another Account, before the next listing: a quick answer does not name the one before.
+  await worker.deactivate()
+  const woke = await mount({ sessions: [idle], tab: named })
+  woke.now([])
+  await worker.request('sessions.refresh')
+  assert.equal((await woke.whole()).session.account, 'claude:main')
+  woke.now([{ ...idle, account: 'claude:work' }])
+  assert.equal((await woke.soon()).session.account, 'claude:work')
   assert.deepEqual(await ended([idle], { type: 'editor' }), [undefined, undefined, undefined])
 })
 

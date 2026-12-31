@@ -3492,11 +3492,13 @@ export default function activate(orca) {
       if (s.continueCommand) panelSession.canResume = true
       if (typeof s.account === 'string' && s.account) {
         const ranKey = seenKey(refOf(s.account), s.sessionId)
+        const twice =
+          ranHere.get(ranKey)?.twice || listed.filter((x) => x?.sessionId === s.sessionId).length > 1
         ranHere.delete(ranKey)
         ranHere.set(ranKey, {
           raw: s,
           chat: oid,
-          sure: !s.guessed && listed.filter((x) => x?.sessionId === s.sessionId).length === 1,
+          twice,
           row: {
             key: historyKey(s),
             sessionId: s.sessionId,
@@ -4541,16 +4543,17 @@ export default function activate(orca) {
       stale: agent ? rows.length !== 1 : listed.length > rows.length,
     }
   }
-  /** ADR-0150: the session the front names by its id, seen running before and ended since; null unless it is the only one. */
+  /** ADR-0150: the session the front names by its id, seen running before and ended since; null unless it is, and always was, the only one. */
   function endedSide({ session, last, agent }) {
     const id = stripOrcaPrefix(session ?? last)
     const found = [...ranHere.values()].filter(
       ({ raw, chat }) =>
         id &&
-        (raw.sessionId === id || chat === id) &&
+        (raw.sessionId === id || (session && chat === id)) &&
         (!agent || normalizeFamily(raw.family) === normalizeFamily(agent)),
     )
-    return found.length === 1 && found[0].sure ? sideSession(found[0].raw, found[0].row) : null
+    const [own] = found
+    return found.length === 1 && !own.raw.guessed && !own.twice ? sideSession(own.raw, own.row) : null
   }
   /** ADR-0129: the tabs whose AI no session stood for, also once all of them were read again. */
   const nobodyIn = new Set()
@@ -4573,7 +4576,8 @@ export default function activate(orca) {
     let here = await inFront(front)
     if (here.stale) {
       // WHY: reading them all takes 110 ms more, and at every open for an AI that sideby does not list.
-      if (soon && here.none && nobodyIn.has(tab)) return { ...notRunning(), again: true }
+      // An ended one is named only from a new listing: it may run again, also in another Account.
+      if (soon && here.none && nobodyIn.has(tab) && !endedSide(front)) return { ...notRunning(), again: true }
       // WHY: the listing can be older than the program that took over this place.
       await refresh(true, undefined, false, { joinInFlight: true })
       here = await inFront(front)

@@ -3620,6 +3620,18 @@ test('the last side chat opens on a quick answer that nobody is known in front, 
   await told.tick()
   assert.equal(onSide(told).offer, false, 'the user said which one')
   activeCleanup()
+  // WHY: the list of the last session fails once: tried again, it still opens with the line.
+  let fails = 1
+  const lost = await lastSide({
+    front: () => unsure,
+    list: (_, p) =>
+      p.sessionId && fails-- > 0 ? { ok: false, code: 'lost' } : { ok: true, drafts: [], chats: [LAST_CHAT] },
+  })
+  assert.equal(onSide(lost).answer, false)
+  lost.root.querySelector('.c-trouble .btn-primary, .c-empty .btn-primary').click()
+  await lost.tick()
+  assert.deepEqual([onSide(lost).answer, onSide(lost).offer], [true, true])
+  activeCleanup()
   const none = await mountSide({ front: () => unsure })
   assert.match(none.root.textContent, /does not know the session in front yet.*press Refresh sessions/)
   assert.doesNotMatch(none.root.textContent, /No session is running/)
@@ -3881,7 +3893,7 @@ test('an answer that lost a rewrite is shown as sideby saved it, whatever its le
   }
 })
 
-test('what the user began while the session in front was read stays, and that session is only offered (ADR-0150)', async () => {
+test('what the user began while the session in front was read stays, and that session is only offered (ADR-0150)', async (t) => {
   const late = deferred()
   let front = { ...SIDE_SESSION, title: 'Mine' }
   let slow = false
@@ -3900,6 +3912,32 @@ test('what the user began while the session in front was read stays, and that se
   assert.equal(side.root.querySelector('.c-subject-title').textContent, 'Mine')
   assert.equal(side.input.value, 'half a question')
   assert.equal(side.root.querySelector('.k-fold').classList.contains('open'), true)
+  // WHY: the user comes back with an AI in front that is not known, then with a file: the line never names the one before.
+  const real = Date.now
+  let now = real()
+  Date.now = () => now
+  t.after(() => (Date.now = real))
+  const comes = async (answer) => {
+    side.answers.front = () => answer
+    now += 2_000
+    for (const fn of side.windowListeners.get('focus')) void fn()
+    await side.tick()
+  }
+  await comes({ ok: false, code: 'lost' })
+  assert.match(offerOf(side), /now in “Other”/)
+  await comes({ session: null, unsure: true })
+  assert.match(offerOf(side), /cannot tell which session is in front.*asking about “Mine”/)
+  side.root.querySelector('.c-offer button').click()
+  await side.tick()
+  assert.match(side.root.querySelector('.c-pop').textContent, /\S/, 'never an empty list')
+  await comes({ session: null })
+  assert.equal(side.root.querySelector('.k-fold').classList.contains('open'), false)
+  await comes({ session: null, unsure: true })
+  assert.equal(
+    side.root.querySelector('.k-fold').classList.contains('open'),
+    false,
+    'none comes up by itself',
+  )
 })
 
 test('a question answered elsewhere meanwhile is shown, and a removed chat is not brought back by a late list (ADR-0150)', async () => {

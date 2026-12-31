@@ -17470,7 +17470,7 @@ function createPlaces(side2) {
       if (still?.() === false) return offered(session);
       if (!got.ok) {
         side2.now.trouble = FIX[got.code] ? got.code : "lost";
-        pendingSession = session;
+        pending = { session, offer };
         side2.now.looking = false;
         side2.shell.draw();
         return;
@@ -17501,7 +17501,7 @@ function createPlaces(side2) {
       void refresh(key);
     }
     side2.now.trouble = null;
-    pendingSession = null;
+    pending = null;
     side2.now.looking = false;
     if (!here) side2.menus.dropPop();
     side2.now.at = key;
@@ -17535,7 +17535,7 @@ function createPlaces(side2) {
     tellBadge();
     side2.shell.draw();
   }
-  let pendingSession = null;
+  let pending = null;
   async function again() {
     side2.now.trouble = null;
     side2.now.looking = true;
@@ -17545,9 +17545,9 @@ function createPlaces(side2) {
     const still = side2.now.at ? () => asLeft(current()) && !current()?.sending : void 0;
     await ask("list", { again: true });
     if (mine !== turnTo) return;
-    const session = pendingSession;
-    pendingSession = null;
-    return session ? openSubject(session, still, true) : start2();
+    const was = pending;
+    pending = null;
+    return was ? openSubject(was.session, still, true, was.offer) : start2();
   }
   const ended = () => side2.host.sessionsRead() ? [...new Map([...chats2.values()].map((c) => [keyOf(c.session), c.session])).values()].filter(
     (s) => !side2.tabs.rowOf(s)
@@ -17608,10 +17608,11 @@ function createPlaces(side2) {
     if (!side2.now.shown || !side2.now.at || Date.now() - lookedAt < FRONT_QUIET_MS) return;
     lookedAt = Date.now();
     const mine = turnTo;
-    const { session } = await ask("front", {});
+    const { session, unsure, ok: ok3 } = await ask("front", {});
     lookedAt = Date.now();
-    if (!side2.now.shown || !session || mine !== turnTo) return;
-    if (keyOf(session) === side2.now.at) side2.now.offer = null;
+    if (!side2.now.shown || ok3 === false || mine !== turnTo) return;
+    if (!session) side2.now.offer &&= unsure ? { unsure } : null;
+    else if (keyOf(session) === side2.now.at) side2.now.offer = null;
     else if (idle()) return openSubject(session, idle);
     else side2.now.offer = session;
     side2.tabs.drawOffer();
@@ -18080,7 +18081,7 @@ function createSay(side2) {
 
 // sidechat/sessions.js
 function createSessions(side2) {
-  const { el: el2, text: t, sessions, sessionsRead, familyBadge: familyBadge2, morph: morph2 } = side2.host;
+  const { el: el2, text: t, sessions, sessionsRead, familyBadge: familyBadge2, morph: morph2, openHistory } = side2.host;
   const { chats: chats2, answering, asking, wait, subject, wide, calm: calm2 } = side2.state;
   const rail = el2("nav", { class: "c-rail", "aria-label": t.chooseSession });
   const running = () => sessions().filter((s) => !s.sessionId.startsWith("sleeping:")).toSorted((a, b) => (b.status === "busy") - (a.status === "busy"));
@@ -18144,7 +18145,12 @@ function createSessions(side2) {
     const was = side2.now.open;
     await side2.sync.readEnded();
     if (!side2.now.shown || wide() || side2.now.open !== was) return;
-    side2.menus.openPop("subjects", sessionLists(), t.chooseSession);
+    const lists = sessionLists();
+    const none = () => [
+      el2("div", { class: "c-list-h" }, t.noSessionTitle),
+      el2("button", { class: "c-item", type: "button", onclick: openHistory }, t.openHistory)
+    ];
+    side2.menus.openPop("subjects", lists.length ? lists : none(), t.chooseSession);
   }
   function drawRail() {
     const waits = Boolean(subject()) && !sessionsRead();

@@ -146,7 +146,7 @@ export function createPlaces(side) {
       if (still?.() === false) return offered(session)
       if (!got.ok) {
         side.now.trouble = FIX[got.code] ? got.code : 'lost'
-        pendingSession = session
+        pending = { session, offer }
         side.now.looking = false
         side.shell.draw()
         return
@@ -183,7 +183,7 @@ export function createPlaces(side) {
       void refresh(key)
     }
     side.now.trouble = null
-    pendingSession = null
+    pending = null
     side.now.looking = false
     // WHY: a menu the user opened while this session was read is one of the session before.
     if (!here) side.menus.dropPop()
@@ -221,7 +221,8 @@ export function createPlaces(side) {
     side.shell.draw()
   }
 
-  let pendingSession = null
+  /** WHY: tried again after a failed read, it opens with the line it was opened with. */
+  let pending = null
   async function again() {
     side.now.trouble = null
     side.now.looking = true
@@ -232,9 +233,9 @@ export function createPlaces(side) {
     const still = side.now.at ? () => asLeft(current()) && !current()?.sending : undefined
     await ask('list', { again: true })
     if (mine !== turnTo) return
-    const session = pendingSession
-    pendingSession = null
-    return session ? openSubject(session, still, true) : start()
+    const was = pending
+    pending = null
+    return was ? openSubject(was.session, still, true, was.offer) : start()
   }
 
   /** ADR-0150: sessions with side chats that no row of the panel stands for now, so they are found from either list. */
@@ -314,10 +315,12 @@ export function createPlaces(side) {
     if (!side.now.shown || !side.now.at || Date.now() - lookedAt < FRONT_QUIET_MS) return
     lookedAt = Date.now()
     const mine = turnTo
-    const { session } = await ask('front', {})
+    const { session, unsure, ok } = await ask('front', {})
     lookedAt = Date.now()
-    if (!side.now.shown || !session || mine !== turnTo) return
-    if (keyOf(session) === side.now.at) side.now.offer = null
+    if (!side.now.shown || ok === false || mine !== turnTo) return
+    // WHY: a line that is there stays true; none comes up under the pointer only to say that nothing is known.
+    if (!session) side.now.offer &&= unsure ? { unsure } : null
+    else if (keyOf(session) === side.now.at) side.now.offer = null
     else if (idle()) return openSubject(session, idle)
     else side.now.offer = session
     side.tabs.drawOffer()
