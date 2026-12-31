@@ -1,6 +1,6 @@
 # ADR-0139: One click puts a skill's call where the user types
 
-Date: 2026-12-26. Status: accepted; §4 and the row for an Orca Chat are replaced by ADR-0140; §2 is narrowed by ADR-0160; "no stack" in §1 no longer holds in an Orca Chat (ADR-0162). Supersedes ADR-0138. Replaces ADR-0135 §3, §4, §7 and the panel part of §8, and ADR-0136 §2.
+Date: 2026-12-26. Status: accepted; §4 and the row for an Orca Chat are replaced by ADR-0140; §2 is narrowed by ADR-0160; "no stack" in §1 holds again in an Orca Chat too (ADR-0169, superseding ADR-0162). Supersedes ADR-0138. Replaces ADR-0135 §3, §4, §7 and the panel part of §8, and ADR-0136 §2.
 
 Architecture snapshot: [docs/architecture/2026-12-26-orca-skills-panel.md](../architecture/2026-12-26-orca-skills-panel.md)
 

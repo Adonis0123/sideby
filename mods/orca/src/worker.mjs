@@ -2251,6 +2251,26 @@ const CHIPS_RETRY_MS = 15_000
 const PROJECTS_RETRY_MS = 30_000
 const MAX_CHIP_PLACES = 200
 
+/** ADR-0169: whether this AI does not see the skill by itself. Each AI can load a copy of its own, so its own word counts. */
+function hidesSkill(s, family) {
+  const at = s.families?.[family]
+  if (!at) return false
+  if (typeof at.hides === 'boolean') return at.hides
+  if (at.manual === true || at.state === 'on-demand') return true
+  // WHY: a sideby from before `hides` says only who keeps the skill for the user; Antigravity CLI reads just the skill's
+  // own word for it, not the user's choice.
+  return family === 'claude' ? Boolean(s.manual || s.manualBy) : s.manual === true
+}
+const skillFile = (origin) => (/[\\/]SKILL\.md$/.test(origin) ? origin : `${origin}/SKILL.md`)
+const folderOf = (path) => path.replace(/[\\/]SKILL\.md$/, '').replace(/[\\/][^\\/]+$/, '')
+const lookedInBy = (data, family) => data?.families?.find?.((f) => f.id === family)?.lookedIn
+/** The first of these copies in a folder this AI reads. WHY: where nobody says which it reads, a copy may be another AI's. */
+function ownFile(origins, reads) {
+  const its = Array.isArray(reads) && origins.find((x) => reads.includes(folderOf(x)))
+  return its ? skillFile(its) : undefined
+}
+const SKILL_FILE_MS = 2_000
+
 const NEEDS_NEWER = 'The installed sideby does not list skills yet. Update sideby, then restart Orca.'
 async function bridgeSkills(method, params, signal, timeoutMs) {
   const b = await bridgeClient.call(method, params, { signal, timeoutMs })
@@ -2597,9 +2617,9 @@ export default function activate(orca) {
     lastSnapshot = { ...lastSnapshot, twoCopies }
     orca.panels.post('sessions.updated', lastSnapshot)
   }
-  // ADR-0139, ADR-0168: each skill's calls by Family and Claude-hidden SKILL.md path, as last listed; a copy comes from here, never from the panel's text.
-  const skillCalls = new Map()
-  const skillMeta = new Map()
+  // ADR-0139, ADR-0169: by place, its folder and what was last listed there: each skill's calls by Family, and the
+  // copies an AI hides. What is copied comes from here, never from the panel's text.
+  const skillsAt = new Map()
   // ADR-0136: follow-up skills by account and folder, read beside the list and never on its way to the panel.
   const chipsAt = new Map()
   let chipsBusy = false
@@ -2611,33 +2631,12 @@ export default function activate(orca) {
   let disposed = false
   const seenChatOrder = new Map()
   const eventStateById = new Map()
-  const chatTurnStates = new Map()
-  const chatTurnAtSeq = new Map()
-  const leftChatAtSeq = new Map()
-  const leftWsAtSeq = new Map()
-  let clockSeq = 0
-  let explicitClearSeq = 0
-  let newestFrontReadSeq = 0
-  let lastConfirmedWs = ''
-  let lastConfirmedChat = null
-  const STRUCTURED_PANE_PREFIX = 'structured-agent-session-'
-  const cleanChatKey = (v) => {
-    if (typeof v !== 'string') return ''
-    let s = stripOrcaPrefix(v)
-    if (s.startsWith(STRUCTURED_PANE_PREFIX)) {
-      s = s.slice(STRUCTURED_PANE_PREFIX.length)
-      const colon = s.lastIndexOf(':')
-      if (colon > 0) s = s.slice(0, colon)
-    } else if (s.startsWith('agent-session:')) {
-      s = s.slice('agent-session:'.length)
-    }
-    return stripOrcaPrefix(s)
-  }
-  const mainTurnStateOf = (status) => {
-    if (!status || typeof status !== 'object') return typeof status === 'string' ? status : ''
-    if (typeof status.mainAgent?.state === 'string') return status.mainAgent.state
-    return typeof status.state === 'string' ? status.state : ''
-  }
+  // WHY: a panel drops an answer older than the one it has, and it can outlive this worker. The id tells the next worker
+  // apart, whose count starts anew; a clock would not do, as it can be set back.
+  const workerId = randomUUID().slice(0, 8)
+  let frontReads = 0
+  const chatKeys = new Map()
+  let chatsSeen = 0
 
   function stableOrderFor(key, fallbackMs) {
     const prev = seenChatOrder.get(key)
@@ -3968,7 +3967,8 @@ export default function activate(orca) {
   }
 
   /** ADR-0139: what is in front right now, the AI in it, and the folder of the workspace in front. */
-  async function lookFront(readSeq = ++clockSeq) {
+  async function lookFront() {
+    const readSeq = ++frontReads
     if (!sideKnown()) await knowSide()
     const ctx = await orca.host
       .call('workspace.readContext', {}, { signal: controller.signal })
@@ -3990,33 +3990,40 @@ export default function activate(orca) {
     // WHY: a folder elsewhere can have the same path as one here, whose skills are not its own (ADR-0160).
     const away = same ? lastElsewhere || !lastWorkspacePath : await isAway(wsId)
     const folder = away ? '' : cwdFromWorktreeId(tabs?.worktree) || (same && lastWorkspacePath) || ''
-    const activeTab = tabs?.tabs?.find?.((t) => t?.id === tabs.activeTabId)
-    const tabTurnState =
-      mainTurnStateOf(activeTab?.chatStatus) ||
-      mainTurnStateOf(activeTab?.agentStatus) ||
-      (typeof activeTab?.state === 'string' ? activeTab.state : '')
-    const tabTurnAt = Number(activeTab?.chatStatus?.updatedAt ?? activeTab?.agentStatus?.updatedAt) || 0
-    const out = {
+    return {
       ...front,
       // WHY: Orca shows a workspace but does not say its tabs; the panel says so, or every click would quietly only copy.
       cutOff: Boolean(wsId) && !tabs,
-      hasTabs: Boolean(tabs),
-      wsId: wsId ?? '',
       family,
       account: own?.account,
       asks: front.agent === undefined ? own?.status === 'needs-you' : front.asks,
-      busy: tabTurnState === 'working',
-      tabTurnState,
-      tabTurnAt,
       cwd: own?.cwd || folder,
       folder,
       place: folder || wsId || '',
       tabId: tabs?.activeTabId,
       readSeq,
     }
-    noteFront(out, readSeq)
-    return out
   }
+  /** WHY: Orca's own ids stay in the worker, so the panel gets a word that only says whether it is the same Chat. */
+  function chatKeyOf({ kind, place, tabId, pane }) {
+    if (kind !== 'chat') return ''
+    const chat = JSON.stringify([place, tabId, pane])
+    if (!chatKeys.has(chat)) {
+      chatKeys.set(chat, `${workerId}-${++chatsSeen}`)
+      if (chatKeys.size > MAX_SEEN_CHAT_ORDER) chatKeys.delete(chatKeys.keys().next().value)
+    }
+    return chatKeys.get(chat)
+  }
+  /** What the panel hears about the place in front. */
+  const inFrontOf = (at) => ({
+    family: at.family,
+    chat: at.kind === 'chat',
+    terminal: at.kind === 'terminal',
+    chatKey: chatKeyOf(at),
+    cutOff: at.cutOff,
+    workerId,
+    frontSeq: at.readSeq,
+  })
 
   /** ADR-0139: the skills a session in this folder can use, and `rank`, which orders them by use once that is counted. */
   async function readSkills(cwd) {
@@ -4031,18 +4038,18 @@ export default function activate(orca) {
     for (const at of [...scenes, ...steps])
       for (const name of at.skills) tags.get(name)?.push(at.name ?? at.label)
     const able = (f) => f.state !== 'off' && f.state !== 'missing' && SKILL_CALL.test(f.invocation ?? '')
-    const meta = new Map()
+    const hidden = new Map()
     const rows = skills.flatMap((s) => {
       const hosts = Object.entries(s.families ?? {}).filter(([, f]) => able(f))
       if (!hosts.length) return []
       const { name, hint, hintFrom, description, note, scene, installedAt, installedFrom } = s
-      const origin = Array.isArray(s.origins) ? s.origins.find((x) => typeof x === 'string' && x) : ''
-      const skillMd = origin ? (origin.endsWith('/SKILL.md') ? origin : `${origin}/SKILL.md`) : ''
-      const claudeHides = s.families?.claude?.hides
-      const claudeHidden =
-        claudeHides === true ||
-        (claudeHides === undefined && Boolean(s.manual || s.manualBy) && Boolean(s.families?.claude))
-      if (claudeHidden && skillMd) meta.set(name, { claudeHidden: true, skillMd })
+      const from = (Array.isArray(s.origins) ? s.origins : []).filter((x) => typeof x === 'string' && x)
+      // WHY: with several copies the first may be another AI's, so whose it is gets asked at the click ('').
+      const fileFor = (id) => (from.length > 1 ? '' : ownFile(from, lookedInBy(res.data, id)))
+      hidden.set(
+        name,
+        new Map(['claude', 'agy'].filter((id) => hidesSkill(s, id)).map((id) => [id, fileFor(id)])),
+      )
       return {
         name,
         calls: Object.fromEntries(hosts.map(([id, f]) => [id, f.invocation])),
@@ -4087,7 +4094,11 @@ export default function activate(orca) {
       // WHY: Orca refuses an answer that holds an undefined.
       return JSON.parse(JSON.stringify(list))
     }
-    return { rank, names: [...known], calls: new Map(rows.map((s) => [s.name, s.calls])), meta }
+    return {
+      rank,
+      names: [...known],
+      known: { folder: cwd, calls: new Map(rows.map((s) => [s.name, s.calls])), hidden },
+    }
   }
 
   // ADR-0139: the list last shown for this folder comes at once and is read again behind it; the panel hears of a
@@ -4103,29 +4114,16 @@ export default function activate(orca) {
   }
   async function answerSkills(n) {
     const at = await lookFront()
-    const { folder, place, family, kind, cutOff, readSeq } = at
-    const chatKey = chatTokenOf(chatOf(at))
+    const { folder, place } = at
     const paste = deps.platform === 'darwin' ? '⌘V' : 'Ctrl+V'
-    const say = (list) => ({
-      paste,
-      family,
-      chat: kind === 'chat',
-      chatKey,
-      frontSeq: readSeq,
-      cutOff,
-      place,
-      ...list,
-    })
+    const say = (list) => ({ paste, place, ...list })
     const had = shownSkills.get(place)
-    const counted = readSkills(folder).then(async ({ failed, rank, names, calls, meta }) => {
+    const counted = readSkills(folder).then(async ({ failed, rank, names, known }) => {
       if (failed) return { first: failed }
       if (n !== skillsAsked) return {}
-      skillCalls.delete(place)
-      skillCalls.set(place, calls)
-      if (skillCalls.size > MAX_SKILL_FOLDERS) skillCalls.delete(skillCalls.keys().next().value)
-      skillMeta.delete(place)
-      skillMeta.set(place, meta)
-      if (skillMeta.size > MAX_SKILL_FOLDERS) skillMeta.delete(skillMeta.keys().next().value)
+      skillsAt.delete(place)
+      skillsAt.set(place, known)
+      if (skillsAt.size > MAX_SKILL_FOLDERS) skillsAt.delete(skillsAt.keys().next().value)
       const used = deps
         .skillUsage(names, controller.signal)
         // WHY: a history index that is not ready answers at once, and has counted nothing.
@@ -4153,9 +4151,11 @@ export default function activate(orca) {
       .then(({ last }) => last)
       .then((list) => {
         if (!disposed && n === skillsAsked && list?.ranked && JSON.stringify(list) !== JSON.stringify(shown))
-          orca.panels.post('skills.list', say(list))
+          // WHY: it can be seconds since the look, so this says nothing about what is in front, but carries its count
+          // so it never overwrites a newer workspace's list.
+          orca.panels.post('skills.list', { workerId, frontSeq: at.readSeq, ...say(list) })
       })
-    return say(shown)
+    return { ...say(shown), ...inFrontOf(at) }
   }
 
   orca.panels.handle('skills.list', (input) => {
@@ -4195,140 +4195,10 @@ export default function activate(orca) {
     shownSkills.clear()
     return { ok: true, changed: res.data?.changed !== false, list: await skillsNow() }
   })
-  // ADR-0162, ADR-0168: the skills clicked in one Chat stay picked across focus changes until cleared, sent, or replaced.
-  let together = null
-  const chatTokens = new Map()
-  let chatTokenSeq = 0
-  // WHY: Orca does not always say which session a Chat shows; once a new Chat gets its sessionId, it sent its first turn.
-  const chatOf = (at) =>
-    at?.kind === 'chat' && at.tabId
-      ? JSON.stringify([at.place, at.tabId, at.family, cleanChatKey(at.session), cleanChatKey(at.pane)])
-      : ''
-  const chatTokenOf = (chat) => {
-    if (!chat) return ''
-    let tok = chatTokens.get(chat)
-    if (!tok) {
-      tok = `c${++chatTokenSeq}`
-      if (chatTokens.size >= MAX_SEEN_CHAT_ORDER) chatTokens.delete(chatTokens.keys().next().value)
-      chatTokens.set(chat, tok)
-    }
-    return tok
-  }
-  const chatKeysOf = (at) => [
-    ...new Set([cleanChatKey(at?.session), cleanChatKey(at?.pane), cleanChatKey(at?.tabId)].filter(Boolean)),
-  ]
-  const setBoundedSeq = (map, key, val) => {
-    if (!key) return
-    map.delete(key)
-    map.set(key, val)
-    if (map.size > MAX_SEEN_CHAT_ORDER) map.delete(map.keys().next().value)
-  }
-  const recordChatTurn = (keys, state, sourceAt = 0) => {
-    if (!state) return
-    const entry = { state, seq: ++clockSeq, sourceAt: Number(sourceAt) || 0 }
-    for (const k of keys) setBoundedSeq(chatTurnStates, k, entry)
-  }
-  const bumpTurnSeq = (keys, seq = ++clockSeq) => {
-    for (const k of keys) setBoundedSeq(chatTurnAtSeq, k, seq)
-  }
-  const newestTurnOf = (at) => {
-    let newest = null
-    for (const k of chatKeysOf(at)) {
-      const hit = chatTurnStates.get(k)
-      if (hit && (!newest || hit.seq >= newest.seq)) newest = hit
-    }
-    return newest
-  }
-  function clearTogether(notify = false, atSeq = 0) {
-    if (atSeq > explicitClearSeq) explicitClearSeq = atSeq
-    if (atSeq && together && (together.sinceSeq ?? 0) > atSeq) return
-    const had = Boolean(together)
-    together = null
-    if (had && notify && !disposed) orca.panels.post('skills.taken', { taken: [], apart: false })
-  }
-  function reconcileTogether(at) {
-    if (!together || !at || (at.readSeq && at.readSeq < newestFrontReadSeq)) return
-    const confirmedElsewhere =
-      (Boolean(at.wsId) && Boolean(together.wsId) && at.wsId !== together.wsId) ||
-      (at.hasTabs && chatOf(at) !== together.chat)
-    if (confirmedElsewhere) {
-      clearTogether(false)
-      return
-    }
-    if (chatOf(at) === together.chat && at.tabTurnState) {
-      const newest = newestTurnOf(at)
-      const newerByTime =
-        Boolean(newest) && at.tabTurnAt > 0 && newest.sourceAt > 0 && at.tabTurnAt > newest.sourceAt
-      const changedSnap =
-        at.tabTurnState !== together.snapState &&
-        (!newest || at.tabTurnAt === 0 || !newest.sourceAt || at.tabTurnAt >= newest.sourceAt)
-      if (!newest || newerByTime || changedSnap) {
-        const prevBusy = newest ? newest.state === 'working' : together.wasBusy
-        together.snapState = at.tabTurnState
-        if (at.tabTurnAt > 0) together.snapAt = at.tabTurnAt
-        const keys = chatKeysOf(at)
-        recordChatTurn(keys, at.tabTurnState, at.tabTurnAt)
-        if (at.tabTurnState === 'working') {
-          if (!prevBusy) bumpTurnSeq(keys, at.readSeq || ++clockSeq)
-          if (!together.wasBusy) clearTogether(false)
-        } else {
-          together.wasBusy = false
-        }
-      }
-    }
-  }
-  function noteFront(at, readSeq = at?.readSeq ?? ++clockSeq) {
-    if (!at || readSeq < newestFrontReadSeq) return
-    newestFrontReadSeq = readSeq
-    if (at.wsId) {
-      if (lastConfirmedWs && at.wsId !== lastConfirmedWs) {
-        setBoundedSeq(leftWsAtSeq, lastConfirmedWs, ++clockSeq)
-        lastConfirmedChat = null
-        clearTogether(false)
-      }
-      lastConfirmedWs = at.wsId
-    }
-    if (at.hasTabs) {
-      const c = chatOf(at)
-      if (lastConfirmedChat !== null && c !== lastConfirmedChat) {
-        if (lastConfirmedChat) setBoundedSeq(leftChatAtSeq, lastConfirmedChat, ++clockSeq)
-        clearTogether(false)
-      }
-      lastConfirmedChat = c
-    }
-    if (at.kind === 'chat' && at.tabTurnState) {
-      const keys = chatKeysOf(at)
-      if (!keys.some((k) => chatTurnStates.has(k))) recordChatTurn(keys, at.tabTurnState, at.tabTurnAt)
-    }
-    reconcileTogether(at)
-  }
-  const setIn = (stay, at) => {
-    reconcileTogether(at)
-    return stay && together?.stay === stay && together.chat && together.chat === chatOf(at) ? together : null
-  }
-  const takenIn = (stay, at) => {
-    const set = setIn(stay, at)
-    return {
-      taken: set ? set.picks.map((p) => p.name) : [],
-      apart: set?.apart === true,
-    }
-  }
-  const stayOf = (input) => (typeof input?.stay === 'string' ? input.stay.slice(0, 80) : '')
-  orca.panels.handle('skills.front', async (input) => {
-    const at = await lookFront()
-    const { family, kind, cutOff, readSeq } = at
-    return {
-      family,
-      chat: kind === 'chat',
-      chatKey: chatTokenOf(chatOf(at)),
-      frontSeq: readSeq,
-      cutOff,
-      ...takenIn(stayOf(input), at),
-    }
-  })
+  orca.panels.handle('skills.front', async () => inFrontOf(await lookFront()))
   /** ADR-0139: why this place gets no keys, as the word the row shows; undefined where the call can be typed. */
   const noKeysIn = ({ kind, family, asks }) => {
-    if (kind !== 'terminal') return kind === 'chat' ? 'chat' : 'copied'
+    if (kind !== 'terminal') return kind === 'chat' ? 'paste' : 'copied'
     return family ? (asks ? 'waits-for-you' : undefined) : 'no-host'
   }
 
@@ -4378,299 +4248,216 @@ export default function activate(orca) {
   const backToTerminal = async ({ kind, terminal }) =>
     kind === 'terminal' && hostCall('terminal.focus', { terminalId: terminal })
 
-  // WHY: a worker that started again has listed nothing yet, while the panel still shows its rows.
-  async function entryOf(name, { place, folder }) {
-    let calls = skillCalls.get(place)
-    let meta = skillMeta.get(place)
-    if (!calls) {
-      const got = await readSkills(folder)
-      calls = got.calls
-      meta = got.meta
-    }
-    return { calls: calls?.get(name), meta: meta?.get(name) }
-  }
-  const callsOf = async (name, at) => (await entryOf(name, at)).calls
+  /** What is listed in a place. WHY: a worker that started again has listed nothing yet, while the panel shows its rows. */
+  const knownIn = async (place, at) =>
+    skillsAt.get(place) ?? (place === at.place ? (await readSkills(at.folder)).known : undefined)
 
   // WHY: a click that types takes a while, and the clipboard must hold what the user clicked last.
   let copies = 0
   let newestCopy = 0
   let copying = Promise.resolve()
-  const isSetStale = (set, sinceSeq) => {
-    if (!set) return false
-    if (explicitClearSeq > sinceSeq) return true
-    if (set.keys?.some((k) => (chatTurnAtSeq.get(k) ?? 0) > sinceSeq)) return true
-    if (set.chat && (leftChatAtSeq.get(set.chat) ?? 0) > sinceSeq) return true
-    if (lastConfirmedChat !== null && lastConfirmedChat !== set.chat) return true
-    if (set.wsId && (leftWsAtSeq.get(set.wsId) ?? 0) > sinceSeq) return true
-    if (set.wsId && lastConfirmedWs && lastConfirmedWs !== set.wsId) return true
-    return false
-  }
-  /** `make` says the text, and the set it is when it is one, once the copies before it are through. */
-  function copyAs(n, make, sinceSeq = 0) {
+  function copyAs(n, text) {
     const done = copying.then(async () => {
       if (n < newestCopy) return 'replaced'
-      const { text, set = null, empty = false } = make()
-      if (!empty && !(await deps.copyText(text))) return 'not-copied'
-      if (n < newestCopy) return 'replaced'
+      if (!(await deps.copyText(text))) return 'not-copied'
       newestCopy = n
-      if (set) {
-        together = !isSetStale(set, sinceSeq) ? set : null
-      } else if (!sinceSeq || !together || (together.sinceSeq ?? 0) <= sinceSeq) {
-        together = null
-      }
       return 'copied'
     })
     copying = done.catch(() => {})
     return done
   }
-  const copyLast = async (text) => (await copyAs(++copies, () => ({ text }))) === 'copied'
+  const copyLast = async (text) => (await copyAs(++copies, text)) === 'copied'
 
-  // WHY: a space in front keeps the text apart from a word or a paste before it. Codex finds `$name` anywhere; Claude
-  // Code and Antigravity ACP run leading slash skills only from character 0, so they get none (ADR-0162, ADR-0168).
-  const SPACE_FIRST = new Set(['codex'])
-  const chatTextOf = (picks, family) => {
-    const apart = SPACE_FIRST.has(family)
-    const body = picks
-      .map((p, i) =>
-        i > 0 && family === 'claude' && p.claudeHidden && p.skillMd ? `${p.call} (${p.skillMd})` : p.call,
-      )
-      .join(' ')
-    return `${apart ? ' ' : ''}${body} `
+  /**
+   * ADR-0169: the SKILL.md of the copy this AI loads, or '' where it sees the skill by itself or nobody says which file
+   * that is. A path of another AI's copy could be another text, so it is never given instead.
+   */
+  async function hiddenFileOf(name, family, { folder, hidden }) {
+    const file = hidden.get(name)?.get(family)
+    if (file !== '') return file ?? ''
+    // WHY: asked about one AI, sideby puts the copy that AI loads first. That reads the folders again, well under 200 ms.
+    const own = deps
+      .listSkills({ ...(folder ? { cwd: folder } : {}), family, all: true }, controller.signal)
+      .then((res) => {
+        const from = res?.data?.skills?.find((s) => s.name === name)?.origins
+        return ownFile(Array.isArray(from) ? from : [], lookedInBy(res?.data, family)) ?? ''
+      })
+      .catch(() => '')
+    let timer
+    const late = new Promise((done) => {
+      timer = setTimeout(() => done(''), SKILL_FILE_MS)
+      timer.unref?.()
+    })
+    return Promise.race([own, late]).finally(() => clearTimeout(timer))
   }
-  const isChatBusy = (at) => {
-    const newest = newestTurnOf(at)
-    if (at.tabTurnState && newest && at.tabTurnAt > 0 && newest.sourceAt > 0) {
-      return (at.tabTurnAt >= newest.sourceAt ? at.tabTurnState : newest.state) === 'working'
-    }
-    if (newest) return newest.state === 'working'
-    if (at.tabTurnState) return at.tabTurnState === 'working'
-    return at.busy === true
-  }
-  async function copyInChat(item, at, n, stay, sinceSeq = 0) {
-    const { family } = at
-    if (!stay) {
-      const got = await copyAs(n, () => ({ text: chatTextOf([item], family) }), sinceSeq)
-      return { say: got === 'copied' ? 'chat' : got, family, taken: [], apart: false }
-    }
-    let removed = false
-    const keys = chatKeysOf(at)
-    // WHY: worked out in the clipboard's own queue, from the calls as they were copied: another copy can end the set
-    // while this one waits, and a second click on a picked row takes it out and renumbers the rest (ADR-0168).
-    const got = await copyAs(
-      n,
-      () => {
-        const prev = setIn(stay, at)
-        const had = prev?.picks ?? []
-        const has = had.some((p) => p.name === item.name)
-        const picks = has ? had.filter((p) => p.name !== item.name) : [...had, item]
-        removed = has
-        if (!picks.length) return { empty: true }
-        const apart = SPACE_FIRST.has(family)
-        const wasBusy = prev ? prev.wasBusy : isChatBusy(at)
-        return {
-          text: chatTextOf(picks, family),
-          set: {
-            sinceSeq,
-            stay,
-            wsId: at.wsId ?? '',
-            chat: chatOf(at),
-            keys,
-            wasBusy,
-            snapState: prev ? prev.snapState : (at.tabTurnState ?? ''),
-            snapAt: prev ? prev.snapAt : (at.tabTurnAt ?? 0),
-            picks,
-            apart,
-          },
-        }
-      },
-      sinceSeq,
-    )
-    return {
-      say: got === 'copied' ? (removed ? 'removed' : 'chat') : got,
-      family,
-      ...takenIn(stay, at),
-    }
+  /**
+   * ADR-0169: one skill as a Chat takes it. WHY: the space behind it keeps Orca's skill list shut and the next word apart.
+   * Codex finds `$name` anywhere once a space parts it from the word before. Claude Code and Antigravity CLI run `/name`
+   * only at the very start of a message, so a skill they do not see themselves brings its file along.
+   */
+  async function chatTextOf(name, family, known) {
+    const calls = known.calls.get(name)
+    const own = calls[family]
+    if (own && family === 'codex') return ` ${own} `
+    const file = own ? await hiddenFileOf(name, family, known) : ''
+    return `${own ?? callOf(calls)} ${file ? `(${file}) ` : ''}`
   }
 
-  // ADR-0139, ADR-0168: one click does one thing. The call goes to the AI's input in the terminal in front (or the panel
-  // already put it into a Chat through `chat.insertInput`), and always to the clipboard too, after it.
-  async function useSkill(name, at, since, n, stay, opts = {}, sinceSeq = 0) {
-    reconcileTogether(at)
-    const chatKey = chatTokenOf(chatOf(at))
+  // ADR-0139, ADR-0169: one click is one skill. The call goes to the AI's input in the terminal in front, or the panel
+  // has already tried to put it into a Chat: it went in (`inserted`) or Orca refused (`copyOnly`). It goes to the
+  // clipboard every time, without holding the terminal queue while a slow clipboard finishes.
+  async function useSkill(name, at, since, n, opts) {
+    /** Copies for a Chat, with `now` in front. WHY: looks and answers take time, and the user may have gone on meanwhile. */
+    async function copyForChat(now) {
+      // WHY: another workspace can have another skill of this name, so the one that was on the screen counts.
+      const place = opts.originPlace ?? now.place
+      const left = place !== now.place || (opts.inserted && now.kind === 'terminal')
+      const sameChat = Boolean(opts.originChat) && opts.originChat === chatKeyOf(now)
+      // WHY: what is in front now is a fresh look; what the panel saw before the click may be the Chat before this one.
+      const family = left ? opts.originFamily : now.family || (sameChat ? opts.originFamily : '')
+      const known = await knownIn(place, now)
+      const calls = known?.calls.get(name)
+      const write = calls ? copyAs(n, await chatTextOf(name, family, known)) : Promise.resolve('not-copied')
+      return async () => {
+        const got = await write
+        const say = got !== 'copied' ? got : family && !calls[family] ? 'no-skill' : 'paste'
+        return { say, family: now.family, copied: got === 'copied' }
+      }
+    }
     if (opts.inserted) {
-      clearTogether(false, sinceSeq || ++clockSeq)
-      const fam = opts.originFamily || at.family
-      if (opts.mirror !== false) {
-        const { calls, meta } = await entryOf(name, at)
-        if (calls) {
-          const own = fam ? calls[fam] : ''
-          const text = own
-            ? chatTextOf([{ name, call: own, ...meta }], fam)
-            : callText(calls[fam] ?? callOf(calls))
-          void copyAs(n, () => ({ text }), sinceSeq)
-        }
-      }
-      return { say: null, family: fam, chatKey, taken: [], apart: false }
+      const finish = opts.mirror ? await copyForChat(at) : null
+      return async () => ({ say: null, family: at.family, copied: Boolean((await finish?.())?.copied) })
     }
-    const { calls, meta } = await entryOf(name, at)
-    if (!calls) return { say: 'not-copied' }
-    if (opts.copyOnly) {
-      const sameOrigin = at.kind === 'chat' && Boolean(opts.originChat) && chatKey === opts.originChat
-      const fam = (sameOrigin ? at.family : opts.originFamily) || at.family
-      const own = fam && calls[fam]
-      if (sameOrigin && own)
-        return { ...(await copyInChat({ name, call: own, ...meta }, at, n, stay, sinceSeq)), chatKey }
-      const text = own
-        ? chatTextOf([{ name, call: own, ...meta }], fam)
-        : callText(calls[fam] ?? callOf(calls))
-      const keep = together
-      const got = await copyAs(n, () => ({ text, set: keep }), sinceSeq)
-      return {
-        say: got === 'copied' ? (fam && !calls[fam] ? 'no-skill' : 'paste') : got,
-        family: fam,
-        chatKey,
-        taken: [],
-        apart: false,
-      }
-    }
-    const no = noKeysIn(at)
+    const left = opts.originPlace !== undefined && opts.originPlace !== at.place
+    // WHY: what the panel tried to put in was meant for a Chat, and a click from another workspace must not type here.
+    if (left || at.kind === 'chat' || (opts.copyOnly && at.kind !== 'terminal')) return copyForChat(at)
+    const calls = (await knownIn(at.place, at))?.calls.get(name)
+    if (!calls) return async () => ({ say: 'not-copied', copied: false })
+    const no = opts.copyOnly ? 'paste' : noKeysIn(at)
     const { say, front, back = front } = no ? { say: no, front: at } : await typeSkill(name, at, since)
-    reconcileTogether(front)
-    // WHY: where nobody says which AI it is, two skills can come in two ways to write a call, so each is copied alone.
-    const own = front.family && calls[front.family]
-    if (say === 'chat' && own)
-      return {
-        ...(await copyInChat({ name, call: own, ...meta }, front, n, stay, sinceSeq)),
-        chatKey: chatTokenOf(chatOf(front)),
-      }
-    await backToTerminal(back)
+    if (front.kind === 'chat') return copyForChat(front)
+    if (!opts.copyOnly) await backToTerminal(back)
     const { family } = front
-    const copied = copyAs(n, () => ({ text: callText(calls[family] ?? callOf(calls)) }), sinceSeq)
-    if (!say || say === 'no-answer') return { say, family, chatKey: '' }
-    const got = await copied
-    if (got !== 'copied') return { say: got, family, chatKey: '' }
-    return { say: !family || calls[family] || say === 'no-host' ? say : 'no-skill', family, chatKey: '' }
+    const write = copyAs(n, callText(calls[family] ?? callOf(calls)))
+    return async () => {
+      const got = await write
+      const copied = got === 'copied'
+      if (!say || say === 'no-answer') return { say, family, copied }
+      if (!copied) return { say: got, family, copied }
+      return { say: !family || calls[family] || say === 'no-host' ? say : 'no-skill', family, copied }
+    }
   }
   /** The click before: the skill, the place in front at that moment, and its answer. */
   let lastClick = null
   /**
    * One click, where the user was when they clicked. WHY: with `again` the panel lost the keyboard since the same row was
-   * pressed; the 500 ms double-click guard holds within the same terminal or the same Chat, while switching destinations
-   * or retrying a failed copy counts (ADR-0162, ADR-0168).
+   * pressed, or saw another tab since, and cannot tell a double click from a new one. Both looks here are of the moment of
+   * a press, so they can: one terminal twice is one double click, as typing gives the keyboard back there by itself. A
+   * Chat only gets the same copy once more, and a Chat insert/fallback never counts as having typed into a terminal.
    */
   function clicked(input, run) {
-    const clickedSeq = ++clockSeq
+    const chatOnly = input?.inserted === true || input?.copyOnly === true
     const before = lastClick
     const name = typeof input?.name === 'string' ? input.name : ''
-    const stay = stayOf(input)
-    const at = lookFront(clickedSeq)
+    const at = lookFront()
     at.catch(() => {})
-    const mine = { name, stay, at, done: null }
+    const mine = { name, at, chatOnly, typed: null, done: null }
     lastClick = mine
-    mine.done = run({ name, at, stay, n: ++copies, clickedSeq }, async () => {
-      if (input?.again !== true) return null
-      const [nowAt, prevAt, prevAns] = await Promise.all([
+    const pair = run({ name, at, n: ++copies }, async () => {
+      if (input?.again !== true || chatOnly) return null
+      const [now, prev, prevTyped] = await Promise.all([
         at.catch(() => null),
-        before?.at?.catch?.(() => null),
-        before?.done?.catch?.(() => null),
+        before?.at.catch(() => null),
+        before?.typed?.catch(() => null),
       ])
-      if (prevAns?.say === 'not-copied') return null
-      const nowChat = chatOf(nowAt)
-      const prevChat = chatOf(prevAt)
-      if (nowAt?.kind === 'chat' || prevAt?.kind === 'chat') {
-        return before?.name === name && stay && stay === before.stay && nowChat && nowChat === prevChat
-          ? (prevAns ?? { say: 'no-answer' })
-          : null
-      }
+      if (now?.kind !== 'terminal') return null
       // WHY: a click that never got here may still have been typed by the worker before this one.
-      return before?.name === name ? (prevAns ?? { say: 'no-answer' }) : { say: 'no-answer' }
+      if (!before) return async () => ({ say: 'no-answer', copied: false })
+      if (
+        before.chatOnly ||
+        prevTyped?.failed ||
+        prev?.kind !== 'terminal' ||
+        now.terminal !== prev.terminal ||
+        now.place !== prev.place
+      )
+        return null
+      return before.name === name && before.done
+        ? () => before.done
+        : async () => ({ say: 'no-answer', copied: false })
     })
+    mine.typed = pair.typed
+    mine.done = pair.done
     return mine.done
   }
 
-  // WHY: quick clicks land one after another.
+  // WHY: quick clicks land one after another, while slow clipboard helpers do not block the next terminal keystroke.
   let using = Promise.resolve()
   orca.panels.handle('skills.use', (input) =>
-    clicked(input, ({ name, at, stay, n, clickedSeq }, sameClick) => {
+    clicked(input, ({ name, at, n }, sameClick) => {
+      const word = (key, most) => (typeof input?.[key] === 'string' ? input[key].slice(0, most) : '')
       const opts = {
         inserted: input?.inserted === true,
         mirror: input?.mirror !== false,
         copyOnly: input?.copyOnly === true,
-        originChat: typeof input?.originChat === 'string' ? input.originChat.slice(0, 40) : '',
-        originFamily: typeof input?.originFamily === 'string' ? input.originFamily.slice(0, 40) : '',
+        originFamily: word('originFamily', 40),
+        originChat: word('originChat', 40),
+        // WHY: only looked up among the places listed before, never read as a folder. '' is a place too: no workspace.
+        originPlace: typeof input?.originPlace === 'string' ? word('originPlace', 4_096) : undefined,
       }
       const since = performance.now()
-      const done = using.then(async () => {
+      const typed = using.then(async () => {
         const same = await sameClick()
-        if (same) return same
-        const nowAt = await at
-        const got = await useSkill(name, nowAt, since, n, stay, opts, clickedSeq)
-        return { frontSeq: nowAt?.readSeq, ...takenIn(stay, nowAt), ...got }
-      })
-      using = done.catch(() => {}).then(() => unheld)
-      return done
-    }),
-  )
-  // ADR-0168: re-copy the picked set after another program changed the clipboard, or clear the set explicitly.
-  orca.panels.handle('skills.recopy', (input) =>
-    clicked(input, ({ at: look, stay, n, clickedSeq }) => {
-      const run = using.then(async () => {
-        const at = await look
-        const cur = setIn(stay, at)
-        if (!cur?.picks.length)
-          return { say: null, family: at.family, chatKey: chatTokenOf(chatOf(at)), taken: [], apart: false }
-        const got = await copyAs(
-          n,
-          () => {
-            const now = setIn(stay, at)
-            if (!now?.picks.length) return { empty: true }
-            return { text: chatTextOf(now.picks, at.family), set: now }
-          },
-          clickedSeq,
-        )
+        if (same) return { failed: false, finish: same }
+        const now = await at
+        const finish = await useSkill(name, now, since, n, opts)
         return {
-          say: got === 'copied' ? 'chat' : got,
-          family: at.family,
-          chatKey: chatTokenOf(chatOf(at)),
-          frontSeq: at.readSeq,
-          ...takenIn(stay, at),
+          failed: false,
+          finish: async () => ({
+            workerId,
+            frontSeq: now.readSeq,
+            chatKey: chatKeyOf(now),
+            terminal: now.kind === 'terminal',
+            ...(await finish()),
+          }),
         }
       })
-      using = run.catch(() => {}).then(() => unheld)
-      return run
+      using = typed.catch(() => {}).then(() => unheld)
+      const done = typed.then(async (step) => {
+        const res = await step.finish()
+        if (res?.say === 'not-copied') step.failed = true
+        return res
+      })
+      return { typed, done }
     }),
   )
-  orca.panels.handle('skills.clear', () => {
-    const clearSeq = ++clockSeq
-    const n = ++copies
-    clearTogether(false, clearSeq)
-    const run = using.then(async () => {
-      await copyAs(n, () => ({ empty: true }), clearSeq)
-      clearTogether(false, clearSeq)
-      return { ok: true, taken: [], apart: false }
-    })
-    using = run.catch(() => {}).then(() => unheld)
-    return run
-  })
 
   // ADR-0139: the other AI's form of the call, only copied; the keyboard goes back as after any click.
-  // WHY: it waits for no slow terminal before it, and every click after it waits for it, so that its copy ends the set.
+  // WHY: it waits for no slow terminal before it, and does not hold the terminal queue on clipboard writes.
   orca.panels.handle('skills.copy', (input) =>
-    clicked(input, ({ name, at: look, stay, n }, sameClick) => {
-      const copy = async () => {
+    clicked(input, ({ name, at: look, n }, sameClick) => {
+      const typed = (async () => {
         const same = await sameClick()
-        if (same) return same
+        if (same) return { failed: false, finish: same }
         const at = await look
-        const call = (await callsOf(name, at))?.[input?.family]
-        if (!call) return { say: 'not-copied', ...takenIn(stay, at) }
-        const copied = copyAs(n, () => ({ text: callText(call) }))
+        const call = (await knownIn(at.place, at))?.calls.get(name)?.[input?.family]
+        if (!call) return { failed: true, finish: async () => ({ say: 'not-copied', copied: false }) }
+        const write = copyAs(n, callText(call))
         await backToTerminal(at)
-        const say = await copied
-        return { say, ...takenIn(stay, at) }
-      }
-      const done = copy()
-      using = Promise.all([using, done.catch(() => {})])
-      return done
+        return {
+          failed: false,
+          finish: async () => {
+            const say = await write
+            return { say, copied: say === 'copied' }
+          },
+        }
+      })()
+      using = Promise.all([using, typed.catch(() => {})])
+      const done = typed.then(async (step) => {
+        const res = await step.finish()
+        if (res?.say === 'not-copied') step.failed = true
+        return res
+      })
+      return { typed, done }
     }),
   )
   orca.panels.handle('skills.back', async () => {
@@ -5866,43 +5653,12 @@ export default function activate(orca) {
         cliAgentsInvalidationGen++
         lastCliAgentsAt = 0
       }
-      // ADR-0168: sending a prompt transitions the Chat's main agent to `working`; clear the picked set for the next turn,
-      // while a set picked during an already-running turn waits for that main turn to end first.
-      const turnState = mainTurnStateOf(event)
-      const eventKeys = [
-        ...new Set([cleanChatKey(event?.paneKey), cleanChatKey(event?.terminalId), sid].filter(Boolean)),
-      ]
-      const hadPrior = eventKeys.some((k) => chatTurnStates.has(k))
-      const prevBusy = hadPrior
-        ? eventKeys.some((k) => chatTurnStates.get(k)?.state === 'working')
-        : Boolean(together?.keys?.some((k) => eventKeys.includes(k)) && together.wasBusy)
-      recordChatTurn(eventKeys, turnState, event?.receivedAt)
-      if (turnState === 'working' && !prevBusy) bumpTurnSeq(eventKeys)
-      if (together?.keys?.some((k) => eventKeys.includes(k))) {
-        if (turnState === 'working') {
-          if (!together.wasBusy) clearTogether(true)
-        } else if (turnState) {
-          together.wasBusy = false
-        }
-      }
       scheduleEventRefresh(st === 'done' || st === 'waiting' || st === 'blocked')
     }),
   )
 
   disposables.push(
     orca.events.on('workspace.changed', async (event) => {
-      const nextWs = event?.context?.workspaceId
-      if (nextWs && lastConfirmedWs && nextWs !== lastConfirmedWs) {
-        newestFrontReadSeq = ++clockSeq
-        setBoundedSeq(leftWsAtSeq, lastConfirmedWs, newestFrontReadSeq)
-        lastConfirmedWs = nextWs
-        lastConfirmedChat = null
-        clearTogether(true)
-      } else if (together?.wsId && nextWs && nextWs !== together.wsId) {
-        newestFrontReadSeq = ++clockSeq
-        setBoundedSeq(leftWsAtSeq, together.wsId, newestFrontReadSeq)
-        clearTogether(true)
-      }
       // ADR-0139: a project has skills of its own.
       const show = async () => {
         const list = await skillsNow()
