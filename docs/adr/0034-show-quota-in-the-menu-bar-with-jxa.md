@@ -62,3 +62,10 @@ The default becomes ⌥X (config `opt+x`). Three-key combinations such as ⌥⌘
 
 - macOS keeps whether a status item is hidden in the defaults of the process that owns it, here `com.apple.osascript`, which every script run by `osascript` shares. On macOS 27 (2026-12-31), after another script set `visible = false` on its own unnamed item, `NSStatusItem VisibleCC Item-0` was 0 and every new item of any script started hidden, even with its own `autosaveName`: sideby's process ran, the state said "on" and no icon was drawn. The script now sets `visible = true` when it starts.
 - No choice of the user is lost: the item does not allow being dragged out of the menu bar, and turning it off stays `sideby menubar off`.
+
+## Amendment (2027-01-01): finding a shortcut another app holds exclusively
+
+- The script took a failed `RegisterEventHotKey` as "taken", but an ordinary registration does not fail: on macOS 27.2.1 (2027-01-01), while a second process held the key with `kEventHotKeyExclusive`, it returned 0 and never got a press. An exclusive registration of the same key returned -9878 (`eventHotKeyExistsErr`). So before each ordinary registration the script tries an exclusive one and lets it go at once; -9878 means `taken`. If macOS does not confirm the release, the script keeps the reference, tries again on the next pass and registers nothing until then.
+- Holding the key exclusively was rejected: it would silence other apps that use the same key.
+- A key another app holds without exclusivity, or reads with an event tap, still cannot be found, and macOS's own shortcuts are not covered by this, so the fixed list and "if nothing happens, pick another" stay.
+- There is no new timer. The script registers again when the menu closes and, while the key is taken, after each snapshot, so a key that was let go works again within one snapshot interval.

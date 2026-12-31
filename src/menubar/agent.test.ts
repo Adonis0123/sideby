@@ -159,7 +159,127 @@ describe('menu bar LaunchAgent', () => {
   })
 })
 
+const OPT_X = { keyCode: 7, modifiers: 2048, label: '⌥X' }
+
+// WHY: Carbon as measured on macOS 27.2.1: options 0 returns 0 whoever holds the key; options 1 is refused with -9878
+// when another process holds it exclusively; a second registration in the same process always is.
+function hotkeyScript(description?: string) {
+  const mac = {
+    other: null as 'exclusive' | 'ordinary' | null,
+    stuck: false,
+    failedReads: 0,
+    calls: [] as string[],
+  }
+  const held = new Map<number, number>()
+  let last = 0
+  const $ = {
+    NSMutableData: {
+      dataWithLength: () => {
+        const buf = {
+          mutableBytes: {},
+          hex: '0000000000000000',
+          get description() {
+            if (Number(`0x${buf.hex}`) && mac.failedReads-- > 0) return ''
+            return description ?? `{length = 8, bytes = 0x${buf.hex}}`
+          },
+        }
+        buf.mutableBytes = buf
+        return buf
+      },
+    },
+    NSEvent: { addLocalMonitorForEventsMatchingMaskHandler: () => ({}) },
+    GetApplicationEventTarget: () => null,
+    RegisterEventHotKey: (...a: unknown[]) => {
+      mac.calls.push(`register ${a[4]}`)
+      if (held.size || (a[4] === 1 && mac.other === 'exclusive')) return -9878
+      held.set(++last, a[4] as number)
+      ;(a[5] as { hex: string }).hex = `${last.toString(16).padStart(2, '0')}00000000000000`
+      return 0
+    },
+    UnregisterEventHotKey: (ref: number) => {
+      mac.calls.push('unregister')
+      return !mac.stuck && held.delete(ref) ? 0 : -9879
+    },
+  }
+  const code = MENUBAR_SCRIPT.slice(
+    MENUBAR_SCRIPT.indexOf('  var hotkeyWant = null'),
+    MENUBAR_SCRIPT.indexOf('  function closeItem('),
+  )
+  const script = new Function(
+    '$',
+    'ObjC',
+    `${code}
+    return {
+      hotkey,
+      report: hotkeyReport,
+      status: () => hotkeyStatus,
+      open() { menuOpen = true; unregisterHotkey() },
+      close() { menuOpen = false; registerHotkey() },
+    }`,
+  )($, { bindFunction: () => {}, unwrap: (v: unknown) => v }) as {
+    hotkey(h: typeof OPT_X | null): void
+    report(): string
+    status(): string
+    open(): void
+    close(): void
+  }
+  return { ...script, mac, held: () => [...held.values()] }
+}
+
 describe('menu bar script', () => {
+  it('says taken when another app holds the shortcut exclusively, and keeps only an ordinary registration', () => {
+    const probed = ['register 1', 'unregister', 'register 0']
+    for (const [other, status, held, calls] of [
+      ['exclusive', 'taken', [], ['register 1']],
+      ['ordinary', 'ok', [0], probed],
+      [null, 'ok', [0], probed],
+    ] as const) {
+      const m = hotkeyScript()
+      m.mac.other = other
+      m.hotkey(OPT_X)
+      assert.deepEqual([m.status(), m.held(), m.mac.calls], [status, held, calls], `other app: ${other}`)
+      m.mac.other = null
+      m.hotkey(OPT_X)
+      assert.deepEqual([m.status(), m.held()], ['ok', [0]], `gone: ${other}`)
+    }
+  })
+
+  it('tries again to let go of an exclusive hold macOS did not release, and registers nothing until then', () => {
+    const m = hotkeyScript()
+    m.mac.stuck = true
+    m.hotkey(OPT_X)
+    m.hotkey(OPT_X)
+    assert.deepEqual([m.status(), m.held()], ['', [1]])
+    assert.deepEqual(m.mac.calls, ['register 1', 'unregister', 'unregister', 'unregister'])
+    m.mac.stuck = false
+    m.hotkey(null)
+    assert.deepEqual([m.status(), m.held()], ['', []])
+    const once = hotkeyScript()
+    once.mac.failedReads = 1
+    once.hotkey(OPT_X)
+    assert.deepEqual([once.status(), once.held()], ['', [1]])
+    once.hotkey(OPT_X)
+    assert.deepEqual([once.status(), once.held()], ['ok', [0]])
+    once.hotkey(null)
+    assert.deepEqual(once.held(), [])
+    const unreadable = hotkeyScript('<01000000 00000000>')
+    unreadable.hotkey(OPT_X)
+    assert.deepEqual([unreadable.status(), unreadable.mac.calls], ['', []])
+  })
+
+  it('reports nothing about a shortcut chosen while the menu is open until it has tried it', () => {
+    const m = hotkeyScript()
+    m.mac.other = 'exclusive'
+    m.hotkey(OPT_X)
+    assert.equal(m.report(), 'taken ⌥X')
+    m.open()
+    m.mac.other = null
+    m.hotkey({ keyCode: 6, modifiers: 2048, label: '⌥Z' })
+    assert.equal(m.report(), '')
+    m.close()
+    assert.equal(m.report(), 'ok ⌥Z')
+  })
+
   it('runs only sideby commands and reads only its own snapshot file', () => {
     const commands = [...MENUBAR_SCRIPT.matchAll(/act\(\[([^\]]*)\]\)|sideby\(\[([^\]]*)\]/g)].map(
       (m) => (m[1] ?? m[2])!,

@@ -43,7 +43,7 @@
     }
   },
   "tests": {
-    "total": 993,
+    "total": 996,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/leak-check.test.ts": 1,
@@ -220,7 +220,7 @@
       "src/families/sidechat-tools.test.ts": 1,
       "src/handoff/hook.test.ts": 12,
       "src/handoff/readers.test.ts": 4,
-      "src/menubar/agent.test.ts": 4,
+      "src/menubar/agent.test.ts": 7,
       "src/menubar/hotkey.test.ts": 1,
       "src/menubar/snapshot.test.ts": 1,
       "src/network/hook.test.ts": 12,
@@ -947,6 +947,18 @@
         "reason": "ADR-0171: a question kept above the box must start one Host at most, in the session's mode of that moment (permissions); and the file it is kept in beside the box takes no other words along (data write)",
         "from": 991,
         "to": 993
+      },
+      {
+        "date": "2026-12-31",
+        "reason": "reproduces a bug by failing first: a menu bar shortcut another app holds exclusively was reported as ok",
+        "from": 993,
+        "to": 994
+      },
+      {
+        "date": "2026-12-31",
+        "reason": "reproduces two bugs by failing first: an exclusive hold macOS did not release was forgotten, and a newly chosen shortcut was reported with the old one's result",
+        "from": 994,
+        "to": 996
       }
     ]
   },

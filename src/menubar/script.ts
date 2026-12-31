@@ -286,30 +286,59 @@ function run(argv) {
     item.menu.popUpMenuPositioningItemAtLocationInView($(), at, $());
     app.deactivate;
   }
-  function registerHotkey() {
-    if (hotkeyRef || !hotkeyWant) return;
+  function refIn(buf) {
+    var hex = (ObjC.unwrap(buf.description).match(/0x([0-9a-f]{16})/i) || [])[1], ref = 0;
+    if (!hex) return -1;
+    for (var i = 7; i >= 0; i--) ref = ref * 256 + parseInt(hex.substr(i * 2, 2), 16);
+    return ref;
+  }
+  function carbonRegister(options) {
     var buf = $.NSMutableData.dataWithLength(8);
     // WHY: EventHotKeyID { OSType 'sdby'; UInt32 1 } is passed in one register, the id in the high half.
-    // Not 0: another app or macOS holds the key (eventHotKeyExistsErr); the menu and the Panel say so.
-    if ($.RegisterEventHotKey(hotkeyWant.keyCode, hotkeyWant.modifiers, 4294967296 + 0x73646279, $.GetApplicationEventTarget(), 0, buf.mutableBytes) !== 0) { hotkeyStatus = 'taken'; return; }
-    hotkeyStatus = 'ok';
-    var hex = (ObjC.unwrap(buf.description).match(/0x([0-9a-f]{16})/i) || ['', ''])[1];
-    var ref = 0;
-    for (var i = 7; i >= 0; i--) ref = ref * 256 + parseInt(hex.substr(i * 2, 2), 16);
-    hotkeyRef = ref || 0;
+    var status = $.RegisterEventHotKey(hotkeyWant.keyCode, hotkeyWant.modifiers, 4294967296 + 0x73646279, $.GetApplicationEventTarget(), options, buf.mutableBytes);
+    return { status: status, buf: buf };
+  }
+  // WHY: an exclusive hold silences other apps, so its buffer is kept, and read again, until macOS confirms the release.
+  var probeBuf = null;
+  function releaseProbe() {
+    var ref = probeBuf ? refIn(probeBuf) : 0;
+    if (ref > 0 && $.UnregisterEventHotKey(ref) === 0) probeBuf = null;
+    return !probeBuf;
+  }
+  // WHY: an ordinary registration (options 0) returns 0 even when another app holds the key exclusively, and then
+  // never gets a press (macOS 27.2.1). Only an exclusive one (options 1) is refused, with eventHotKeyExistsErr (-9878),
+  // so one is tried first and let go at once. Our own registration must be gone by then, or it refuses us. Apps that
+  // hold the key without exclusivity stay unseen, so 'ok' does not mean free. Where a reference cannot be read, nothing
+  // is registered: it could neither be let go nor matched to a press.
+  function registerHotkey() {
+    if (hotkeyRef || !hotkeyWant) return;
+    hotkeyStatus = '';
+    if (!releaseProbe() || refIn($.NSMutableData.dataWithLength(8)) < 0) return;
+    var got = carbonRegister(1);
+    if (got.status === 0) {
+      probeBuf = got.buf;
+      if (!releaseProbe()) return;
+    }
+    if (got.status !== -9878) got = carbonRegister(0);
+    var ref = got.status === 0 ? refIn(got.buf) : 0;
+    if (ref < 0) { probeBuf = got.buf; return; }
+    hotkeyStatus = got.status === 0 ? 'ok' : 'taken';
+    hotkeyRef = ref;
   }
   function unregisterHotkey() {
     if (hotkeyRef) $.UnregisterEventHotKey(hotkeyRef);
     hotkeyRef = 0;
+    releaseProbe();
   }
   function hotkey(h) {
     var key = function (x) { return x ? x.keyCode + ':' + x.modifiers : ''; };
-    if (key(h) === key(hotkeyWant) && (hotkeyRef || !h || menuOpen)) return;
+    var same = key(h) === key(hotkeyWant);
+    if (same && !probeBuf && (hotkeyRef || !h || menuOpen)) return;
     try {
       bindHotkeyFunctions();
       unregisterHotkey();
       hotkeyWant = h || null;
-      if (!hotkeyWant) hotkeyStatus = '';
+      if (!same) hotkeyStatus = '';
       if (!menuOpen) registerHotkey();
     } catch (e) {}
   }
