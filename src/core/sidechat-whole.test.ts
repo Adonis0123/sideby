@@ -1490,7 +1490,10 @@ it('a question that waited is taken once, only behind the newest answer that end
     let [letGo, look] = [() => {}, () => {}]
     const free = new Promise<void>((r) => (letGo = r))
     const looked = new Promise<void>((r) => (look = r))
-    const held = st['draftLocked'](chat, () => free)
+    let held: Promise<void> | undefined
+    await new Promise<void>((has) => {
+      held = st['draftLocked'](chat, () => (has(), free))
+    })
     const { stat } = fsp
     fsp.stat = (async (...a: Parameters<typeof stat>) => {
       if (String(a[0]) === h.path('work')) look()
