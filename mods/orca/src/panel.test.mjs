@@ -3590,6 +3590,7 @@ const onSide = (side) => ({
   offer: side.root.querySelector('.k-fold').classList.contains('open'),
   box: side.input.value,
 })
+const offerOf = (side) => side.root.querySelector('.c-offer').textContent
 
 test('the last side chat opens on a quick answer that nobody is known in front, and Orca is not asked a second time (ADR-0129)', async () => {
   const side = await lastSide({ front: () => ({ session: null, again: true }) })
@@ -3603,6 +3604,26 @@ test('the last side chat opens on a quick answer that nobody is known in front, 
     [['c9', 'half a question']],
   )
   assert.deepEqual([side.of('front'), side.asked().filter((n) => n === 'show')], [[{ soon: true }], ['show']])
+  activeCleanup()
+
+  // ADR-0150: an AI is in front and nothing says which session it is: the last one never opens without a word.
+  const unsure = { session: null, unsure: true, again: true }
+  const told = await lastSide({ front: () => unsure })
+  assert.deepEqual(onSide(told), { ...before, offer: true })
+  assert.match(offerOf(told), /cannot tell which session is in front.*asking about “Mine”.*Choose session/)
+  assert.deepEqual(told.asked().toSorted(), ['accounts', 'front', 'list', 'list', 'show'])
+  told.root.querySelector('.c-offer button').click()
+  await told.tick()
+  const pop = told.root.querySelector('.c-pop')
+  assert.equal(pop.getAttribute('aria-label'), 'Choose a session for the side chat')
+  pop.querySelector('.c-item').click()
+  await told.tick()
+  assert.equal(onSide(told).offer, false, 'the user said which one')
+  activeCleanup()
+  const none = await mountSide({ front: () => unsure })
+  assert.match(none.root.textContent, /does not know the session in front yet.*press Refresh sessions/)
+  assert.doesNotMatch(none.root.textContent, /No session is running/)
+  assert.equal(onSide(none).offer, false, 'said once')
 })
 
 test('before Orca says what is in front nothing of the last side chat is shown, saved or sent, and Enter asks nothing (ADR-0129)', async () => {

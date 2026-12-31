@@ -131,11 +131,11 @@ export function createPlaces(side) {
 
   let turnTo = 0
   /** WHY: `still` is given when the view follows the front by itself; it then gives way to typing and takes no focus. */
-  async function openSubject(session, still, focus = !still) {
+  async function openSubject(session, still, focus = !still, offer = null) {
     const key = keyOf(session)
     const mine = ++turnTo
     const here = key === side.now.at
-    side.now.offer = null
+    side.now.offer = offer
     // WHY: a refresh comes back to the same session, with a list or a field the user may be using.
     if (!here || side.now.open?.kind === 'subjects') side.menus.closePop()
     if (!subjects.has(key)) {
@@ -258,11 +258,11 @@ export function createPlaces(side) {
     // WHY: ADR-0129: the quick answer is asked for only with a side chat to open meanwhile; else it would only end the search.
     const early = last && readAhead(last, was)
     try {
-      const { session } = await ask('front', early ? { soon: true } : {})
+      const { session, unsure } = await ask('front', early ? { soon: true } : {})
       if (mine !== turnTo) return
       // WHY: what was read for another session, or for want of one, is not needed any more.
       if (session && keyOf(session) !== last) ahead.clear()
-      await open(session, last)
+      await open(session, last, unsure ? { unsure } : null)
     } finally {
       ahead.clear()
     }
@@ -282,12 +282,12 @@ export function createPlaces(side) {
     if (chat) ahead.set(`show ${chat}`, ask('show', { chat }))
     return chat
   }
-  /** ADR-0129: with nobody in front, also when the worker only says so of a tab it searched in vain before, the last session opens. */
-  async function open(session, last) {
+  /** ADR-0129: with nobody in front, also when the worker only says so of a tab it searched in vain before, the last session opens; `unsure` says so. */
+  async function open(session, last, unsure) {
     if (session && keyOf(session) === side.now.at) return openSubject(session)
     if (session && idle()) return openSubject(session, idle, true)
     if (side.now.at) {
-      side.now.offer = session ?? null
+      side.now.offer = session ?? unsure
       side.now.trouble = null
       side.now.looking = false
       void side.answerer.readAnswerers(subject().session)
@@ -301,7 +301,8 @@ export function createPlaces(side) {
     if (mine !== turnTo) return
     // WHY: a panel that was closed opens where it was left.
     const before = got.chats?.find((c) => keyOf(c.session) === last)?.session
-    if (before) return openSubject(before)
+    if (before) return openSubject(before, undefined, true, unsure)
+    side.now.offer = unsure
     side.now.looking = false
     if (!got.ok) side.now.trouble = FIX[got.code] ? got.code : 'lost'
     side.shell.draw()

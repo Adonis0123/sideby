@@ -3496,6 +3496,7 @@ export default function activate(orca) {
         ranHere.set(ranKey, {
           raw: s,
           chat: oid,
+          sure: !s.guessed && listed.filter((x) => x?.sessionId === s.sessionId).length === 1,
           row: {
             key: historyKey(s),
             sessionId: s.sessionId,
@@ -4540,18 +4541,39 @@ export default function activate(orca) {
       stale: agent ? rows.length !== 1 : listed.length > rows.length,
     }
   }
+  /** ADR-0150: the session the front names by its id, seen running before and ended since; null unless it is the only one. */
+  function endedSide({ session, last, agent }) {
+    const id = stripOrcaPrefix(session ?? last)
+    const found = [...ranHere.values()].filter(
+      ({ raw, chat }) =>
+        id &&
+        (raw.sessionId === id || chat === id) &&
+        (!agent || normalizeFamily(raw.family) === normalizeFamily(agent)),
+    )
+    return found.length === 1 && found[0].sure ? sideSession(found[0].raw, found[0].row) : null
+  }
   /** ADR-0129: the tabs whose AI no session stood for, also once all of them were read again. */
   const nobodyIn = new Set()
   async function frontSide(soon) {
     if (!lastSnapshot) await refresh(false, undefined, false, { joinInFlight: true })
     const front = await lookFront()
-    if (!(front.terminal || front.pane || front.session) || front.agent === '') return { session: null }
     const { kind, terminal, pane, session, agent } = front
+    /** ADR-0150: no running session: the ended one, or `unsure` where the tab is an AI's and nothing says which. */
+    const notRunning = (unsure = kind === 'chat' || Boolean(agent)) => {
+      const ended = endedSide(front)
+      return { session: ended, ...(!ended && unsure ? { unsure } : {}) }
+    }
+    if (!(terminal || pane || session)) return notRunning()
+    if (agent === '') {
+      // WHY: Orca does not name every AI, so another one can run where the one it knew has ended.
+      const { rows } = await inFront({ ...front, agent: undefined })
+      return rows.length ? { session: null, unsure: true } : notRunning()
+    }
     const tab = JSON.stringify([kind, terminal, pane, session, agent])
     let here = await inFront(front)
     if (here.stale) {
       // WHY: reading them all takes 110 ms more, and at every open for an AI that sideby does not list.
-      if (soon && here.none && nobodyIn.has(tab)) return { session: null, again: true }
+      if (soon && here.none && nobodyIn.has(tab)) return { ...notRunning(), again: true }
       // WHY: the listing can be older than the program that took over this place.
       await refresh(true, undefined, false, { joinInFlight: true })
       here = await inFront(front)
@@ -4560,12 +4582,11 @@ export default function activate(orca) {
     if (here.rows.length !== 1) {
       if (nobodyIn.size >= MAX_NOBODY_TABS) nobodyIn.delete(nobodyIn.values().next().value)
       nobodyIn.add(tab)
-      return { session: null }
+      return here.rows.length ? { session: null, unsure: true } : notRunning()
     }
     const [own] = here.rows
-    return {
-      session: runningSide((raw) => raw.sessionId === own.sessionId && raw.account === own.account),
-    }
+    const found = runningSide((raw) => raw.sessionId === own.sessionId && raw.account === own.account)
+    return found ? { session: found } : { session: null, unsure: true }
   }
   orca.panels.handle('sidechat.front', async (input) => frontSide(input?.soon === true))
   orca.panels.handle('sidechat.session', async (input) => {

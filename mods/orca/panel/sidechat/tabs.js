@@ -6,7 +6,7 @@ const FOLLOW_MS = 3_000
 
 export function createTabs(side) {
   const { el, sessions, sessionsRead, text: t, morph, familyBadge } = side.host
-  const { subject, wait, chats, answering, asking, slotOf, calm } = side.state
+  const { subject, wait, chats, answering, asking, slotOf, calm, wide } = side.state
   const { icon, iconButton } = side.kit
 
   const bar = el('div', { class: 'c-bar' })
@@ -77,11 +77,16 @@ export function createTabs(side) {
   }
 
   function drawOffer() {
-    const next = side.now.offer && !side.now.trouble ? side.now.offer : null
+    const { offer, trouble } = side.now
+    // WHY: with no session on screen the list itself says that the one in front is not known.
+    const next = offer && !trouble && (subject() || !offer.unsure) ? offer : null
     offerBox.classList.toggle('open', Boolean(next))
     offerBox.inert = !next
     // WHY: the line keeps its words while it folds away.
     if (!next) return
+    const said = next.unsure
+      ? fill(t.frontUnsure, { title: subject().session.title })
+      : fill(t.frontNow, { title: next.title })
     morph(
       offerBox,
       el(
@@ -93,17 +98,30 @@ export function createTabs(side) {
           el(
             'div',
             { class: 'c-offer' },
-            el('span', { class: 'c-offer-text', title: next.title }, fill(t.frontNow, { title: next.title })),
-            el(
-              'button',
-              {
-                class: 'btn btn-sm',
-                type: 'button',
-                key: keyOf(next),
-                onclick: () => void side.places.openSubject(next),
-              },
-              t.frontGo,
-            ),
+            el('span', { class: 'c-offer-text', title: next.unsure ? said : next.title }, said),
+            next.unsure
+              ? !wide() &&
+                  el(
+                    'button',
+                    {
+                      class: 'btn btn-sm',
+                      type: 'button',
+                      key: 'pick',
+                      'aria-haspopup': 'dialog',
+                      onclick: () => side.menus.togglePop('subjects', side.sessions.openSubjects),
+                    },
+                    t.frontPick,
+                  )
+              : el(
+                  'button',
+                  {
+                    class: 'btn btn-sm',
+                    type: 'button',
+                    key: keyOf(next),
+                    onclick: () => void side.places.openSubject(next),
+                  },
+                  t.frontGo,
+                ),
           ),
         ),
       ),

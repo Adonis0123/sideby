@@ -89,3 +89,17 @@ Grok Build or Antigravity CLI can start one run without the user's hooks, a Host
 - **Decision 3 has one exception** (ADR-0156): a fork of a Claude Code session keeps its tools declared, and every call is refused.
 - **Skills stay switched off, and one can still be chosen** (ADR-0165, 2026-12-30): the user may name a skill for one question, and sideby puts the text of its `SKILL.md` into that question. The Host loads none.
 - **Decision 9 now holds for Claude Code too** (ADR-0165): it lists its models when asked over stdin; the aliases are what is left when it does not answer.
+
+## Amended 2026-12-31: a Chat in front whose program has ended
+
+Orca stops the program of a Chat that sat idle (after 30 minutes by default) and keeps the Chat open. The Side chat tab knew only running sessions in front, so it then opened the last session it had been used for, another conversation, without a word.
+
+What names the session, read in Orca's source and seen with Orca 1.4.328 and the demo HOME on 2026-12-31: for a stopped Chat `session.tabs.list` still gives `isActive`, the agent and `sessionId`. That is Orca's own id of the Chat, not the Host's: Claude Code's id is a hash of it, and another one after each `/clear`. For a terminal whose AI has ended Orca drops `agentType` and keeps the Host's id in `agentStatus.providerSession`.
+
+1. **The side chat is about the ended session when its id names one.** The worker looks among the sessions it saw running since it started (500 at most), by the Host's id or Orca's, and only when none runs there. It counts when it is the only one with that id, in one Account, of the AI Orca names, and sideby was sure of it. Never by title, folder, terminal or time.
+2. **Otherwise the user is told.** Where the tab is an AI's (a Chat, or a terminal in which Orca names an agent) and no session is certain, the worker answers `unsure`. The last session still opens, as fast as before (ADR-0129), with a line above it that says which session this is about and offers the list. With no last session the list opens and says how to make the session known. A terminal that names no agent, a file or no tab: the last session opens without a line, as before.
+3. **No new request, program, timer or look at the front.**
+
+What stays unknown: after Orca or the plugin restarts, a Chat that has not run since, because the worker's memory is empty; a Chat that had several sessions, for example after `/clear`. Both get the line. `<state>/sessions/closed.json` keeps which Chat a session ran in and could answer the first; that needs a new bridge method and is left for when the line proves a nuisance.
+
+Considered: always opening the list when unsure. An AI that sideby does not list would get it at every open, in place of the last side chat.

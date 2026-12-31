@@ -184,6 +184,7 @@ async function mount({ sessions, agent, agents = [], tab, side, onBridgeEvent, r
   await worker.request('sessions.list')
   return {
     front: async () => (await worker.request('sidechat.front')).session?.sessionId,
+    whole: () => worker.request('sidechat.front'),
     soon: () => worker.request('sidechat.front', { soon: true }),
     now: (l) => (list = l),
   }
@@ -212,7 +213,7 @@ test('the session in front runs there, is of the AI Orca names and is the only o
 test('only a tab whose AI was looked for in vain is answered at once, until a session stands for it (ADR-0129)', async () => {
   const claude = session('c', 'claude')
   const { soon, front, now } = await mount({ sessions: [], agent: 'claude' })
-  const nobody = { session: null }
+  const nobody = { session: null, unsure: true }
   assert.deepEqual(await soon(), nobody)
   now([claude])
   assert.deepEqual(await soon(), { ...nobody, again: true })
@@ -258,8 +259,36 @@ test('a Chat in front is a session that runs there, of the AI Orca names', async
   const own = await mount({ sessions: [codex, claude], tab: named })
   assert.equal(await own.front(), 'c')
   await worker.deactivate()
-  const ended = await mount({ sessions: [codex, { ...claude, pid: GONE }], tab: named })
-  assert.equal(await ended.front(), undefined)
+
+  // ADR-0150: Orca ends the program of a Chat that sat idle and keeps the Chat open, under the id Orca gave it.
+  const idle = session('host-id', 'claude', { orcaSessionId: 'c', title: 'Cart' })
+  const ended = async (sessions, tab, later = []) => {
+    await worker.deactivate()
+    const side = await mount({ sessions, tab })
+    side.now(later)
+    const [first, again] = [await side.whole(), await side.soon()]
+    assert.deepEqual(first.session, again.session, 'the quick answer names the same one')
+    assert.equal(first.unsure, again.unsure)
+    return [first.session?.sessionId, first.session?.title, first.unsure]
+  }
+  const unsure = [undefined, undefined, true]
+  assert.deepEqual(await ended([codex, idle], named, [codex]), ['host-id', 'Cart', undefined])
+  assert.deepEqual(await ended([idle], named, [{ ...idle, pid: GONE }]), ['host-id', 'Cart', undefined])
+  assert.deepEqual(await ended([codex], named, [codex]), unsure, 'never seen running here')
+  assert.deepEqual(await ended([idle], { ...named, agent: 'codex' }), unsure, 'another AI than Orca names')
+  assert.deepEqual(await ended([idle, { ...idle, sessionId: 'cleared' }], named), unsure, 'two of one Chat')
+  assert.deepEqual(await ended([idle, { ...idle, account: 'claude:work' }], named), unsure, 'two accounts')
+  assert.deepEqual(await ended([{ ...idle, guessed: true }], named), unsure)
+
+  // WHY: Orca still names the session of a terminal whose AI has ended, and no AI there any more.
+  const was = (id) => ({ agentStatus: { state: 'done', providerSession: { key: 'session_id', id } } })
+  const over = { ...idle, pid: GONE }
+  const other = session('p', 'pi', { orcaTerminal: 'term_a' })
+  assert.deepEqual(await ended([over], was('host-id')), ['host-id', 'Cart', undefined])
+  assert.deepEqual(await ended([over], was('other')), [undefined, undefined, undefined])
+  assert.deepEqual(await ended([over, other], was('host-id')), unsure, 'another AI runs there now')
+  assert.deepEqual(await ended([over], {}), [undefined, undefined, undefined], 'a plain terminal')
+  assert.deepEqual(await ended([idle], { type: 'editor' }), [undefined, undefined, undefined])
 })
 
 test('the end of an old bridge leaves the answers of the new one alone', async () => {

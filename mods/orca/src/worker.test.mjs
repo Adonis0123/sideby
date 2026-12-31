@@ -2492,6 +2492,11 @@ test('only a terminal the user sees as one is typed into (ADR-0139)', () => {
     ['the AI ended', inFront(orcaTab({ agentStatus: { state: 'done' } })), { ...typed, agent: '' }],
     ['no status', inFront(orcaTab({ agentStatus: undefined })), { ...typed, agent: undefined }],
     [
+      'the session of an AI that ended',
+      inFront(orcaTab({ agentStatus: { state: 'done', providerSession: { key: 'session_id', id: 's1' } } })),
+      { ...typed, agent: '', last: 's1' },
+    ],
+    [
       'f: drawn as a Chat',
       inFront(orcaTab({ viewMode: 'chat' })),
       { kind: 'chat', agent: 'claude', pane: 'term_a' },

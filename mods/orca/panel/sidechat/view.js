@@ -87,6 +87,7 @@ export function createSideView({
       if (side.now.open?.kind === 'subjects') side.menus.closePop()
       if (was) void side.sync.readEnded().then(side.sessions.drawRail)
       side.sessions.drawRail()
+      side.tabs.drawOffer()
     }).observe(side.shell.node)
     // WHY: a sidebar made narrower, or a taller box below, must not push the end of the answer out of sight.
     new ResizeObserver(() => {
