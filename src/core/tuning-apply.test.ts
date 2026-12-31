@@ -56,7 +56,6 @@ describe('applying a tuning suggestion', () => {
       const expected = { ...JSON.parse(text), autoCompactWindow: 120_000 }
       assert.equal(after, `${JSON.stringify(expected, null, 4)}\n`, 'existing file')
       assert.equal((await stat(join(a.dir, 'settings.json'))).mode & 0o777, 0o644, 'existing file')
-      // Nothing of the other keys reaches the plan, the message or the undo record.
       assert.ok(!JSON.stringify(r).includes(MARKER), 'existing file')
       const dir = h.path('.local/state/sideby/tune')
       for (const f of await readdir(dir)) assert.ok(!(await read(join(dir, f))).includes(MARKER))
@@ -103,7 +102,6 @@ describe('applying a tuning suggestion', () => {
         200_000,
         'two applies',
       )
-      // Over a value the user set in between, the record starts again from that value.
       await applyTune(a, 100_000, [a], ctx(h))
       await writeFile(join(a.dir, 'settings.json'), '{"autoCompactWindow":150000}\n')
       await applyTune(a, 110_000, [a], ctx(h))

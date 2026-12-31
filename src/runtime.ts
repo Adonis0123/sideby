@@ -1,5 +1,3 @@
-// The one service layer the CLI and the Panel share.
-
 import {
   type AccountRefError,
   aliasesByAccount,
@@ -80,7 +78,13 @@ import type { DesktopPresenceProbe } from './core/desktop-presence.ts'
 import { disabledLaunchError, isAccountDisabled, isFamilyDisabled } from './core/disabled.ts'
 import { applyFixes, type DoctorReport, runDoctor } from './core/doctor.ts'
 import { hostSettingsFile } from './core/edit-settings.ts'
-import { DECIDED_BY_ENV, decidedByMark, readNetworkGuard, type TraceFetcher } from './core/egress.ts'
+import {
+  DECIDED_BY_ENV,
+  decidedByMark,
+  fetchTrace,
+  readNetworkGuard,
+  type TraceFetcher,
+} from './core/egress.ts'
 import { UserError } from './core/errors.ts'
 import { persistedMemos } from './core/file-memo.ts'
 import {
@@ -163,6 +167,8 @@ import {
 } from './core/merge.ts'
 import {
   codexNetworkTrustLine,
+  type EgressAhead,
+  egressAhead,
   guardLaunch,
   guardOn,
   ipChangedLine,
@@ -184,9 +190,12 @@ import {
   importLegacyOrcaBindings,
   lookupOrcaChatBinding,
   orcaChatSessionId,
+  readOrcaChatBinding,
+  rebindOrcaChat,
   snapshotPreExistingChats,
   writeOrcaSetupMeta,
 } from './core/orca-chat-bindings.ts'
+import { readOrcaChatChoice } from './core/orca-chat-choice.ts'
 import {
   applyOrcaSetup,
   applyOrcaTeardown,
@@ -353,16 +362,9 @@ import type {
 
 export type { AccountIdentity, AccountRefError, DoctorHistory, Shell, ShellInitWrite }
 
-/** How `sideby resume` starts the Host (spec §3.15). */
 export interface ResumeLaunch {
   launch: HostLaunch
-  /** The session the Host arguments resume by id, when they name one. */
   sessionId?: string
-  /**
-   * Set when the session lives in a non-main Account and `launch` starts that Account as `run` would, with `run` the
-   * Main Account that holds it, or with `newSession` the Account (main included) that started a session the Host never
-   * saved.
-   */
   account?: Account
   /** Set when the session was never saved: `launch` starts a new session in `account` without the resume (ADR-0009). */
   newSession?: true
@@ -373,7 +375,6 @@ export interface ResumeLaunch {
   run?: { args: string[] }
 }
 
-/** The Account a by-id resume starts in, and the Host arguments to start it with (`Runtime.resumeTarget`). */
 export interface ResumeTarget {
   sessionId: string
   account: Account
@@ -382,43 +383,27 @@ export interface ResumeTarget {
   newSession?: true
 }
 
-/** What happened to the alias asked for with a new Account. */
 export interface AliasResult {
   name: string
-  /** True when the config now maps the alias to the new Account (also when it already did). */
   added: boolean
   message?: string
 }
 
-/** What `sideby alias add|rm` did; `ok` is false when a shell-init file was not rewritten. */
 export interface AliasEditResult {
   ok: boolean
   alias: string
-  /**
-   * `confirm`: a Pick Command would hide a command on PATH, so nothing was written until the user agrees.
-   * `renamed`: `alias` is the new name and `renamedFrom` the old one.
-   */
   status: 'added' | 'exists' | 'removed' | 'absent' | 'confirm' | 'renamed'
-  /** The old name, for `renamed`. */
   renamedFrom?: string
-  /** `pick` for a Pick Command, `account` for an Alias; absent for `absent`. */
   kind?: 'account' | 'pick'
-  /** The Account ref the alias starts (for `rm`, started before it was removed). */
   account?: string
-  /** The Family a Pick Command picks in. */
   family?: string
-  /** The command on PATH a Pick Command of this name hides in the shell (`/usr/bin/cc`). */
   shadows?: string
-  /** Host arguments the alias adds to `sideby run`; absent when there are none. */
   args?: string[]
-  /** One entry per file in config `shellInitFile`; absent when none is configured. */
   shellInitFiles?: ShellInitWrite[]
 }
 
-/** `createAccount` plus the alias and shell-init files it wrote; `ok` is false when either failed. */
 export interface CreateAccountResult extends CreateResult {
   alias?: AliasResult
-  /** One entry per file in config `shellInitFile`; absent when none is configured. */
   shellInitFiles?: ShellInitWrite[]
 }
 
@@ -526,13 +511,20 @@ export interface DoctorOptions {
   persist?: boolean
 }
 
-/** A Family's one-time quota setup, bound to this Runtime's context. */
 export interface BoundQuotaSetup {
   family: string
   summary: string
   plan(): Promise<QuotaSetupPlan>
   apply(): Promise<QuotaSetupPlan>
   teardown(): Promise<{ ok: boolean; message: string; diff?: string }>
+}
+
+export interface OrcaRebindPlan {
+  sessionId: string
+  previous?: string
+  account: string
+  accountLabel: string
+  changed: boolean
 }
 
 export interface Runtime {
@@ -672,11 +664,18 @@ export interface Runtime {
        * no configured arguments, mods or session hooks. Network Guard still decides whether it may start.
        */
       sideAnswer?: boolean
+      /** WHY: spec §3.64 item 23: what `egressAhead` gave for this Account. */
+      egress?: EgressAhead
       ignoreNetwork?: boolean
       unattended?: boolean
       replaceIfRemoved?: boolean
     },
   ): Promise<PreparedLaunch>
+  /**
+   * WHY: spec §3.64 item 23, internal: begins Network Guard's check for a Launch of this Account that is prepared next, while the caller
+   * gets ready. It decides nothing: `prepareLaunch` does, with the same one request. ADR-0006: a Portal may hold a Runtime without it.
+   */
+  egressAhead?(ref: string): EgressAhead
   /** Network Guard's state (spec §3.35): the cached result per address, or with `check` one request per address. */
   networkStatus(opts?: { check?: boolean }): Promise<NetworkOverview>
   /** Offline route, TCP listener and cached Guard diagnosis; never sends a trace. */
@@ -898,7 +897,14 @@ export interface Runtime {
    * `all`, what that Host does not load is listed too, marked. Without either, every Host the user has an Account of,
    * by its Main Account. Reads only; starts no Host.
    */
-  skillList(o: { dir: string; family?: string; account?: string; all?: boolean }): Promise<SkillList>
+  skillList(o: {
+    dir: string
+    family?: string
+    account?: string
+    all?: boolean
+    /** ADR-0165: nothing is read through a SKILL.md that is a link. */
+    noLinks?: boolean
+  }): Promise<SkillList>
   /** The workflows usable in `dir`; with `id` (or `auto`) what choosing it changes, and with `apply` config `skillWorkflow` (ADR-0141). */
   skillWorkflow(o: {
     dir: string
@@ -1095,6 +1101,8 @@ export interface Runtime {
     nextTitle: string
     changed: boolean
   }>
+  orcaRebindPlan(chatRef: string, target: string): Promise<OrcaRebindPlan>
+  orcaRebindApply(chatRef: string, target: string): Promise<OrcaRebindPlan>
   orcaTagApply(chatRef: string): Promise<{
     sessionId: string
     accountRef: string
@@ -1172,16 +1180,10 @@ export interface QuotaCheckInfo {
   /** WHY: optional spread upper bound and active-only flag for Panel Settings hints (ADR-0092). */
   jitterMinutes?: number
   onlyWhenActive?: boolean
-  /** False when config `quota.check.<family>` is false. */
   on: boolean
-  /** Why no fetch happens even though it is on (CI), or undefined. */
   blocked?: string
 }
 
-/**
- * A Family's identity reader, kept to the identity fields with the expected types. A reader that throws, or returns
- * anything else, gives undefined: identity is a display nicety and never a problem of the Account.
- */
 async function readIdentity(f: FamilyDef, account: Account): Promise<AccountIdentity | undefined> {
   if (!f.identity || account.kind === 'api') return undefined
   try {
@@ -1212,31 +1214,10 @@ export async function createRuntime(
     env?: Env
     builtins?: BuiltinPlugin[]
     now?: () => Date
-    /**
-     * Internal, for tests: replaces the machine the Desktop App calls use (platform, app folders and the programs
-     * `open`, `ps`, `osascript`, `plutil`, `mdfind`; spec §3.20). Omitted, the real machine is used. Not part of
-     * the plugin or Portal contract; it may change without notice.
-     */
     desktop?: Partial<DesktopDeps>
-    /**
-     * Internal, for tests: replaces Network Guard's request and the machine's network print (spec §3.35), so a
-     * test never asks the network. Not part of the plugin or Portal contract.
-     */
     network?: { fetcher?: TraceFetcher; print?: string; probe?: ListenerProbe; system?: NetworkSystemDeps }
-    /**
-     * Internal, for tests: how long a Limit Reset request may take before it counts as unanswered (spec §3.40), so a
-     * test of a Host that hangs need not wait the real time. Not part of the plugin or Portal contract.
-     */
     limitReset?: { timeoutMs?: number }
-    /**
-     * Internal, for tests: the folder a Launch starts in (the Host inherits sideby's own) and where a carry's line goes
-     * (spec §3.43). Omitted, `process.cwd()` and stderr. Not part of the plugin or Portal contract.
-     */
     trust?: { cwd?: () => string; print?: (line: string) => void }
-    /**
-     * Internal, for tests: the working folders of an Account's Live Sessions (null: cannot tell) and where Doctor puts a
-     * memory folder it emptied (spec §3.44). Omitted, the Claude session files with `ps`, and the system trash.
-     */
     memory?: { liveRuns?: (account: Account) => Promise<LiveRuns>; trash?: Trash }
     /**
      * Internal, for tests: the Live Sessions of each Account a pick counts (ADR-0083). Omitted, `listLiveSessions`
@@ -1278,7 +1259,6 @@ export async function createRuntime(
   const ignore = new Set(config.ignore ?? [])
   const now = opts.now ?? (() => new Date())
 
-  /** Where trust is read and written (spec §3.43): every Claude Account sideby knows, by the Family's own path rule. */
   const trustCtx = (all: readonly Account[]): TrustContext => ({
     accounts: all.filter((a) => a.family === 'claude'),
     jsonOf: claudeJsonOf,
@@ -1293,7 +1273,6 @@ export async function createRuntime(
    * Nothing it meets stops the Launch.
    */
   const carryAtLaunch = async (target: Account, all: readonly Account[]): Promise<void> => {
-    // Inside text too: a reason names a path in the middle of a sentence.
     const show = (p: string) => p.split(`${paths.home}/`).join('~/')
     try {
       const r = await carryTrust(trustCtx(all), target, opts.trust?.cwd?.() ?? process.cwd(), { now: now() })
@@ -1306,23 +1285,24 @@ export async function createRuntime(
     }
   }
 
-  /** Adds lines to what a Launch prints before it starts. */
   const addNotice = (p: PreparedLaunch, lines: readonly (string | undefined)[]) => {
     const notice = [p.notice, ...lines].filter(Boolean).join('\n')
     if (notice) p.notice = notice
   }
 
-  /**
-   * Network Guard on a prepared Launch (spec §3.35): refuses it (a UserError) when the Egress is wrong or cannot be
-   * told, and for a session (`hooks`) adds the variables its hooks read and returns the hooks that keep checking.
-   */
-  const guardPrepared = async (p: PreparedLaunch, hooks: boolean): Promise<SessionHookPart | null> => {
+  const guardPrepared = async (
+    p: PreparedLaunch,
+    hooks: boolean,
+    ahead?: EgressAhead,
+  ): Promise<SessionHookPart | null> => {
+    await ahead?.ended
+    const fetcher = ahead?.fetcher ?? opts.network?.fetcher
     const g = await guardLaunch({
       account: p.account,
       env: p.env,
       stateDir: paths.stateDir,
       ...(p.env.SIDEBY_LABEL ? { label: p.env.SIDEBY_LABEL } : {}),
-      ...(opts.network?.fetcher ? { fetcher: opts.network.fetcher } : {}),
+      ...(fetcher ? { fetcher } : {}),
       ...(opts.network?.print ? { print: opts.network.print } : {}),
       now,
     })
@@ -1349,10 +1329,6 @@ export async function createRuntime(
     return undefined
   }
 
-  /**
-   * Unattended Mode on a session sideby starts (spec §3.37): its hook once the config has an `unattended` section, or
-   * when the run asks for it (`--unattended`, which also marks the session as on whatever the Schedule says).
-   */
   const unattendedPrepared = async (p: PreparedLaunch, asked: boolean): Promise<SessionHookPart | null> => {
     if (asked) p.env[UNATTENDED_ENV] = '1'
     if (!asked && config.unattended === undefined) return null
@@ -1392,10 +1368,6 @@ export async function createRuntime(
     return unattendedHookPart()
   }
 
-  /**
-   * Progress Reminders on a Claude session sideby starts (spec §3.42): their hooks while config `progress.every` is
-   * set, and the interval at launch in the environment (used only when the config cannot be read).
-   */
   const progressPrepared = (p: PreparedLaunch): SessionHookPart | null => {
     const every = config.progress?.every
     if (!validEvery(every) || !PROGRESS_FAMILIES.includes(p.family.id)) return null
@@ -1407,7 +1379,6 @@ export async function createRuntime(
     return progressHookPart()
   }
 
-  /** The Main Claude Account's folder (`~/.claude`), where Shared Project Memory lives. */
   const claudeMainDir = (): string => {
     const f = families.get('claude')
     return f ? mainDirOf(f, paths.home) : `${paths.home}/.claude`
@@ -1433,13 +1404,6 @@ export async function createRuntime(
     return memoryHookPart(t.dir)
   }
 
-  /**
-   * ADR-0106: Skill Scopes (spec §3.49) on a session `rt.prepareLaunch` prepares, headless ones too: the skills whose
-   * scopes do not hold the session's Project are hidden. ADR-0107: in a repository config `repoSkills` names, the
-   * skills its checkout ships outside `keep` go in the same part at the entry's mode. ADR-0108: so do the skills its
-   * `collapse` names; Codex gets only `codexOff`. Nothing for another Family, a folder sideby cannot tell, or where
-   * the user's own `--settings` (Claude) or `skills.config` (Codex) leaves no room; then the notice says so.
-   */
   const skillScopesPrepared = async (p: PreparedLaunch): Promise<SessionHookPart | null> => {
     const scopes = config.skillScopes ?? []
     const repos = config.repoSkills ?? []
@@ -1486,10 +1450,9 @@ export async function createRuntime(
   }
 
   /** ADR-0143: the folders of the manual skills a Claude Code session of one Account finds in `dir`; none on any doubt. */
-  const manualFolders = (names: readonly string[], account: string, dir: string) =>
-    skillFoldersNamed('claude', names, { home: paths.home, account, dir }).catch(() => [])
+  const manualFolders = (names: readonly string[], account: string, dir: string, noLinks = false) =>
+    skillFoldersNamed('claude', names, { home: paths.home, account, dir, noLinks }).catch(() => [])
 
-  /** What Doctor's Shared Project Memory check and Fix use (spec §3.44, ADR-0081). */
   const memoryCtx = async (): Promise<MemoryDoctorContext> => {
     const { accountLabels, sessionLabel } = await import('./core/live-sessions.ts')
     const labels = accountLabels(rt, await accounts())
@@ -1561,7 +1524,6 @@ export async function createRuntime(
     ...(opts.remove?.mergeStep ? { step: opts.remove.mergeStep } : {}),
   })
 
-  /** Puts every session hook into the Launch's arguments: one `--settings` for Claude, `-c hooks.*` for Codex. */
   const addSessionHooks = async (p: PreparedLaunch, list: readonly (SessionHookPart | null)[]) => {
     const parts = list.filter((x): x is SessionHookPart => x !== null)
     const args = await sessionHookArgs(p.family.id, paths.stateDir, parts)
@@ -1579,10 +1541,16 @@ export async function createRuntime(
   const sessionReady = async (
     p: PreparedLaunch,
     session: boolean,
-    o: { ignoreNetwork?: boolean; unattended?: boolean; skillScopes?: boolean; skipMemory?: boolean },
+    o: {
+      ignoreNetwork?: boolean
+      egress?: EgressAhead
+      unattended?: boolean
+      skillScopes?: boolean
+      skipMemory?: boolean
+    },
   ): Promise<void> => {
     const parts: (SessionHookPart | null)[] = []
-    if (!o.ignoreNetwork) parts.push(await guardPrepared(p, session))
+    if (!o.ignoreNetwork) parts.push(await guardPrepared(p, session, o.egress))
     if (session) parts.push(await unattendedPrepared(p, Boolean(o.unattended)))
     if (session) parts.push(progressPrepared(p))
     // Last, ADR-0106: their file names say which Project's folder and which hidden skills they hold.
@@ -1617,10 +1585,6 @@ export async function createRuntime(
     families.set(id, { ...f, sharedItems: [...f.sharedItems, ...wrapped] })
   }
 
-  /**
-   * `SIDEBY_LABEL` for a Launch: the alias it was started through; else the Account's aliases, those without Host
-   * arguments first, then by name; else the ref.
-   */
   const launchLabel = (ref: string, account: Account, all: readonly Account[]): string => {
     if (!ref.includes(':') && ownAlias(ref) !== undefined) return ref
     const names = aliasesByAccount(aliasRefs(config.aliases), all).get(account.ref) ?? []
@@ -1637,7 +1601,6 @@ export async function createRuntime(
     return lists.flat()
   }
 
-  /** ADR-0109: the Grok speed status line over every Grok Account, the Main one first. */
   const grokSpeed = (known?: readonly Account[]) =>
     speedGrokSetup({
       home: paths.home,
@@ -1696,7 +1659,6 @@ export async function createRuntime(
     return p
   }
 
-  /** Same Login groups (spec §3.21) among `list`: ref → the other refs. Only Families that group take part. */
   const groupsOf = async (list: readonly Account[], pass?: PassCache): Promise<Map<string, string[]>> => {
     const members = await Promise.all(
       list
@@ -1724,7 +1686,6 @@ export async function createRuntime(
   // without caching across settled calls, so each batch discovers accounts and login groups once per family.
   const inFlightFamilyGroups = new Map<string, Promise<{ list: Account[]; groups: Map<string, string[]> }>>()
 
-  /** The Accounts of `account`'s Same Login, other than itself; reads only its own Family. */
   const peersOf = async (account: Account): Promise<Account[]> => {
     const f = families.get(account.family)
     if (!f || account.kind === 'api' || !SAME_LOGIN_FAMILIES.has(f.id)) return []
@@ -1744,10 +1705,8 @@ export async function createRuntime(
     return list.filter((a) => peers.includes(a.ref))
   }
 
-  // WHY: reuse one Intl.Collator instead of instantiating a collator on every loginOrder comparison.
   const compareNumericNames = new Intl.Collator(undefined, { numeric: true }).compare
 
-  /** A Same Login's Accounts in the order its row names them: the Display Order, the Main Account, then by name. */
   const loginOrder = (list: readonly Account[]): Account[] => {
     const at = (a: Account) => {
       const i = (config.display?.accounts?.[a.family] ?? []).indexOf(a.name)
@@ -1785,7 +1744,6 @@ export async function createRuntime(
     return out
   }
 
-  /** What decides how early `account` is asked among those due at once (spec §3.26). */
   const askHint = (
     account: Account,
     peers: readonly string[] = [],
@@ -1797,7 +1755,6 @@ export async function createRuntime(
     return {
       pinned: any(d.pinned?.[account.family]),
       hidden: Boolean(d.hiddenFamilies?.includes(account.family)) || any(d.hidden?.[account.family]),
-      // A Same Login is one vendor Quota: what its other Accounts keep tells which reset instants had their ask.
       ...(peers.length
         ? {
             peers: () =>
@@ -1852,7 +1809,6 @@ export async function createRuntime(
     }
   }
 
-  /** Every Account's Quota as shown (shared within a Same Login), reading each Account's own cache once. */
   const quotasOf = async (
     list: readonly Account[],
     mode: QuotaFetchMode = 'wait',
@@ -1864,7 +1820,6 @@ export async function createRuntime(
     const own = new Map(
       await Promise.all(
         list.map(async (a) => {
-          // Another Account of its Same Login asks for the group; this one reads what is kept.
           const asked = (askers.get(a.ref) ?? a.ref) === a.ref
           return [
             a.ref,
@@ -1886,7 +1841,6 @@ export async function createRuntime(
     )
   }
 
-  /** A reader's own `from`, `fetched` and `fetchError` are dropped: only sideby sets them (spec §3.21, §3.26). */
   const readerOnly = (q: QuotaResult): QuotaResult => {
     if (q.status !== 'ok') return q
     const { from: _from, fetched: _fetched, fetchError: _error, ...own } = q
@@ -1932,10 +1886,8 @@ export async function createRuntime(
     }
     if (!f.fetchQuota) return local!
     const off = quotaCheckOff(f.id, config, env)
-    // A signed-out Account has nothing to ask about; its kept answer still shows.
     const ask =
       off || mode === 'never' || (await cachedLogin(account, pass)) === 'logged-out' ? 'never' : mode
-    // The local reading's time stands for the last use on this computer: the Hosts write it while a session runs.
     const usedAt = local?.status === 'ok' ? Date.parse(local.observedAt) : Number.NaN
     const kept = await fetchedQuota(
       f.fetchQuota,
@@ -1958,7 +1910,6 @@ export async function createRuntime(
     return shownQuota(local, kept, off, f.fetchQuota.localFallbackOnly)
   }
 
-  /** The Account asked for `account`'s Quota (`Runtime.quotaAsker`). */
   const askerOf = async (account: Account): Promise<Account> => {
     const peers = await peersOf(account)
     if (!peers.length) return account
@@ -1967,10 +1918,6 @@ export async function createRuntime(
     return list.find((a) => a.ref === ref) ?? account
   }
 
-  /**
-   * Asks `asker`'s Host for its Quota now, outside `everyMinutes`, and says whether a new answer was kept. With
-   * `notBefore` (real ms) an answer another reader took before that moment does not count.
-   */
   const askQuotaNow = async (asker: Account, notBefore?: number): Promise<boolean> => {
     const file = quotaStoreFile(paths.stateDir, asker.family, asker.name)
     const before = (await readQuotaStore(file))?.attemptedAt
@@ -1979,7 +1926,7 @@ export async function createRuntime(
       ...(notBefore !== undefined ? { notBefore } : {}),
     }).catch(() => undefined)
     const after = await readQuotaStore(file)
-    // An answer whose ask began before `notBefore` may hold the numbers from before the change, whenever it was kept.
+    // WHY: an ask that began before `notBefore` may hold numbers from before a spend, whenever it was kept.
     const seen = notBefore === undefined || Date.parse(after?.startedAt ?? '') >= notBefore
     return Boolean(after?.quota && !after.error && after.attemptedAt !== before && seen)
   }
@@ -1991,12 +1938,10 @@ export async function createRuntime(
    */
   const quotaSince = async (asker: Account, sinceMs: number): Promise<boolean> => {
     const kept = await readQuotaStore(quotaStoreFile(paths.stateDir, asker.family, asker.name))
-    // After a failed ask `startedAt` is that ask's, and the numbers are older than it.
     if (kept?.quota && !kept.error && Date.parse(kept.startedAt ?? '') >= sinceMs) return true
     return askQuotaNow(asker, sinceMs)
   }
 
-  /** The Family of an Account whose Host can spend a Limit Reset, or a `LimitResetError` saying what to do. */
   const limitResetFamily = (account: Account): FamilyDef => {
     const f = familyOf(account.family)
     if (account.kind !== 'api' && f.limitReset?.use) return f
@@ -2051,12 +1996,6 @@ export async function createRuntime(
     })
   }
 
-  /**
-   * Why an unresolved operation is not sent from `asker`: sideby cannot show that `asker` is still signed in as the
-   * login the operation was sent for. The operation stays unresolved; only that login may ask about it again.
-   * `refs` are the Accounts of `account`'s login now: an Account the operation names beside them may still be
-   * signed in as its login, and can ask from there.
-   */
   const otherLogin = (
     rec: LimitResetRecord,
     account: Account,
@@ -2088,13 +2027,11 @@ export async function createRuntime(
     return scan.records
   }
 
-  /** `account` and the other Accounts of its Same Login, with their refs sorted. */
   const loginGroup = async (account: Account) => {
     const peers = await peersOf(account)
     return { peers, group: [account, ...peers], refs: [account.ref, ...peers.map((a) => a.ref)].sort() }
   }
 
-  /** One request to spend a Limit Reset, ended after `FETCH_TIMEOUT_MS` whatever the Family does. */
   const sendLimitReset = async (f: FamilyDef, asker: Account, idempotencyKey: string) => {
     const ac = new AbortController()
     const timer = setTimeout(() => ac.abort(), opts.limitReset?.timeoutMs ?? FETCH_TIMEOUT_MS)
@@ -2229,9 +2166,7 @@ export async function createRuntime(
   const loginProblemFor = async (a: Account, login?: LoginState | 'not-needed', pass?: PassCache) =>
     (await loginEvidenceFor(a, login, pass))?.problem
 
-  /** A Family's one-time setup bound to this Runtime; a setup that throws is reported, never crashes the caller. */
   const bindSetup = (f: FamilyDef, setup: QuotaSetup): BoundQuotaSetup => {
-    // The message is the error's own text; setup implementations must not put file contents into it.
     const blocked = (err: unknown): QuotaSetupPlan => ({
       status: 'blocked',
       file: '',
@@ -2241,7 +2176,7 @@ export async function createRuntime(
     return {
       family: f.id,
       summary: setup.summary,
-      // Promise.resolve().then also catches a setup that throws synchronously.
+      // WHY: inside `then`, so a Plugin's setup that throws synchronously is caught too.
       plan: () =>
         Promise.resolve()
           .then(() => setup.plan(readContext()))
@@ -2257,7 +2192,6 @@ export async function createRuntime(
     }
   }
 
-  // Only Claude Code has a suggestion to use; Codex only observes (spec §3.18).
   const onlyClaude = (account: Account): void => {
     if (account.family !== 'claude')
       throw new UserError(
@@ -2271,12 +2205,10 @@ export async function createRuntime(
     stateDir: paths.stateDir,
     env,
   })
-  /** The two config switches the Advisor reads and may change (spec §3.41). */
   const advisorConfig = () => ({
     unlock: config.advisor?.unlock === true,
     apiBetasOff: config.claude?.apiBetasOff === true,
   })
-  /** After an Advisor change wrote the config file, this Runtime reads those two switches again. */
   const reloadAdvisorConfig = async () => {
     const fresh = await loadConfig(paths.configFile).catch(() => null)
     if (fresh) {
@@ -2285,13 +2217,10 @@ export async function createRuntime(
     }
   }
 
-  /** The config value of the alias `name`, from own keys only (`constructor` is not an alias unless configured). */
   const ownAlias = (name: string): AliasValue | undefined =>
     config.aliases && Object.hasOwn(config.aliases, name) ? config.aliases[name] : undefined
-  /** The config value of `ref` when it names an alias (no colon), as `resolveRef` reads it. */
   const aliasValue = (ref: string): AliasValue | undefined => (ref.includes(':') ? undefined : ownAlias(ref))
 
-  /** What `prepareLaunch` and `launchCommand` both start from, so a preview cannot differ from the Launch. */
   const launchInputs = (
     ref: string,
     all: readonly Account[],
@@ -2311,10 +2240,8 @@ export async function createRuntime(
     }
   }
 
-  // What the shell functions are made of; the script and the Shell Init Stamp both come from it.
   const shellInitInputs = async () => {
     const list = await accounts()
-    // Routing helps only a Family that can route and has somewhere else to route to (spec §3.15).
     const routes = config.resumeRouting
       ? [...families.values()]
           .filter(
@@ -2389,6 +2316,7 @@ export async function createRuntime(
     options: OrcaTargetOption[]
     agyAccounts: Account[]
     labels: Map<string, string>
+    mainSignedOut: boolean
     quotaUpdatedAt?: string
   }> => {
     const fresh = await loadConfig(paths.configFile).catch(() => null)
@@ -2480,7 +2408,20 @@ export async function createRuntime(
       }),
     )
 
-    const eligible = entries.filter((e) => !e.disabled && e.login !== 'logged-out' && !e.expired)
+    // ADR-0166: sideby cannot always tell that `agy:main` is signed out; Orca asks Antigravity itself.
+    const orca =
+      agyAccounts.length > 1
+        ? await inspectOrcaAntigravity(env, {
+            ...orcaInspectDeps,
+            ...(!opts.orcaShim?.runCommand
+              ? { cache: { stateDir: paths.stateDir, now: () => now().getTime() } }
+              : {}),
+          }).catch(() => null)
+        : null
+    const mainSignedOut = orca?.chatAgySignedOut === true
+    const ready = entries.filter((e) => !e.disabled && e.login !== 'logged-out' && !e.expired)
+    const others = mainSignedOut ? ready.filter((e) => !e.acc.isMain) : []
+    const eligible = others.length ? others : ready
     let resolvedAccount: string | undefined
     let resolvedLabel: string | undefined
     if (eligible.length) {
@@ -2520,13 +2461,15 @@ export async function createRuntime(
           ...(resolvedAccount ? { resolvedAccount, resolvedLabel } : {}),
         }
 
-    let latestObsMs = Number.NEGATIVE_INFINITY
+    // WHY: ADR-0164 one time stands for every row, so it is the oldest number shown, never the newest.
+    let oldestObsMs = Number.POSITIVE_INFINITY
     let quotaUpdatedAt: string | undefined
     for (const e of entries) {
-      if (!e.quotaObservedAt) continue
+      if (!e.quotaObservedAt || e.remainingPercent === undefined) continue
+      if (e.state === 'disabled' || e.state === 'signed-out') continue
       const ms = Date.parse(e.quotaObservedAt)
-      if (Number.isFinite(ms) && ms > latestObsMs) {
-        latestObsMs = ms
+      if (Number.isFinite(ms) && ms < oldestObsMs) {
+        oldestObsMs = ms
         quotaUpdatedAt = e.quotaObservedAt
       }
     }
@@ -2565,7 +2508,68 @@ export async function createRuntime(
         ...(resolvedAccount && e.acc.ref === resolvedAccount ? { autoPicked: true } : {}),
       })),
     ]
-    return { target, options, agyAccounts, labels, ...(quotaUpdatedAt ? { quotaUpdatedAt } : {}) }
+    return {
+      target,
+      options,
+      agyAccounts,
+      labels,
+      mainSignedOut,
+      ...(quotaUpdatedAt ? { quotaUpdatedAt } : {}),
+    }
+  }
+
+  const findOrcaAgyChat = async (chatRef: string, known?: (id: string) => Promise<boolean>) => {
+    const needle = chatRef.trim()
+    if (!needle)
+      throw new UserError('give an Orca Chat id or short id (from `sideby sessions`)', {
+        code: 'bad-value',
+      })
+    const all = await accounts()
+    const agyAll = all.filter((a) => a.family === 'agy')
+    const { accountLabels } = await import('./core/live-sessions.ts')
+    const labels = accountLabels(rt, all)
+    const [agentsMap, liveRes] = await Promise.all([
+      orcaAgents(env, opts.orcaShim?.orcaAgents ? { run: opts.orcaShim.orcaAgents } : {}),
+      import('./core/live-sessions.ts')
+        .then((m) => m.listLiveSessions(rt, { only: 'agy', deadlineMs: 2_500 }))
+        .catch(() => null),
+    ])
+    const candidates = new Map<string, { title?: string; liveAccount?: Account }>()
+    if (agentsMap) {
+      for (const [id, entry] of agentsMap) {
+        if (entry.kind === 'chat' && (!entry.agent || entry.agent === 'antigravity')) {
+          candidates.set(id, { ...(entry.title ? { title: entry.title } : {}) })
+        }
+      }
+    }
+    for (const s of liveRes?.sessions ?? []) {
+      if (!s.orcaSessionId) continue
+      const acc = agyAll.find((a) => a.ref === s.account)
+      const prev = candidates.get(s.orcaSessionId)
+      candidates.set(s.orcaSessionId, {
+        ...(prev?.title || s.title ? { title: prev?.title || s.title } : {}),
+        ...(acc ? { liveAccount: acc } : {}),
+      })
+    }
+    const bareNeedle = needle.startsWith('orca_session_id:')
+      ? needle.slice('orca_session_id:'.length)
+      : needle
+    const matches = [...candidates.entries()].filter(([id]) => bareNeedle && id.startsWith(bareNeedle))
+    let sessionId: string
+    if (matches.length === 1) sessionId = matches[0]![0]
+    else if (matches.length > 1) {
+      throw new UserError(`multiple Orca Chats match "${needle}"; pass more characters of the id`, {
+        code: 'ambiguous',
+      })
+    } else if (
+      /^[A-Za-z0-9._-]{8,128}$/.test(bareNeedle) &&
+      (known ? await known(bareNeedle) : agentsMap === null)
+    ) {
+      sessionId = bareNeedle
+    } else {
+      throw new UserError(`no Orca Antigravity Chat found matching "${needle}"`, { code: 'not-found' })
+    }
+    return { sessionId, meta: candidates.get(sessionId), agyAll, labels }
   }
 
   const orcaInspectDeps =
@@ -2642,7 +2646,6 @@ export async function createRuntime(
     async familyDetails() {
       const info = new Map((await rt.familyInfo()).map((f) => [f.id, f]))
       return [...families.values()].map((f) => {
-        // The merged list holds the wrapped config items, so identity tells which ones came from `extraSharedItems`.
         const fromConfig = extraConfigItems.get(f.id) ?? new Set<SharedItemDef>()
         return {
           ...info.get(f.id)!,
@@ -2689,7 +2692,6 @@ export async function createRuntime(
     async status(account) {
       const f = familyOf(account.family)
       const problems: string[] = []
-      // Plugin readers may throw synchronously or reject; either way the Account still gets a status.
       const safe = async <T>(what: string, fn: (() => Promise<T>) | undefined): Promise<T | undefined> => {
         if (!fn) return undefined
         try {
@@ -2752,7 +2754,6 @@ export async function createRuntime(
         list = list.filter((a) => !isAccountDisabled(a, config.disabled))
         fams = new Map([...families.entries()].filter(([id]) => list.some((a) => a.family === id)))
       }
-      // Shared Project Memory (spec §3.44): checked only while on, and only when the run includes active Claude.
       const claudeEnabled =
         fams.has('claude') && (!o.target ? !isFamilyDisabled('claude', config.disabled) : true)
       const memoryOn = config.claude?.shareMemory === true && claudeEnabled
@@ -2763,20 +2764,14 @@ export async function createRuntime(
         accounts: list,
         bus,
         force: Boolean(o.force),
-        // Checked for every Family in the run, also when Doctor is aimed at one Account, so the saved result
-        // of that Family keeps its skill warning.
         skillVersion: packageVersion(),
-        // Desktop App data folders sideby made for an Account (spec §3.20).
         extraChecks: async (a: Account) => [
           ...(await checkAppData(loaded.plugins, paths.home, a, Boolean(o.force))),
-          // Messages held in bypass permission mode (spec §3.32 step 2): the arguments the Account starts with.
           ...(await inboundFindings(a, startArgs(a))),
-          // Memory an Account wrote on its own, folded into the Main Account by the Fix (spec §3.44).
           ...(mctx ? await memoryFindings(mctx, a) : []),
         ],
         loginProblem: (a: Account) => loginProblemFor(a),
       }
-      // Auto Handoff warnings (spec §3.17) join the general Findings; they never fail Doctor.
       const all = o.target ? await accounts() : list
       const collectExtra = async () => {
         const claude = claudeEnabled ? fams.get('claude') : undefined
@@ -2793,7 +2788,6 @@ export async function createRuntime(
               : {}),
             home: paths.home,
           }),
-          // The Main Account's memory index and folder names (spec §3.44); warnings only.
           mctx
             ? mainMemoryFindings(
                 mctx,
@@ -2868,7 +2862,8 @@ export async function createRuntime(
                   account: 'agy',
                   item: 'orca',
                   code: 'orca.managed-conflict',
-                  message: 'Orca native Antigravity accounts are configured alongside sideby agy accounts',
+                  message:
+                    'Orca native Antigravity account switching is active alongside sideby agy accounts',
                   hint: 'Disconnect Orca managed Antigravity accounts in Orca or manage Chats with sideby only',
                   source: 'core',
                   fixable: false,
@@ -2950,7 +2945,6 @@ export async function createRuntime(
       })
       if (alias) {
         try {
-          // An alias that already starts this Account keeps its arguments; creating the Account does not change them.
           const r = await addConfigAlias(
             paths.configFile,
             alias,
@@ -2984,7 +2978,6 @@ export async function createRuntime(
           `"${alias}" is already a pick command; pick another name, or remove it first with \`sideby alias rm ${alias}\``,
           { code: 'alias-invalid' },
         )
-      // Resolve first so the config only ever names an Account that exists, by its ref.
       const account = resolveRef(target, await accounts(), aliasRefs(config.aliases))
       const r = await addConfigAlias(paths.configFile, alias, account.ref, args)
       config.aliases = r.aliases
@@ -3130,7 +3123,6 @@ export async function createRuntime(
       const same = rt.pickCommandFamily(name) === f.id
       const shadows = same ? null : await which(name, env)
       const base = { alias: name, kind: 'pick' as const, family: f.id, ...(shadows ? { shadows } : {}) }
-      // A preview first, as for every change sideby offers (spec §3.13): it writes only with `yes`.
       if (!same && !o.yes) return { ok: true, status: 'confirm', ...base }
       const r = await addConfigPickCommand(paths.configFile, name, f.id)
       config.pickCommands = r.pickCommands
@@ -3247,8 +3239,7 @@ export async function createRuntime(
       return shellInitScript(list, aliases, routes, { shell, stampFile: shellInitStampFile(paths.stateDir) })
     },
     async writeShellInitFiles(shells = SHELLS) {
-      // Another process may have changed the other kind of short command since this Runtime read the config: write
-      // what the file holds now, so a rewrite never drops one.
+      // WHY: another process may have changed the short commands; a stale config would drop them.
       const fresh = await loadConfig(paths.configFile).catch(() => null)
       if (fresh) {
         config.aliases = fresh.aliases
@@ -3259,7 +3250,6 @@ export async function createRuntime(
         const file = config.shellInitFile?.[shell]
         if (file) out.push(await writeShellInitFile(shell, file, paths.home, await rt.shellInitScript(shell)))
       }
-      // Open terminals reload on their next prompt; a stamp that cannot be written only means they wait for a new one.
       const { list, aliases, routes } = await shellInitInputs()
       await writeShellInitStamp(
         shellInitStampFile(paths.stateDir),
@@ -3267,8 +3257,22 @@ export async function createRuntime(
       ).catch(() => {})
       return out
     },
+    egressAhead(ref) {
+      return egressAhead(opts.network?.fetcher ?? fetchTrace, async (fetcher) => {
+        const a = await rt.resolve(ref)
+        // WHY: a Plugin can give this Launch another route, and a check over the wrong one would be a second request.
+        if (isAccountDisabled(a, config.disabled) || bus.has('launch.before', a.family)) return
+        await guardLaunch({
+          account: a,
+          env: accountEnv(familyOf(a.family), a, env),
+          stateDir: paths.stateDir,
+          fetcher,
+          ...(opts.network?.print ? { print: opts.network.print } : {}),
+          now,
+        })
+      })
+    },
     async prepareLaunch(ref, userArgs, command, opts = {}) {
-      // A Handoff chain can run for hours: an Account's arguments changed meanwhile apply to its next start.
       const fresh = await loadConfig(paths.configFile).catch(() => null)
       if (fresh) {
         config.accounts = fresh.accounts
@@ -3280,7 +3284,6 @@ export async function createRuntime(
         config.claude = fresh.claude
         config.agyMod = fresh.agyMod
         config.piMod = fresh.piMod
-        // Progress Reminders turned on, off or to another interval reach the next session a chain starts too.
         config.progress = fresh.progress
         config.skillScopes = fresh.skillScopes
         config.repoSkills = fresh.repoSkills
@@ -3350,7 +3353,7 @@ export async function createRuntime(
           baseEnv: env,
           bus,
         })
-        await sessionReady(p, false, {})
+        await sessionReady(p, false, opts.egress ? { egress: opts.egress } : {})
         return p
       }
       const p = await prepareLaunch({
@@ -3366,7 +3369,6 @@ export async function createRuntime(
         baseEnv: env,
         bus,
       })
-      // sideby's Claude Code mod (spec §3.32 step 3): a view only, so it comes after every Plugin's `launch.before`.
       if (command === 'run' && p.family.id === 'claude' && config.claudeMod !== false)
         p.args = await withClaudeMod(p.args, {
           bin: await which(p.bin, p.env),
@@ -3450,10 +3452,7 @@ export async function createRuntime(
         if (agyMod.env) Object.assign(p.env, agyMod.env)
         if (agyMod.cleanup) p.cleanup = agyMod.cleanup
       }
-      // Network Guard (spec §3.35) and Unattended Mode (§3.37): last, on the environment the Host gets, so the check
-      // takes the Host's route.
       await sessionReady(p, command === 'run', { ...opts, skillScopes: true })
-      // Carried trust (spec §3.43): only once nothing refused the Launch, for a session a person works in.
       if (
         command === 'run' &&
         p.family.id === 'claude' &&
@@ -3631,7 +3630,6 @@ export async function createRuntime(
           ...(p.notice ? { notice: p.notice } : {}),
         }
       }
-      // A select variable already set means an Account was chosen on purpose: run the Host as it is unless disabled.
       const checkExplicitOrcaBinding = async (selected: Account | undefined) => {
         const acpArgs = [
           ...familyArgsOf(config, family.id),
@@ -3891,7 +3889,6 @@ export async function createRuntime(
           families.get(a.family)?.fetchQuota &&
           !isAccountDisabled(a, config.disabled),
       )
-      // A Same Login among them is asked once (spec §3.26); an Account named alone is asked itself.
       const groups = await groupsOf(list)
       const askers = await askersOf(list, groups)
       await Promise.all(
@@ -3911,22 +3908,18 @@ export async function createRuntime(
       const { peers, group, refs } = await loginGroup(account)
       const asker = await askerOf(account)
       await pruneLimitResetRecords(paths.stateDir, now()).catch(() => {})
-      // A file that is there but cannot be read may be an unresolved spend: the plan still shows, and says so.
       const scan = await scanLimitResetRecords(paths.stateDir)
       const refused = await limitResetRefused(account)
       const off = quotaCheckOff(f.id, config, env)
       const login = await loginOf(asker)
       const signedOut = login === 'logged-out' || Boolean(await loginProblemFor(asker, login))
-      // The login is read before and after the numbers: a plan is for one login, and the record keeps its digest.
+      // WHY: read before and after the numbers, since the Account may sign in as another login in between.
       const keyBefore = await loginKeyNow(asker)
-      // The count and the Quota, read from the Host now: a plan is never made of old numbers.
       const fresh = !off && !signedOut && !refused ? await askQuotaNow(asker) : false
       const quota = (await quotasOf(group, 'never')).get(account.ref)!
       const stock = quota.status === 'ok' ? quota.limitResets : undefined
       const why = quota.status === 'ok' ? quota.fetchError : (quota.detail ?? quota.reason)
       const key = await loginKeyNow(asker)
-      // An attempt of this login with no final answer, also one made before this Account signed in as the login: no
-      // new operation, and so no new key, is made beside it.
       const open = unresolvedFor(scan.records, refs, key)
       const blocked = refused
         ? refused.why
@@ -3982,7 +3975,6 @@ export async function createRuntime(
       const f = limitResetFamily(account)
       const refused = await limitResetRefused(account)
       if (refused) throw new LimitResetError(`${refused.why}. Nothing was sent.`, { code: refused.code })
-      // Before anything is made or changed under the folder: every operation file in it must be readable.
       const before = await readableRecords()
       const { peers, group, refs } = await loginGroup(account)
       const again = `sideby quota reset ${account.ref}`
@@ -4004,13 +3996,11 @@ export async function createRuntime(
           { code: 'plan-outdated' },
         )
       }
-      // When the plan is confirmed: the operation this confirmation would send, checked before waiting for the lock.
       const firstAsker = await askerOf(account)
       const first =
         unresolvedFor(before, refs, await loginKeyNow(firstAsker)) ??
         before.find((r) => r.operationId === operationId && r.state === 'planned' && sameAccounts(r, refs))
       if (first) await sameLoginOrThrow(first, firstAsker)
-      // An unresolved operation is also locked for the Accounts it names, so everyone who may resume it takes turns.
       const release = await takeLimitResetLock(
         paths.stateDir,
         [...refs, ...(first?.state === 'pending' ? first.accounts : [])],
@@ -4036,8 +4026,7 @@ export async function createRuntime(
       try {
         const records = await readableRecords()
         const asker = await askerOf(account)
-        // The unresolved operation of this login goes first, with its own key, whichever Accounts it names: an Account
-        // that left the login or joined it since never ends it, because its request may already have used one.
+        // WHY: an unresolved operation goes first, with its own key: it may already have spent a reset.
         let rec = unresolvedFor(records, refs, await loginKeyNow(asker))
         const resumed = Boolean(rec)
         if (rec) await sameLoginOrThrow(rec, asker)
@@ -4049,11 +4038,6 @@ export async function createRuntime(
               { code: 'unknown-operation' },
             )
           if (isOutcome(given.state)) {
-            // Already answered: say it again, and send no second request. After a spend the numbers are shown as
-            // current only when the read kept for the Account asked now began after it: the read that followed may
-            // have failed, or been kept for an Account that has left this login since, and what is kept here is then
-            // from before. `quotaReadAt` does not prove it, so it is looked at each time; a missing read is made now
-            // (a read, never a spend), and noted once it is kept.
             let current = !spent(given.state)
             if (!current) {
               const finished = Date.parse(given.finishedAt ?? '')
@@ -4080,7 +4064,6 @@ export async function createRuntime(
               `the accounts signed in as this login changed since this plan was shown, so nothing was sent; run \`${again}\` to see the plan as it is now`,
               { code: 'plan-outdated' },
             )
-          // Its numbers are a day old, and pruning may remove it: it is refused here, under the lock pruning takes.
           if (planExpired(given, now()))
             throw new LimitResetError(
               `this plan was shown more than a day ago, so its numbers are out of date and nothing was sent; run \`${again}\` to see them now`,
@@ -4099,10 +4082,8 @@ export async function createRuntime(
             )
           rec = given
         }
-        // Under the lock, right before the request: the login is read once more, for a plan and for a retry alike.
         await sameLoginOrThrow(rec, asker)
-        // The key is on disk before the request leaves, so a retry from any process sends the same one. While it is
-        // unresolved the record names every Account it was made for or resumed from, so each of them finds it.
+        // WHY: the key is on disk before the request leaves, so a retry from any process sends the same key.
         rec = {
           ...rec,
           accounts: [...new Set([...rec.accounts, ...refs])].sort(),
@@ -4115,7 +4096,6 @@ export async function createRuntime(
         try {
           await save(rec)
         } catch (err) {
-          // Not on disk, not sent. A plan stays a plan; an earlier attempt stays as unanswered as it was.
           const why = `sideby could not write ${file} (${(err as Error)?.message || String(err)}), and it sends nothing before the request is on disk`
           throw resumed
             ? new LimitResetError(
@@ -4133,9 +4113,8 @@ export async function createRuntime(
           if (!isOutcome(outcome)) throw new Error(`${f.title} gave an answer sideby does not know`)
         } catch (err) {
           const why = (err as Error)?.message || String(err)
-          // Only a first attempt that never left this computer is known to have spent nothing.
+          // WHY: after an earlier attempt, "not sent" now says nothing about whether that one spent a reset.
           if ((err as { sent?: unknown } | null)?.sent === false && rec.attempts.length === 1) {
-            // Left as `pending` when this cannot be saved: a later confirmation then sends the same key, which is safe.
             await save({ ...rec, state: 'not-sent', finishedAt: now().toISOString() }).catch(() => {})
             throw new LimitResetError(`${why}. Nothing was sent, so nothing was spent`, {
               code: 'not-sent',
@@ -4147,23 +4126,17 @@ export async function createRuntime(
             { code: 'outcome-unknown', operationId: rec.operationId },
           )
         }
-        // The Host answered: the outcome is for the Accounts of this login as they are now.
         rec = { ...rec, accounts: refs, state: outcome, finishedAt: now().toISOString() }
         try {
           await save(rec)
         } catch (err) {
-          // The answer is known but not on disk, where the operation still reads as unanswered. Say what the Host
-          // answered, and that only its own key may ask again: the retry cannot use a second one.
           if (spent(outcome)) await askQuotaNow(asker, Date.now())
           throw new LimitResetError(
             `${outcomeMessage(outcome, account.ref)} That is what ${f.title} answered, but sideby could not write ${file} to record it (${(err as Error)?.message || String(err)}), so it still lists this operation as unanswered. Once that file can be written, check again with ${retryWith}: it repeats the same request, ${spent(outcome) ? 'which cannot use a second one' : 'so it uses at most the one limit reset you confirmed'}`,
             { code: 'outcome-not-saved', operationId: rec.operationId },
           )
         }
-        // The answer holds no Quota: ask at once, outside `everyMinutes`, and show what the Host says. The count and
-        // the bars are never changed by sideby itself.
         const read = await askQuotaNow(asker, Date.now())
-        // A note that cannot be saved does not undo the spend: it is reported as it went.
         const noted = !read || !spent(outcome) || (await noteQuotaRead(rec))
         return {
           ...base,
@@ -4267,7 +4240,6 @@ export async function createRuntime(
       if (!f.readUsage) return { status: 'unavailable', reason: 'no-source' }
       const usageMemo = `${f.id}-usage`
       const hasUsageMemo = persistedMemos.has(usageMemo)
-      // WHY: load and flush only this family's usage shard instead of every persisted memo.
       if (hasUsageMemo) await memos.ready([usageMemo])
       try {
         return await f.readUsage(account, readContext())
@@ -4301,7 +4273,6 @@ export async function createRuntime(
         entries.set(a.ref, made)
         return made
       }
-      // WHY: pre-warm per-account tuning reads with bounded concurrency instead of awaiting every account serially.
       await mapLimit(targets, 4, entryOf)
       const groups: TuneGroup[] = await Promise.all(
         wanted.map(async ([file, members]) => {
@@ -4325,7 +4296,6 @@ export async function createRuntime(
         }),
       )
       const shown: TuneEntry[] = []
-      // Asking about one Account also lists the others that share its file: the suggestion is for the whole group.
       for (const a of targets) shown.push(await entryOf(a))
       return { accounts: shown, groups }
     },
@@ -4403,7 +4373,6 @@ export async function createRuntime(
     async memoryStatus(dir) {
       const fresh = await loadConfig(paths.configFile).catch(() => null)
       if (fresh) config.claude = fresh.claude
-      // `accounts` walks the Host folders: asked only while the setting is on.
       return memoryStatus(
         { mainDir: claudeMainDir(), stateDir: paths.stateDir, accounts },
         config.claude?.shareMemory === true,
@@ -4485,7 +4454,7 @@ export async function createRuntime(
         }
       })
       const claude = hosts.find((x) => x.id === 'claude')
-      const folders = claude ? await manualFolders(manual, claude.accountDir, o.dir) : []
+      const folders = claude ? await manualFolders(manual, claude.accountDir, o.dir, o.noLinks) : []
       return listSkills({
         home: paths.home,
         configDir: paths.configDir,
@@ -4493,6 +4462,7 @@ export async function createRuntime(
         hosts,
         ...(only ? { only } : {}),
         ...(o.all ? { all: true } : {}),
+        ...(o.noLinks ? { noLinks: true } : {}),
         ...(workflow ? { workflow } : {}),
         manual,
         session: await sessionSkills(scopes, repos, o.dir, paths.home, folders),
@@ -4586,7 +4556,6 @@ export async function createRuntime(
       if (!f.readTuning) return { status: 'unavailable', reason: 'no-source' }
       const tuningMemo = `${f.id}-tuning`
       const hasTuningMemo = persistedMemos.has(tuningMemo)
-      // WHY: load and flush only this family's tuning shard instead of unrelated usage shards.
       if (hasTuningMemo) await memos.ready([tuningMemo])
       try {
         return await f.readTuning(account, readContext())
@@ -4630,7 +4599,6 @@ export async function createRuntime(
           code: 'no-accounts',
         })
       const among = o.among ? amongRefs(o.among, list, allAccounts!, f) : undefined
-      // Login state, Quota and Same Login (spec §3.21): no model or Host lookups are needed to rank.
       const pass = makePass()
       const groups = await groupsOf(list, pass)
       const quotas = await quotasOf(list, o.fetch, groups, pass)
@@ -4653,11 +4621,8 @@ export async function createRuntime(
           }
         }),
       )
-      // The current Account: the one sideby started this process from, when it belongs to this Family.
       const current = env.SIDEBY_ACCOUNT
       const from = current && list.some((a) => a.ref === current) ? current : undefined
-      // The Takeover Limits follow the user's Handoff Threshold, so `sideby next` and Auto Handoff agree on "full".
-      // A start the user asks for may still go past them (a Last Resort, spec §3.13); Auto Handoff never does.
       const limits = takeoverLimits(handoffSettings(config).threshold)
       const { picks: mode, recorded, live: counted, among: _among, args: _args, ...rest } = o
       const quotaGroup = rt.quotaGroup(f.id)
@@ -4700,7 +4665,6 @@ export async function createRuntime(
         (result, picks, at) => {
           const ref = started(result)
           if (!ref || !seen) return null
-          // Its login's load at the pick, Pick Records included; records that arrived or expired are dropped.
           return {
             ref,
             liveAtPick: loginLoad(seen.candidates, picks, at, seen.live).get(ref) ?? seen.live.get(ref) ?? 0,
@@ -4897,57 +4861,66 @@ export async function createRuntime(
       config.orca = r.after
       return { previous: plan.current, surface, changed: r.changed }
     },
-    async orcaTagPlan(chatRef) {
-      const needle = chatRef.trim()
-      if (!needle)
-        throw new UserError('give an Orca Chat id or short id (from `sideby sessions`)', {
-          code: 'bad-value',
-        })
-      const all = await accounts()
-      const agyAll = all.filter((a) => a.family === 'agy')
-      const { accountLabels } = await import('./core/live-sessions.ts')
-      const labels = accountLabels(rt, all)
-      const [agentsMap, liveRes] = await Promise.all([
-        orcaAgents(env, opts.orcaShim?.orcaAgents ? { run: opts.orcaShim.orcaAgents } : {}),
-        import('./core/live-sessions.ts')
-          .then((m) => m.listLiveSessions(rt, { only: 'agy', deadlineMs: 2_500 }))
-          .catch(() => null),
-      ])
-      const candidates = new Map<string, { title?: string; liveAccount?: Account }>()
-      if (agentsMap) {
-        for (const [id, entry] of agentsMap) {
-          if (entry.kind === 'chat' && (!entry.agent || entry.agent === 'antigravity')) {
-            candidates.set(id, { ...(entry.title ? { title: entry.title } : {}) })
-          }
-        }
-      }
-      for (const s of liveRes?.sessions ?? []) {
-        if (!s.orcaSessionId) continue
-        const acc = agyAll.find((a) => a.ref === s.account)
-        const prev = candidates.get(s.orcaSessionId)
-        candidates.set(s.orcaSessionId, {
-          ...(prev?.title || s.title ? { title: prev?.title || s.title } : {}),
-          ...(acc ? { liveAccount: acc } : {}),
-        })
-      }
-      const bareNeedle = needle.startsWith('orca_session_id:')
-        ? needle.slice('orca_session_id:'.length)
-        : needle
-      const matches = [...candidates.entries()].filter(
-        ([id]) => id === bareNeedle || id.startsWith(bareNeedle),
+    async orcaRebindPlan(chatRef, target) {
+      const chat = await findOrcaAgyChat(chatRef, async (id) =>
+        Boolean(
+          (await readOrcaChatBinding(paths.stateDir, id, 'agy')) ??
+            (await readOrcaChatChoice(paths.stateDir, id)),
+        ),
       )
-      let sessionId: string
-      if (matches.length === 1) sessionId = matches[0]![0]
-      else if (matches.length > 1) {
-        throw new UserError(`multiple Orca Chats match "${needle}"; pass more characters of the id`, {
-          code: 'ambiguous',
-        })
-      } else if (/^[A-Za-z0-9._-]{8,128}$/.test(bareNeedle) && agentsMap === null) {
-        sessionId = bareNeedle
-      } else {
-        throw new UserError(`no Orca Antigravity Chat found matching "${needle}"`, { code: 'not-found' })
+      const from = await readOrcaChatBinding(paths.stateDir, chat.sessionId, 'agy')
+      const held = await lookupOrcaChatBinding(paths.stateDir, chat.sessionId, 'agy', {
+        accounts: chat.agyAll,
+        checkGen: true,
+      })
+      const view = await orcaTargetView()
+      // ADR-0166: with no room anywhere by cached Quota, the first Account that can start still opens the Chat.
+      const usable = view.options.filter((o) => o.ref && o.state !== 'disabled' && o.state !== 'signed-out')
+      const mainRef = view.mainSignedOut ? chat.agyAll.find((a) => a.isMain)?.ref : undefined
+      const spare = usable.find((o) => o.ref !== mainRef) ?? usable[0]
+      const wanted = target === 'auto' ? (view.options.find((o) => o.autoPicked) ?? spare)?.value : target
+      const ref = wanted && (aliasRefs(config.aliases)[wanted] ?? wanted)
+      const account = chat.agyAll.find((a) => a.ref === ref || a.name === ref)
+      if (!account)
+        throw new UserError(
+          target === 'auto'
+            ? 'no agy account is enabled and signed in; check `sideby list`'
+            : `there is no agy account "${target}"; run \`sideby list agy\``,
+          { code: 'not-found' },
+        )
+      const state = view.options.find((o) => o.ref === account.ref)?.state
+      if (state === 'disabled' || state === 'signed-out')
+        throw new UserError(
+          state === 'disabled'
+            ? `${account.ref} is disabled; run \`sideby enable ${account.ref}\` first`
+            : `${account.ref} is not signed in; run \`sideby login ${account.ref}\` first`,
+          { code: state },
+        )
+      return {
+        sessionId: chat.sessionId,
+        ...(from ? { previous: from } : {}),
+        account: account.ref,
+        accountLabel: chat.labels.get(account.ref) ?? account.ref,
+        changed: !(held.state === 'bound' && held.account.ref === account.ref),
       }
-      const meta = candidates.get(sessionId)
+    },
+    async orcaRebindApply(chatRef, target) {
+      const plan = await rt.orcaRebindPlan(chatRef, target)
+      if (!plan.changed) return plan
+      const account = (await accounts()).find((a) => a.ref === plan.account)
+      if (!account)
+        throw new UserError(`${plan.account} was just removed; run \`sideby list agy\` and pick another`, {
+          code: 'not-found',
+        })
+      const saved = await rebindOrcaChat(paths.stateDir, plan.sessionId, account, plan.previous, now())
+      if (!saved.ok)
+        throw new UserError(`could not save the Chat's account (${saved.reason}); try again`, {
+          code: 'write-failed',
+        })
+      return plan
+    },
+    async orcaTagPlan(chatRef) {
+      const { sessionId, meta, agyAll, labels } = await findOrcaAgyChat(chatRef)
       const freshCfg = await loadConfig(paths.configFile).catch(() => null)
       if (freshCfg) config.disabled = freshCfg.disabled
       const lookup = await lookupOrcaChatBinding(paths.stateDir, sessionId, 'agy', {
@@ -5326,10 +5299,6 @@ export const RUNTIME_HANDOFF_BATCH = new WeakMap<
   (origins: readonly Account[]) => Promise<HandoffDecision[]>
 >()
 
-/**
- * Whether Claude's arguments ask for a headless run: `-p`/`--print`, also inside a group of short flags such as `-cp`
- * (Claude Code's option parser reads `-cp` as `-c -p`). Before the first `--` only.
- */
 function claudeHeadless(args: readonly string[]): boolean {
   if (hasOption(args, ['-p', '--print'])) return true
   for (const a of args) {

@@ -91,7 +91,6 @@ describe('runProbe', () => {
           await h.write('.codex-work/proxy.env', `TINY=ab\nFOUR=WXYZ\nLONG=${secret}\n`, 0o600)
           const rt = await createRuntime({ env: h.env, builtins: codexBuiltins })
           const account = await rt.resolve('codex:work')
-          // The secret starts 6 bytes before the 2 KiB cut, so truncating first would keep "ZZSPLI".
           const marker = 'ab WXYZ '
           const pad = PROBE_OUTPUT_MAX_BYTES - 6 - marker.length
           const spawned = await runProbe(account, {

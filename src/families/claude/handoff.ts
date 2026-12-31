@@ -1,7 +1,3 @@
-// How Claude Code takes part in a Handoff (spec §3.17): hooks through `--settings`, which merges with the
-// Account's own settings hooks (verified 2026-10-09). The Brief's directory goes into that file's
-// `permissions.additionalDirectories` (`withClaudeDirs`): Claude Code 2.1.326 asks to trust an `--add-dir` folder it
-// has not seen, so `dirArgs` is used only where sideby cannot add to `--settings`.
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { locate, readObject } from '../../core/claude-settings-file.ts'
@@ -10,7 +6,6 @@ import type { FamilyHandoff } from '../../types.ts'
 import { type ArgRules, carryArgs, hasOption, promptAfterDashes } from '../shared/handoff-args.ts'
 import { claudeBrief } from './brief.ts'
 
-/** From `claude --help`: options that take a value, so it is never mistaken for the old prompt. */
 export const CLAUDE_ARGS: ArgRules = {
   valued: [
     '--agent',
@@ -93,8 +88,7 @@ export const claudeHandoff: FamilyHandoff = {
       hooks: {
         SessionStart: hook('SessionStart'),
         PostToolUse: hook('PostToolUse'),
-        // The second Stop hook runs in the background (`asyncRewake`): while the session waits on background work it
-        // watches the Quota and wakes the session at the hand-over level (ADR-0056). 18000 s: five hours.
+        // ADR-0056: IdleWatch watches the Quota while the session waits on background work; 18000 s is five hours.
         Stop: [
           {
             hooks: [
@@ -115,6 +109,8 @@ export const claudeHandoff: FamilyHandoff = {
     await writeFileAtomic(file, `${JSON.stringify(settings, null, 2)}\n`, 0o600)
     return ['--settings', file]
   },
+  // WHY: Claude Code 2.1.326 asks to trust an `--add-dir` folder it has not seen, so this is only the fallback
+  // for `permissions.additionalDirectories` in sideby's `--settings` file.
   dirArgs: (dir) => ['--add-dir', dir],
   promptArgs: promptAfterDashes,
   // WHY: `--name=<title>` prevents a leading `-` in the task title from being parsed as another CLI flag (ADR-0121).
@@ -133,8 +129,7 @@ export const claudeHandoff: FamilyHandoff = {
     return { start: true, receive: true }
   },
   briefFromSession: claudeBrief,
-  // Only `autoContinueAtUsageLimit` is read (ADR-0018); Claude Code's default is true. Managed and project settings
-  // and `--settings` can set it too; sideby does not read them.
+  // ADR-0018: Claude Code's default is true. Managed and project settings can set it too; sideby does not read them.
   async resumesAtReset(account) {
     const where = await locate(account)
     if (!where.exists) return true

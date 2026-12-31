@@ -50,7 +50,6 @@ describe('switching Themes', () => {
       assert.deepEqual(cfg.aliases, { cc: 'claude:main' })
       assert.deepEqual(await undoTheme(paths), { before: 'codex', after: 'default' })
       assert.deepEqual((await loadConfig(paths.configFile)).panel, { theme: 'dark' })
-      // Teal picked by name is kept (inside a Portal it wins over the Portal's colors); "default" drops the choice.
       await useTheme(paths, 'teal')
       assert.equal((await loadConfig(paths.configFile)).panel?.colorTheme, 'teal')
       assert.deepEqual(await useTheme(paths, 'default'), { before: 'teal', after: 'default', changed: true })
@@ -60,7 +59,6 @@ describe('switching Themes', () => {
 
       await useTheme(paths, 'codex')
       await useTheme(paths, 'teal')
-      // Changed elsewhere since the last switch: undo refuses rather than overwrite it.
       await writeFile(paths.configFile, JSON.stringify({ panel: { colorTheme: 'codex' } }))
       await assert.rejects(undoTheme(paths), /changed since/)
 

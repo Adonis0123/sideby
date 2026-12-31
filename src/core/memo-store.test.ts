@@ -29,7 +29,6 @@ describe('memoStore', () => {
         await memoStore(dir).save()
         assert.equal((await stat(memoCachePath(dir))).mode & 0o777, 0o600)
 
-        // A new process: nothing in memory, the cache file on disk.
         memo.clear()
         resetMemoStores()
         await memoStore(dir).ready()
@@ -126,18 +125,15 @@ describe('memoStore', () => {
         resetMemoStores()
         await memoStore(dir).ready()
       }
-      // The file as process 1 will leave it later: scope x at its newer version 2.
       await newProcess()
       await refresh('x', 2)
       await memoStore(dir).save()
       const newer = await readFile(memoCachePath(dir), 'utf8')
-      // Process 2 starts while the file still holds x at version 1.
       await newProcess()
       await refresh('x', 1)
       await memoStore(dir).save()
       await newProcess()
       assert.equal(memo.size('x'), 1)
-      // Process 1 writes x = 2 meanwhile; process 2 then reads only y and writes.
       await writeFile(memoCachePath(dir), newer)
       await refresh('y', 5)
       await memoStore(dir).save()
@@ -191,7 +187,6 @@ describe('memoStore', () => {
       await fill(1)
       store.saveSoon()
       store.saveSoon()
-      // The write happens 5 ms later, or later still on a busy machine: wait for the file instead of a fixed time.
       for (let i = 0; i < 200 && !(await stat(memoCachePath(dir)).catch(() => null)); i++)
         await new Promise((r) => setTimeout(r, 10))
       assert.deepEqual(JSON.parse(await readFile(memoCachePath(dir), 'utf8')).memos['memo-store-test'].data, {

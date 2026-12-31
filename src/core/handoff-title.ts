@@ -1,18 +1,14 @@
 // Task title helpers for Auto Handoff chains and unified title display (spec §3.17, §3.32, §3.33, ADR-0121).
 // Pure module: zero imports, so leaf consumers can share the exact same structural rules without natural-language regexes.
 
-/** Maximum display length of a task title carried across a Handoff chain or passed as a launch name. */
 export const HANDOFF_TITLE_MAX = 80
 
-/** Provenance of a Live Session's title at the family-reader boundary (ADR-0121). */
 export type LiveTitleSource = 'user' | 'host' | 'fallback'
 
-/** Strips ASCII control characters (`< 0x20` and `0x7f`) so terminal escape sequences cannot be ended early. */
 export function stripControlChars(raw: string): string {
   return [...raw].filter((ch) => ch >= ' ' && ch !== '\x7f').join('')
 }
 
-/** Collapses control characters and whitespace into one line without clipping (for pre-clip safety checks). */
 function normalizeTitleLine(raw: string | undefined): string | undefined {
   if (typeof raw !== 'string') return undefined
   const one = stripControlChars(raw.replace(/[\r\n\t]+/g, ' '))
@@ -21,10 +17,6 @@ function normalizeTitleLine(raw: string | undefined): string | undefined {
   return one || undefined
 }
 
-/**
- * Strips control characters, collapses whitespace to one line, and clips to `max` Unicode code points.
- * Returns undefined when nothing readable remains.
- */
 export function cleanHandoffTitle(raw: string | undefined, max = HANDOFF_TITLE_MAX): string | undefined {
   const one = normalizeTitleLine(raw)
   if (!one) return undefined
@@ -37,13 +29,11 @@ export function cleanHandoffTitle(raw: string | undefined, max = HANDOFF_TITLE_M
 const BOILERPLATE_PROMPT =
   /^(?:Task:\s+[^\r\n]+\.\s+)?This task was handed over from \S+ by sideby because [^\r\n]+\. Read [^\r\n]+ first\b/
 
-/** True when `text` is sideby's own Auto Handoff first prompt (spec §3.17, ADR-0121). */
 export function isHandoffBoilerplatePrompt(text: string | undefined): boolean {
   if (typeof text !== 'string') return false
   return BOILERPLATE_PROMPT.test(text.trim())
 }
 
-/** Extracts the first column-0 top-level `# ` H1 heading within the opening 3 non-comment, non-blockquote Markdown blocks. */
 export function extractBriefTitle(markdown: string | undefined): string | undefined {
   if (typeof markdown !== 'string' || !markdown.trim()) return undefined
   let blocks = 0
@@ -80,7 +70,6 @@ export function extractBriefTitle(markdown: string | undefined): string | undefi
       inBlock = false
       continue
     }
-    // Indented lines (code blocks or list continuations) are skipped without consuming the block budget.
     if (/^[ \t]/.test(rawLine)) continue
     const heading = /^# (?!#)(.+)$/.exec(rawLine)
     if (heading) {
@@ -102,10 +91,6 @@ export function extractBriefTitle(markdown: string | undefined): string | undefi
 const SECRET_PREFIX_RE =
   /(?:^|[^A-Za-z0-9_-])(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{8,}|AKIA[0-9A-Z]{12,}|AIza[0-9A-Za-z_-]{16,}|xox[bpas]-[0-9A-Za-z-]{8,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|-----BEGIN\b)/
 
-/**
- * Checks the unclipped single-line form of `raw` for high-precision credential prefixes, then clips to 80 code points.
- * Returns `{ blocked: true }` when a credential prefix is found so callers reject it and warn explicitly.
- */
 export function safeArgTitle(raw: string | undefined): { title?: string; blocked?: boolean } {
   const full = normalizeTitleLine(raw)
   if (!full) return {}
@@ -114,7 +99,6 @@ export function safeArgTitle(raw: string | undefined): { title?: string; blocked
 }
 
 export interface ResolveHandoffTitleInput {
-  /** True only for the chain's opening hop (before any boilerplate handoff prompt ran). */
   isFirstHop: boolean
   userTitle?: string
   worktreeTitle?: string
@@ -158,10 +142,6 @@ export interface DisplayTitleInput {
   chainTitle?: string
 }
 
-/**
- * Single display-title rule shared by tab watching and live sessions (ADR-0105, ADR-0121):
- * explicit user rename > Orca CLI worktree > Handoff chain title > current title.
- */
 export function pickDisplayTitle(input: DisplayTitleInput): string {
   if (input.titleFrom === 'user' && input.title) return input.title
   if (input.worktreeTitle) return input.worktreeTitle

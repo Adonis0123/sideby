@@ -31,3 +31,7 @@ Since ADR-0022 the mark has been two vector buddies side by side, Bai (amber, be
 - An installed app icon and menu bar keep the old mark until `sideby app install` and the Menu Bar Item run again from the new version. A Portal that shows `<basePath>/icon.svg` gets the new mark with the next sideby; the favicon link's version changes with the mark, so browsers fetch it again.
 - The README's demo GIF and the menu bar screenshots show the old mark until they are retaken.
 - A future change to the mark is new PNGs in `assets/brand/` at the same sizes; the app icon test checks the tile and the painting's blue centre, not individual shapes.
+
+## Amendment (2026-12-30): the painting has a vector source
+
+`assets/brand/sai-painted.svg` is now the source: the same Sai redrawn as vector paths, with the watercolour washes kept, a clean ink outline and no paper shadow. The PNGs are rendered from it at the same sizes (`resvg -w <size> -h <size>`), so a change to the mark is a new SVG and four renders. Where the mark is used, and how, does not change.

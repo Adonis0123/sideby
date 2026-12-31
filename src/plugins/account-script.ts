@@ -1,6 +1,3 @@
-// Built-in, off by default. Runs `<account>/sideby-before-launch` before each Launch: the general form of
-// a common hand-rolled convention (for example, start a local gateway an API Account needs).
-// It is local code with the user's permissions, so it gets the same ownership checks as Plugins.
 import { spawn } from 'node:child_process'
 import { access, constants, mkdtemp, open, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -12,7 +9,6 @@ import { checkTrusted } from './loader.ts'
 export const SCRIPT_NAME = 'sideby-before-launch'
 export const SCRIPT_TIMEOUT_MS = 25_000
 const TAIL_LINES = 20
-/** How much of the end of stderr is read back for the error. */
 const STDERR_TAIL_BYTES = 16_384
 
 function tail(text: string): string {
@@ -47,11 +43,8 @@ export const accountScript: Plugin = {
       } catch {
         throw api.abort(`${script} is not executable; run \`chmod u+x "${script}"\``)
       }
-      // stderr goes to a private temp file rather than a pipe: once the script has exited, everything it wrote is
-      // in the file, so its last lines are read back without racing the event loop, and a background process the
-      // script started (a gateway, say) that inherits stderr cannot hold the launch open.
-      // Do not go back to a pipe plus a drain timer: on a loaded runner the timer can fire before the pipe is read and
-      // drop the tail. The file is the contract; the saturated-event-loop test guards it.
+      // WHY: stderr goes to a file: a background process the script started would hold a pipe open, and on a
+      // loaded machine a drain timer fires before the last lines are read.
       const tmp = await mkdtemp(join(tmpdir(), 'sideby-before-launch-'))
       let code: number | null
       let timedOut: boolean

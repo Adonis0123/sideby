@@ -16,7 +16,6 @@ function terminal(): PassThrough & { isTTY: boolean; setRawMode: () => void } {
   return Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {} })
 }
 
-/** Claude main plus `claude:work`; `saved` puts session `ID` in the main one, else only the main one started it. */
 async function setUp(h: FakeHome, auto: boolean, saved = true) {
   await h.mkdir('.claude/projects')
   await h.mkdir('.claude-work/projects')
@@ -26,7 +25,6 @@ async function setUp(h: FakeHome, auto: boolean, saved = true) {
     '.config/sideby/config.json',
     JSON.stringify({ handoff: { auto, sameFamily: true, countdownSeconds: 0 } }),
   )
-  // The hook command must find a sideby with the hook entry on PATH; this one only answers the check.
   await writeFile(join(h.bin, 'sideby'), '#!/bin/sh\necho ok\n')
   await chmod(join(h.bin, 'sideby'), 0o755)
   await fakeHost(h, 'claude')

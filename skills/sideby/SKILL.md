@@ -2,7 +2,7 @@
 name: sideby
 description: "Manage multi-account AI CLIs (Claude/Codex/Grok/pi/agy): add accounts, check quota, find/message cross-account sessions, repair symlinks. Triggers: 多账号、查额度、用 cc00x 继续、找会话."
 metadata:
-  version: "0.93.0"
+  version: "0.98.0"
   requires:
     bins: [sideby, node]
   cliHelp: sideby --help
@@ -57,7 +57,7 @@ Account refs are `<family>:<name>`; a bare `<name>` works only when it is unique
 | Find where a setting, page or feature of sideby lives ("语言在哪改") — not sessions: for those use `sideby history` | `sideby commands <words> --json`, `cliCommand` … | `references/panel.md` |
 | See which commands sideby has ("有哪些命令") | `sideby commands --json`, `usage` … | `references/panel.md` |
 | Find a session from before, in any account ("find a session I had before", "the one I just closed"), read it, or continue it where it was (or in Orca Chat for `agy`) | `sideby history [<words>...] [--closed] [--project <name>] [--since today\|7d\|30d] [--group project\|day\|category] --json` … | `references/sessions.md` |
-| Ask what a running session is doing or why it did something, without interrupting it ("旁边问一句", "cc002 现在在干嘛，别打断它", side chat), with a screenshot or file, choose who answers ("侧聊跟着会话的模型走"), or let the answer look things up with the session's tools ("侧聊里直接去看") | `sideby sidechat ask <session> "<question>" [--file <path>] [--tools] --json`, `sideby sidechat use` …, `sideby sidechat reply` | `references/sessions.md` |
+| Ask what a running session is doing or why it did something, without interrupting it ("旁边问一句", "cc002 现在在干嘛，别打断它", side chat), with a screenshot or file, in the way one of its skills describes ("用 review-plan 这个 skill 在旁边问问它的方案"), choose who answers ("侧聊跟着会话的模型走"), or let the answer look things up with the session's tools ("侧聊里直接去看") | `sideby sidechat ask <session> "<question>" [--file <path>] [--skill <name>] [--tools] --json`, `sideby sidechat use` …, `sideby sidechat reply` | `references/sessions.md` |
 | Read what the user kept from a side chat for this session ("看看我侧聊的结论", "read what my side chat concluded"), or save an answer for a session to read ("把侧聊的结论留给它") | `sideby sidechat take [<chat>] --json`; to save, `sideby sidechat keep <chat>` … | `references/sessions.md` |
 | Tell another running session something, or send it a screenshot ("告诉 cc002 ……"); see what was sent and whether it was read ("cc002 看到我的消息了吗"); let Claude sessions show such messages at once instead of waiting for approval ("消息老要我批准") | `sideby send <account\|session> "<text>" [--image <path>]... --json` … | `references/sessions.md` |
 | See every session from inside Claude Code ("在这里看所有会话"), or turn off the label line and `/sessions` pane sideby adds to Claude Code or the status bar label sideby adds to Antigravity CLI ("关掉 sideby 的横带") | `/sessions`, `sideby config set claudeMod false --yes --json` … | `references/sessions.md` |

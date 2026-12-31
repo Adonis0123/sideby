@@ -1,5 +1,3 @@
-// Attachments of an AI Task (spec §3.28 "附件"): images and videos the user adds to a task. The type comes from the
-// first bytes of the file only, never from its name or a browser's guess; sideby names the saved files itself.
 import { randomBytes } from 'node:crypto'
 import { chmod, lstat, mkdir, readdir, realpath, rename, rm, unlink } from 'node:fs/promises'
 import { join, relative, resolve, sep } from 'node:path'
@@ -9,7 +7,6 @@ import type { Paths } from './paths.ts'
 
 export type AttachmentKind = 'image' | 'video'
 export interface Attachment {
-  /** Absolute path of the saved file (`--print`: of the user's own file). */
   path: string
   kind: AttachmentKind
   bytes: number
@@ -22,16 +19,12 @@ interface FileType {
 
 const MB = 1024 * 1024
 export const ATTACHMENT_LIMITS: Record<AttachmentKind, number> = { image: 20 * MB, video: 200 * MB }
-/** The largest upload the Panel accepts; the per-kind limit is checked once the type is known. */
 export const MAX_UPLOAD_BYTES = ATTACHMENT_LIMITS.video
 export const MAX_ATTACHMENTS = 5
 const ATTACHMENT_TTL_MS = 7 * 24 * 3600000
-// Uploads nobody sent with a task; a picture may show something private, so they go sooner than task folders.
 const STAGED_TTL_MS = 24 * 3600000
-/** What the staging folder holds at most, whatever the browser does: uploads beyond it are refused. */
 export const MAX_STAGED_FILES = 20
 export const MAX_STAGED_BYTES = 400 * MB
-// Enough for every signature below, including WebM's DocType inside the EBML header.
 const SNIFF_BYTES = 4096
 const EXTS = ['png', 'jpg', 'gif', 'webp', 'mp4', 'mov', 'webm'] as const
 const MP4_BRANDS = new Set([
@@ -55,7 +48,6 @@ export const SUPPORTED_TYPES = 'a PNG, JPEG, GIF or WebP image, or an MP4, MOV o
 const ascii = (b: Uint8Array, from: number, to: number) =>
   Buffer.from(b.subarray(from, to)).toString('latin1')
 
-/** The type of a file from its first bytes, or null when it is none sideby accepts. */
 export function sniffType(head: Uint8Array): FileType | null {
   const starts = (sig: readonly number[]) => sig.every((v, i) => head[i] === v)
   if (starts([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
@@ -68,16 +60,13 @@ export function sniffType(head: Uint8Array): FileType | null {
   if (ascii(head, 4, 8) === 'ftyp') {
     const brand = ascii(head, 8, 12)
     if (brand === 'qt  ') return { ext: 'mov', kind: 'video', mime: 'video/quicktime' }
-    // HEIC, AVIF and other ISO files share the box but are not videos sideby accepts.
     if (MP4_BRANDS.has(brand)) return { ext: 'mp4', kind: 'video', mime: 'video/mp4' }
     return null
   }
-  // Matroska and WebM share the EBML header; only the DocType tells them apart.
   if (ebmlDocType(head) === 'webm') return { ext: 'webm', kind: 'video', mime: 'video/webm' }
   return null
 }
 
-/** An EBML variable-length integer at `at`: its length and value (`keepMarker` for element ids), or null. */
 function vint(b: Uint8Array, at: number, keepMarker: boolean, maxLength: number) {
   const first = b[at]
   if (first === undefined || first === 0) return null
@@ -92,7 +81,6 @@ function vint(b: Uint8Array, at: number, keepMarker: boolean, maxLength: number)
   return { length, value, unknown: !keepMarker && allOnes }
 }
 
-/** The DocType of a whole EBML header at the start of `head` (element 0x1A45DFA3, child 0x4282), or null. */
 function ebmlDocType(head: Uint8Array): string | null {
   const id = vint(head, 0, true, 4)
   if (id?.value !== 0x1a45dfa3) return null
@@ -138,7 +126,6 @@ function tooMany(): UserError {
   })
 }
 
-/** A directory the user owns, mode 700; a link or someone else's directory is refused. */
 export async function privateDir(path: string): Promise<string> {
   await mkdir(path, { recursive: true, mode: 0o700 })
   const s = await lstat(path)
@@ -155,11 +142,6 @@ function unsafeDir(path: string): UserError {
     { code: 'attachment-unsafe' },
   )
 }
-/**
- * Checks `stateDir/ai/attachments/<sub…>` one folder at a time: each must be a real directory (not a link), owned by
- * the user and not writable by group or others. A missing one is made (mode 700) when `create` is set; otherwise the
- * answer is null. Every path sideby reads, writes or removes under the attachments folder goes through here first.
- */
 async function attachmentDir(
   paths: Pick<Paths, 'stateDir'>,
   sub: readonly string[],
@@ -194,10 +176,6 @@ const taskDir = async (paths: Pick<Paths, 'stateDir'>, taskId: string) => {
   return (await attachmentDir(paths, [taskId], true)) as string
 }
 
-/**
- * Streams `source` into `<dir>/<name>.<ext>` (mode 600, through a temp file and a rename). It stops as soon as the
- * first bytes show an unsupported type or the file passes its kind's limit, so a wrong upload is not read whole.
- */
 async function saveStream(
   source: AsyncIterable<Uint8Array>,
   dir: string,
@@ -245,7 +223,6 @@ async function saveStream(
   return { path, type, bytes }
 }
 
-/** Opens one of the user's files for `--attach`: a regular file, not a link. */
 async function openUserFile(file: string) {
   const path = resolve(file)
   const opened = await openRegularFile(path)
@@ -263,10 +240,6 @@ async function openUserFile(file: string) {
   return { path, fh: opened.handle, size: opened.stat.size }
 }
 
-/**
- * `sideby ask --print --attach`: checks the user's files as an upload would be checked and returns them where they
- * are, since `--print` writes nothing.
- */
 export async function checkAttachmentFiles(files: readonly string[]): Promise<Attachment[]> {
   if (files.length > MAX_ATTACHMENTS) throw tooMany()
   const out: Attachment[] = []
@@ -286,7 +259,6 @@ export async function checkAttachmentFiles(files: readonly string[]): Promise<At
   return out
 }
 
-/** `sideby ask --attach`: copies the user's files into the task's attachment folder as `1.png`, `2.mp4`, … */
 export async function copyAttachments(
   paths: Pick<Paths, 'stateDir'>,
   files: readonly string[],
@@ -308,11 +280,9 @@ export async function copyAttachments(
   return out
 }
 
-// One upload at a time per staging folder: the count and the write must not interleave, or two uploads that arrive
-// together both see room for one more and the folder ends up over its limit.
+// WHY: count and write must not interleave, or two uploads at once both see room for one more.
 const stagingLocks = new Map<string, Promise<unknown>>()
 
-/** A Panel upload: saved under a random id in the staging folder until `/api/ask` takes it into a task. */
 export async function stageUpload(
   paths: Pick<Paths, 'stateDir'>,
   source: AsyncIterable<Uint8Array>,
@@ -341,12 +311,10 @@ async function stageLocked(
   return { id, kind: saved.type.kind, bytes: saved.bytes, mime: saved.type.mime }
 }
 
-// A staged upload (`<id>.<ext>`) or the temp file of one still being written (`.<id>.<hex>.tmp`).
 const STAGED_NAME = new RegExp(
   `^(?:[a-f0-9]{16}\\.(?:${EXTS.join('|')})|\\.[a-f0-9]{16}\\.[a-f0-9]{12}\\.tmp)$`,
 )
 
-/** True when `path` is still inside `root` once links are resolved (`root` itself already checked). */
 async function inside(root: string, path: string): Promise<boolean> {
   const real = await realpath(path).catch(() => null)
   if (!real) return false
@@ -354,10 +322,6 @@ async function inside(root: string, path: string): Promise<boolean> {
   return rel !== '' && !rel.startsWith(`..${sep}`) && rel !== '..' && !rel.startsWith(sep)
 }
 
-/**
- * Removes staged uploads older than a day from a checked staging folder and returns what is left. Only regular files
- * of the user with names sideby gives are counted or removed.
- */
 async function cleanStaging(dir: string, now: number): Promise<{ files: number; bytes: number }> {
   const uid = process.getuid?.()
   const left = { files: 0, bytes: 0 }
@@ -372,9 +336,7 @@ async function cleanStaging(dir: string, now: number): Promise<{ files: number; 
         left.files++
         left.bytes += s.size
       }
-    } catch {
-      // Taken into a task or removed by another sideby meanwhile.
-    }
+    } catch {}
   }
   return left
 }
@@ -402,7 +364,6 @@ async function findStaged(paths: Pick<Paths, 'stateDir'>, ids: readonly string[]
   )
 }
 
-/** The staged uploads where they are, for a prompt shown before the task exists. */
 export async function stagedAttachments(
   paths: Pick<Paths, 'stateDir'>,
   ids: readonly string[],
@@ -410,7 +371,6 @@ export async function stagedAttachments(
   return (await findStaged(paths, ids)).map(({ path, kind, bytes }) => ({ path, kind, bytes }))
 }
 
-/** Deletes staged uploads the person removed before sending; an id that is already gone is skipped. */
 export async function removeStaged(paths: Pick<Paths, 'stateDir'>, ids: readonly string[]): Promise<number> {
   let removed = 0
   for (const id of ids) {
@@ -423,7 +383,6 @@ export async function removeStaged(paths: Pick<Paths, 'stateDir'>, ids: readonly
   return removed
 }
 
-/** Moves staged uploads into the task's attachment folder, in the order given. */
 export async function takeStaged(
   paths: Pick<Paths, 'stateDir'>,
   ids: readonly string[],
@@ -441,10 +400,6 @@ export async function takeStaged(
   return out
 }
 
-/**
- * Drops task attachment folders older than 7 days and staged uploads older than a day; leaves anything else, and
- * does nothing when a folder on the way is not the user's own real folder.
- */
 export async function removeOldAttachments(paths: Pick<Paths, 'stateDir'>, now = Date.now()): Promise<void> {
   const base = await attachmentsRoot(paths, false).catch(() => null)
   if (!base) return
@@ -465,8 +420,6 @@ export async function removeOldAttachments(paths: Pick<Paths, 'stateDir'>, now =
         const staging = await attachmentDir(paths, ['staging'], false)
         if (staging) await cleanStaging(staging, now)
       }
-    } catch {
-      // Another sideby may be cleaning too; a leftover is retried next time.
-    }
+    } catch {}
   }
 }

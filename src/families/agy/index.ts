@@ -40,7 +40,6 @@ async function agySessionWrittenAt(account: Account, sessionId: string): Promise
 /** Lets agy run without asking before each tool call; an AI Task must keep those checks (ADR-0031). */
 const SKIP_PERMISSIONS = '--dangerously-skip-permissions'
 
-/** WHY: shared verification that a prepared agy launch retains sideby's own directory selection (ADR-0090). */
 export function agyLaunchDirProblem(
   account: Pick<Account, 'isMain' | 'name' | 'ref'>,
   args: readonly string[],
@@ -56,7 +55,7 @@ export function agyLaunchDirProblem(
   return undefined
 }
 
-/** WHY: allow `agy:main` to keep Orca 1.4.299+ isolated `agy-sessions/<id>` slot flags in structured ACP Chats without relaxing ADR-0090. */
+// WHY: Orca 1.4.299+ adds its own `agy-sessions/<id>` directory flags to structured Chats of `agy:main`.
 export async function agyLaunchDirProblemForEnv(
   account: Pick<Account, 'isMain' | 'name' | 'ref'>,
   args: readonly string[],
@@ -72,11 +71,8 @@ export async function agyLaunchDirProblemForEnv(
   return problem
 }
 
-/**
- * Antigravity CLI (ADR-0090, superseding ADR-0047): the Main Account stays at `~/.gemini/antigravity-cli` with its
- * OS keyring login shared with the desktop app/IDE, while extra Accounts live at `~/.gemini/antigravity-cli-<name>`
- * selected via `--app_data_dir` and `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` (tried with agy 1.5.18 on 2026-11-27).
- */
+// WHY: the keyring holds one login, Main's, shared with the desktop app; the others keep theirs in a file
+// (ADR-0090, tried with agy 1.5.18 on 2026-11-27).
 export const agyFamily: FamilyDef = {
   id: 'agy',
   title: 'Antigravity CLI',
@@ -89,8 +85,7 @@ export const agyFamily: FamilyDef = {
   layout: { main: AGY_MAIN_DIR, account: AGY_ACCOUNT_LAYOUT },
   selectArgs: agySelectArgs,
   selectEnv: (account: Account) => (account.isMain ? {} : { [AGY_FORCE_FILE_TOKEN_VAR]: '1' }),
-  // Variables that would sign agy in with a key, route it elsewhere, or force file token storage onto Main. Kept:
-  // GOOGLE_CLOUD_PROJECT (other tools use it too) and AGY_ACCOUNT (picks a connected sandbox account, not the login).
+  // WHY: GOOGLE_CLOUD_PROJECT and AGY_ACCOUNT stay: other tools use the first, the second picks no login.
   hijackVars: [
     'GEMINI_API_KEY',
     'GOOGLE_API_KEY',
@@ -101,12 +96,10 @@ export const agyFamily: FamilyDef = {
     AGY_FORCE_FILE_TOKEN_VAR,
   ],
   apiVars: [],
-  // `-p` is one non-interactive prompt (agy 1.4.4 --help, 2026-10-21).
   probe: {
     args: ['-p', 'Reply with OK'],
     model: { flags: ['--model'], args: (m) => ['--model', m, '-p', 'Reply with OK'] },
   },
-  // agy reads a prompt only from -p, -i or stdin: "unexpected argument" otherwise (agy 1.4.4, 2026-10-21).
   promptArg: '--prompt-interactive',
   aiTaskArgs: (args) =>
     args.includes(SKIP_PERMISSIONS) ? args.filter((a) => a !== SKIP_PERMISSIONS) : [...args],

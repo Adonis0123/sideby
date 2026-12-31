@@ -1,6 +1,3 @@
-// `sideby quota setup|teardown claude` (spec §3.7): wraps the Main Account's status line command with
-// `sideby statusline-tap` so Claude Code's own `rate_limits` get cached, and restores the original bytes
-// exactly on teardown, but only while the file is still what setup wrote.
 import { mkdir, readFile, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { lstatOrNull, realpathOrNull, sha256, writeFileAtomic, writeIfUnchanged } from '../core/fs-safe.ts'
@@ -12,7 +9,6 @@ import type { QuotaSetup, QuotaSetupPlan, ReadContext } from '../types.ts'
 import { ORIG_FLAG, TAP_COMMAND } from './statusline-tap.ts'
 
 export interface StatuslineBackup {
-  /** Real path that was changed (the symlink target when settings.json is a link). */
   file: string
   originalBase64: string
   originalHash: string
@@ -38,18 +34,13 @@ export function wrapCommand(original: string | undefined): string {
     : TAP_COMMAND
 }
 
-/**
- * Seconds between status line runs while a session is idle (ADR-0056): without it Claude Code runs the status line only
- * on events in the main conversation, so the cache goes stale while the session waits on background agents.
- */
+/** WHY: without it Claude Code runs the status line only on events in the main conversation (ADR-0056). */
 export const REFRESH_INTERVAL = 30
 
-/** Whether the status line already says how often it re-runs; a value the user set is kept. */
 function hasRefresh(statusLine: Record<string, unknown> | undefined): boolean {
   return statusLine?.refreshInterval !== undefined && statusLine.refreshInterval !== null
 }
 
-/** Keeps the file's own indentation so the diff shows only the changed lines. */
 function serializeLike(original: string, value: unknown): string {
   const body = original.trimEnd()
   const indent = body.includes('\n') ? (/^([ \t]+)\S/m.exec(body)?.[1] ?? 2) : undefined
@@ -147,9 +138,8 @@ async function analyze(ctx: ReadContext): Promise<Analysis> {
 }
 
 /**
- * Adds `refreshInterval` to a status line sideby wrapped earlier (ADR-0056). The backup's wrapped hash follows the new
- * bytes only while it named the file as it was, so teardown still restores the original; otherwise it stays as it is
- * and teardown still refuses.
+ * WHY: ADR-0056. The backup's wrapped hash follows the new bytes only while it named the file as it was, so teardown
+ * still restores the original; otherwise it stays as it is and teardown still refuses.
  */
 async function applyUpgrade(ctx: ReadContext, a: Required<Analysis>, mode: number): Promise<QuotaSetupPlan> {
   const { upgrade: _, ...plan } = a.plan
@@ -266,7 +256,6 @@ export const claudeStatusline: QuotaSetup = {
 type Op = { t: ' ' | '-' | '+'; line: string }
 
 function splitLines(a: string, b: string): [string[], string[]] {
-  // Drop one shared trailing newline so files ending in "\n" do not diff an empty last line.
   if (a.endsWith('\n') && b.endsWith('\n')) return [a.slice(0, -1).split('\n'), b.slice(0, -1).split('\n')]
   return [a.split('\n'), b.split('\n')]
 }
@@ -276,7 +265,6 @@ function middleOps(a: string[], b: string[]): Op[] {
   const m = b.length
   if (n * m > 4_000_000)
     return [...a.map((line) => ({ t: '-' as const, line })), ...b.map((line) => ({ t: '+' as const, line }))]
-  // lcs[i][j] = longest common subsequence of a[i..] and b[j..]
   const w = m + 1
   const lcs = new Uint32Array((n + 1) * w)
   for (let i = n - 1; i >= 0; i--)
@@ -299,20 +287,13 @@ function middleOps(a: string[], b: string[]): Op[] {
 
 const SECRET_KEY = /(key|token|secret|password|passwd|auth|credential|cookie)/i
 
-/**
- * Hides values of secret-looking JSON keys in a diff line. settings.json often keeps API keys in `env`,
- * right next to `statusLine`, so context lines could otherwise print them.
- */
 export function redactLine(line: string): string {
   return line.replace(/("([^"\\]*)"\s*:\s*)"(?:[^"\\]|\\.)*"/g, (m, head: string, key: string) =>
     SECRET_KEY.test(key) ? `${head}"<redacted>"` : m,
   )
 }
 
-/**
- * Diff of the statusLine object only. The rest of settings.json never enters a diff: it often holds API keys
- * (for example in `env`), in shapes no line-based redaction can reliably catch.
- */
+// WHY: only the statusLine object: the rest of settings.json may hold API keys redaction does not catch.
 export function statusLineDiff(before: unknown, after: unknown, file: string): string {
   const show = (v: unknown) =>
     v === undefined ? '' : `${JSON.stringify({ statusLine: redactStatusLine(v) }, null, 2)}\n`
@@ -321,7 +302,6 @@ export function statusLineDiff(before: unknown, after: unknown, file: string): s
 
 const SHOWN_STATUSLINE_KEYS = new Set(['type', 'command', 'padding', 'refreshInterval'])
 
-/** Shows the statusLine fields sideby touches as they are; any other value becomes "<redacted>". */
 export function redactStatusLine(v: unknown): unknown {
   if (typeof v !== 'object' || v === null || Array.isArray(v)) return '<redacted>'
   return Object.fromEntries(
@@ -341,7 +321,6 @@ function statusLineOf(bytes: Buffer): unknown {
   }
 }
 
-/** Minimal unified diff with 3 lines of context; empty when the texts are equal. Secret-looking values are redacted. */
 export function unifiedDiff(oldText: string, newText: string, file: string, context = 3): string {
   if (oldText === newText) return ''
   const [a, b] = splitLines(oldText, newText)

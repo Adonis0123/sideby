@@ -29,7 +29,6 @@ const BACKGROUND = /\b\d+\s+(background\s+tasks?|shells?|bash(es)?|agents?)\b|\b
 
 export interface Screen {
   lines: string[]
-  /** The unsent text Orca keeps apart from the lines, without its trailing spaces. */
   draft: string
 }
 

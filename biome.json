@@ -14,6 +14,10 @@
       "!src/panel/ui",
       "!src/panel/ui-css.source.json",
       "!mods/orca/panel/shared.js",
+      "!mods/orca/panel/panel.js",
+      "!mods/orca/panel/panel.css",
+      "!mods/orca/panel/vendor",
+      "!scripts/orca-vendor/orca",
       "!.worktrees"
     ]
   },

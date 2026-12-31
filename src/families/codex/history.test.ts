@@ -1,5 +1,3 @@
-// Codex's Session History reader (spec §3.33): rollout files, the `session_meta` fields it may read, Script Sessions,
-// titles from `session_index.jsonl`; tool output, injected context, reasoning, account ids and instructions stay out.
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { type FakeHome, withFakeHome } from '../../../testing/index.ts'
@@ -97,7 +95,6 @@ async function seed(h: FakeHome) {
       said('assistant', 'output_text', 'All green.', '2026-10-19T08:00:02.000Z'),
     ]),
   )
-  // Only metadata: no Session.
   await h.write('.codex-team/sessions/2026/10/19/rollout-2026-10-19T09-00-00-x.jsonl', jsonl([meta('x', {})]))
   await h.write('.codex-team/sessions/2026/10/19/notes.txt', 'not a rollout')
 }

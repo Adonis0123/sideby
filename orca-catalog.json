@@ -16,9 +16,9 @@
       "categories": ["panels", "commands", "integrations"],
       "releases": [
         {
-          "version": "0.93.0",
-          "commit": "db6f852349b3d193c40156cfc1efb756633d38ca",
-          "contentHash": "06dd57b4dc5f05bc09eee7594c1af021ec2cbc69406ee4c8823d21ddf81e2292",
+          "version": "0.98.0",
+          "commit": "8f182f4013393ee0d7b94b09af71192627134978",
+          "contentHash": "29cc45dffec5021d7f2c5bdc01349beeb4882f56814e75273be1added3393682",
           "execution": "trusted-worker",
           "minimumOrca": "1.4.291",
           "name": "sideby Sessions",
@@ -75,14 +75,14 @@
             "icon": {
               "path": "mods/orca/assets/icon.png",
               "alt": "sideby Sessions",
-              "sha256": "43ebe37f1de82458e3403aba0f16cda74d40486c6dcfc1a520c60ad40b56038f",
+              "sha256": "0031176bc572a8f8667aa7f4d01a949431e2fff141f2054fd6f9a6100eac607a",
               "width": 256,
               "height": 256
             },
             "cover": {
               "path": "mods/orca/assets/cover.webp",
               "alt": "The sideby Sessions sidebar with past sessions of several AI tools, and its Side chat tab answering a question about a running session",
-              "sha256": "21e53e4185df27b01f727c3a4d1669f22798f230a9f4d1d454bf0b94590c98bd",
+              "sha256": "5571e54e2e2d88f4ff67cbfdf7f85566ae19d2f437902ce8e91898c8bd32f9e2",
               "width": 1600,
               "height": 1000
             },
@@ -110,15 +110,15 @@
               },
               {
                 "path": "mods/orca/assets/sidechat.webp",
-                "alt": "The Side chat tab: a question about a running session and its answer, with the session still working",
-                "sha256": "bae4775ca7295c109520e1620c34455961995d3e14753caec823c7ad441e7946",
+                "alt": "The Side chat tab: a question with a skill and a file, and its answer with colored code and a table, while the session keeps working",
+                "sha256": "1bf8e195f98bda5905b1229090319f3e3b6341168699463a06b77c0db45626ac",
                 "width": 2560,
                 "height": 1778
               },
               {
                 "path": "mods/orca/assets/sidechat-dark.webp",
-                "alt": "The Side chat tab: a question about a running session and its answer, with the session still working",
-                "sha256": "f454f470fea25c9217fc4a3864dd250bf75249793906bcaed551c4788f6c9654",
+                "alt": "The Side chat tab: the answer shows each step it took and asks with Allow and Don't allow before it deletes a file",
+                "sha256": "ac1aa6d210f8c0da184b8bc8409ceb7c5c61def508f0dc0b51082795b7b10e8d",
                 "width": 2560,
                 "height": 1778
               }

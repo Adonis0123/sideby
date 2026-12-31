@@ -35,7 +35,6 @@ describe('isSameLogin', () => {
         isSameLogin(m('codex:main', id, k('aaaa')), m('codex:001', { email: 'b@x.dev' }, k('aaaa'))),
         false,
       )
-      // Claude ignores a key: its rule stays email plus organization.
       assert.ok(isSameLogin(m('claude:main', id, k('aaaa')), m('claude:001', id, k('bbbb'))))
     })
     await inCase(

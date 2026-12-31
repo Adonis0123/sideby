@@ -10,7 +10,6 @@ import { deliverOrcaTerminal } from '../orca-terminal.ts'
 import { isCodexDaemon } from './live-sessions.ts'
 
 export const QUEUE_TIMEOUT_MS = 20_000
-/** How long the queue process gets to end after SIGTERM before it is sent SIGKILL. */
 const KILL_GRACE_MS = 2_000
 
 /**
@@ -19,10 +18,6 @@ const KILL_GRACE_MS = 2_000
  */
 export class CodexQueueTimeout extends Error {}
 
-/**
- * Runs `codex <args>` and resolves to its exit code; its output is ignored, as it may hold account details. Rejects
- * with `CodexQueueTimeout` when the process started and did not end within `timeoutMs`, else with a plain Error.
- */
 export function runCodex(
   args: readonly string[],
   env: NodeJS.ProcessEnv,
@@ -35,7 +30,6 @@ export function runCodex(
       started = true
     })
     const timer = setTimeout(() => {
-      // Only this short-lived queue process is ended (by its own pid), never a Codex session.
       child.kill('SIGTERM')
       const pid = child.pid
       setTimeout(() => {
@@ -63,7 +57,6 @@ export async function deliverCodex(req: DeliveryRequest): Promise<Delivery> {
   const family = rt.families.get('codex')
   if (!family)
     return { status: 'paste-needed', note: 'the Codex plugin is not loaded; paste the line into its tab' }
-  // Looked at again right before queueing: the session may have ended, or its process moved on to another one.
   const fresh = await procs.get(pid)
   const stopped: Delivery = {
     status: 'paste-needed',
@@ -76,7 +69,6 @@ export async function deliverCodex(req: DeliveryRequest): Promise<Delivery> {
     // holds the old thread, and `codex queue` to it runs a turn nobody sees (tried with Codex 0.177.4), so only Orca's
     // mailbox, which reaches whatever thread the terminal shows, may deliver; anything else is a paste.
     if (req.targetProcStart === undefined || fresh.startMs !== req.targetProcStart) return stopped
-    // A TUI that runs in-process and moved to another thread holds that thread's rollout itself.
     if (ownFiles.some((f) => /\/rollout-[^/]*\.jsonl$/.test(f))) return stopped
     const transcript = to.transcript
     const daemons = (await procs.list()).filter((p) => isCodexDaemon(p.command))
@@ -107,7 +99,7 @@ export async function deliverCodex(req: DeliveryRequest): Promise<Delivery> {
     )
   } catch (err) {
     if (err instanceof CodexQueueTimeout) {
-      // It may have queued the line already; a paste on top of it could reach the session twice.
+      // WHY: Codex may have queued the line already; a paste on top could reach the session twice.
       const ended = await req.ended()
       return {
         status: 'unknown',

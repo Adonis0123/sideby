@@ -9,7 +9,6 @@ import { createRuntime } from '../runtime.ts'
 import { parseArgs } from './args.ts'
 import { cmdMessages } from './commands.ts'
 
-/** Runs `fn` while another writer puts `next` into `file` right after its first read. */
 async function changedAfterFirstRead<T>(file: string, next: string, fn: () => Promise<T>): Promise<T> {
   const orig = fsp.readFile
   let reads = 0
@@ -43,7 +42,6 @@ describe('messages inbound without --yes', () => {
           ),
         )
         assert.equal(code, 1, out.join(''))
-        // Only the other writer changed the file; sideby wrote no setting and no undo record.
         assert.deepEqual(diffSnapshots(before, await snapshot(h.home)), ['.claude/settings.json'])
         assert.equal(JSON.parse(await fsp.readFile(settings, 'utf8')).crossSessionInbound, 'hold')
         await assert.rejects(fsp.stat(h.path('.local/state/sideby/cross-session-inbound')))

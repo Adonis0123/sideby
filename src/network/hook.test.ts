@@ -1,5 +1,3 @@
-// `sideby network-hook` (spec §3.35): blocks with exit 2 and a reason, lets the Host go on with exit 0, and imports
-// only leaf modules. Requests go through a fake fetcher.
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { mkdir, readdir, readFile, utimes, writeFile } from 'node:fs/promises'
@@ -16,7 +14,6 @@ const sink = () => {
   return { lines, write: (s: string) => lines.push(s) }
 }
 
-/** A clock that moves only when the fake fetcher or the fake sleep says so: nothing really waits. */
 const fakeTime = (start = Date.parse('2026-10-29T00:00:00Z')) => {
   let t = start
   const waits: number[] = []
@@ -28,7 +25,6 @@ const fakeTime = (start = Date.parse('2026-10-29T00:00:00Z')) => {
       waits.push(ms)
       t += ms
     },
-    /** A request that runs out of time, as `fetchTrace` would after `TIMEOUT_MS` (or a little later). */
     timeout: (late = 0) => {
       t += TIMEOUT_MS + late
       throw new Error('timeout')
@@ -42,9 +38,7 @@ const guardFile = (env: { XDG_CONFIG_HOME: string }) =>
 const writeGuard = (env: { XDG_CONFIG_HOME: string }, guard: object, pad = '') =>
   writeFile(guardFile(env), `${JSON.stringify({ version: 1, ...guard })}${pad}`)
 
-/** A session started with Network Guard on, and settings that still say so (tests change them to see the hook follow). */
 const sessionEnv = (dir: string, allow = 'US,JP') => {
-  // Settings, cache and sideby's state are read from here, never from the real HOME.
   const config = join(dir, 'config')
   mkdirSync(join(config, 'network-guard'), { recursive: true })
   writeFileSync(
@@ -370,7 +364,6 @@ describe('network hook', () => {
       await withFakeHome(async (h) => {
         const time = fakeTime()
         let calls = 0
-        // Each timeout fires half a second late: a fifth try after the 8-second wait would end past the budget.
         const fetcher = async () => {
           calls++
           return time.timeout(500)
@@ -389,7 +382,6 @@ describe('network hook', () => {
   })
 })
 
-/** What Claude Code hands a `UserPromptSubmit` hook; every hook of one submit gets the same `prompt_id`. */
 const promptInput = (prompt: string, id = 'prompt-1') =>
   JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt_id: id, prompt })
 const NOTIFICATION =
@@ -436,7 +428,6 @@ describe('network hook: a prompt the Host made itself (spec §3.35)', () => {
             /held back a message.*Answer the user in the language they write in\. The message as it was:/,
           )
           assert.deepEqual(await markers(env[NETWORK_ENV.dir]), [])
-          // Nothing outside sideby's own folders: no Host directory is written.
           assert.deepEqual(
             diffSnapshots(before, await snapshot(h.home)).filter(
               (f) => !f.includes('net') && !f.includes('config'),

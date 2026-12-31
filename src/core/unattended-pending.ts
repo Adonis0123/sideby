@@ -1,11 +1,6 @@
-// Pending Decisions (spec §3.37, ADR-0058): questions the model was not allowed to ask, permission requests nobody was
-// there to answer, and actions it left undone, while Unattended Mode was on. One file each under `<state>/unattended/pending/` (folder 700, files 600), so writes
-// from several sessions never meet. Kept until the user marks one done, deleted 30 days after that. A leaf module
-// (Node built-ins, core/fs-safe.ts and the leaf
-// core/pending-summary.ts and core/pending-urgent.ts): `unattended-hook` writes here.
-//
-// Both folders must be real folders of the user that nobody else can write to (`ownedFolder`); when one is not, nothing
-// is read from or written there. Files are read without following a link.
+// WHY: ADR-0058. One file per decision, so writes from several sessions never meet. A leaf module, since
+// `unattended-hook` writes here. Nothing is read or written unless both folders are the user's own real folders
+// (`ownedFolder`), and no link is followed.
 import { randomBytes } from 'node:crypto'
 import { lstat, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -15,39 +10,18 @@ import { urgentCategory } from './pending-urgent.ts'
 
 export interface PendingDecision {
   id: string
-  /** When it was kept (ISO). */
   at: string
-  /**
-   * question: a question the Host's ask tool was not allowed to show; permission: a permission request Claude Code
-   * would have shown, refused; deferred: `sideby unattended defer`.
-   */
   kind: PendingKind
   family: string
-  /** The Account the session ran as (`SIDEBY_ACCOUNT`). */
   account?: string
   sessionId?: string
   cwd?: string
-  /** The subagent that made the request, when a subagent did (Claude's `agent_id` and `agent_type`). */
   agentId?: string
   agentType?: string
-  /** The question and its options, the tool and what it was to do, or the deferred text; at most 4000 characters. */
   text: string
-  /**
-   * Minutes the question or confirmation was on screen with nobody answering before the session went on without an
-   * answer (Answer Wait, ADR-0077). Absent when it was never shown.
-   */
   waited?: number
-  /** When the user marked it done (ISO). */
   doneAt?: string
-  /**
-   * When the user looked at it as an urgent one and said so (ISO, ADR-0125): it stays open, and no longer counts in
-   * the urgent badge.
-   */
   seenAt?: string
-  /**
-   * The open Pending Decision of the same session kept within the 15 minutes before this one (ADR-0126): what a
-   * `sideby unattended defer` was most likely about. Display only; the other record is never changed.
-   */
   attachTo?: string
 }
 
@@ -56,7 +30,6 @@ export const PENDING_KINDS: readonly PendingKind[] = ['question', 'permission', 
 
 export type PendingInput = Omit<PendingDecision, 'id' | 'at' | 'doneAt' | 'seenAt'>
 
-/** ADR-0126: how close in time two records of one session are to count as one matter (attachTo and cards). */
 export const PENDING_CARD_MS = 15 * 60 * 1000
 
 export const PENDING_TEXT_MAX = 4000
@@ -68,17 +41,14 @@ export const pendingDir = (stateDir: string): string => join(stateDir, 'unattend
 
 const PARTS = ['unattended', 'pending'] as const
 
-/** The pending folder, made (mode 700) when missing; throws `UnsafeFolderError` when a level is not safe to use. */
 async function ensureDir(stateDir: string): Promise<string> {
   return (await ownedFolder(stateDir, PARTS, { create: true, private: true }))!
 }
 
-/** The pending folder when it exists and is safe to read; null otherwise. */
 async function existingDir(stateDir: string): Promise<string | null> {
   return ownedFolder(stateDir, PARTS, { create: false }).catch(() => null)
 }
 
-/** At most `PENDING_TEXT_MAX` characters (whole characters, never half of one), ending in `…` when cut. */
 export function clipPendingText(text: string): string {
   const trimmed = text.trim()
   // WHY: UTF-16 code unit length is always >= code point count, so short strings skip allocating a char array.
@@ -120,8 +90,6 @@ function parse(value: unknown): PendingDecision | undefined {
   }
 }
 
-// WHY: memoize parsed Pending Decision files by (ino, size, mtimeMs) so repeated Panel/CLI polls avoid re-reading and
-// re-parsing hundreds of unchanged JSON files while preserving symlink/size checks via lstat + readSmallFile.
 const PENDING_MEMO_MAX = 1024
 const READ_CONCURRENCY = 32
 const pendingMemo = new Map<string, { sig: string; value: PendingDecision | undefined }>()
@@ -149,7 +117,7 @@ async function readOne(file: string): Promise<PendingDecision | undefined> {
   return value
 }
 
-// WHY: bounded parallel reads prevent 500-file sequential latency while avoiding EMFILE on very large directories.
+// WHY: bounded, since a very large folder read all at once fails with EMFILE.
 async function mapBounded<T, R>(
   items: readonly T[],
   limit: number,
@@ -202,11 +170,6 @@ const validWaited = (v: unknown): v is number =>
 
 const fileOf = (stateDir: string, id: string) => join(pendingDir(stateDir), `${id}.json`)
 
-/**
- * Keeps one Pending Decision and returns it. With `dedupe`, an open one of the same kind, session and text (and both
- * having waited on screen, or neither) is returned instead of a second copy (a model that asks the same question twice
- * leaves one).
- */
 export async function addPendingDecision(
   stateDir: string,
   input: PendingInput,
@@ -221,7 +184,6 @@ export async function addPendingDecision(
         d.kind === input.kind &&
         d.sessionId === input.sessionId &&
         d.text === text &&
-        // One refused at once and one that went on after a wait are two things the user should see.
         Boolean(d.waited) === Boolean(input.waited),
     )
     if (same) return same
@@ -253,10 +215,6 @@ export async function addPendingDecision(
   return decision
 }
 
-/**
- * The id a new record of `sessionId` attaches to (ADR-0126): the newest open one of the same Family and session kept
- * within the last 15 minutes, or undefined. No session, nothing.
- */
 export function attachTarget(
   decisions: readonly PendingDecision[],
   where: { family: string; sessionId?: string },
@@ -274,12 +232,6 @@ export function attachTarget(
   return best?.id
 }
 
-/**
- * Cards (ADR-0126), display only: open records of one session, each kept within 15 minutes of the one before it, or
- * linked by `attachTo`, belong together. Returns each record's card, the id of the card's first record, for cards of
- * two or more; a record alone, a done one, and one with no session are left out. Times are compared as instants, so a
- * chain goes on across midnight.
- */
 export function pendingCards(decisions: readonly PendingDecision[]): Map<string, string> {
   const open = decisions
     .filter((d) => !d.doneAt)
@@ -319,11 +271,7 @@ export function pendingCards(decisions: readonly PendingDecision[]): Map<string,
   return out
 }
 
-/**
- * `sideby unattended defer` (ADR-0126): keeps its own record as before, naming in `attachTo` the open record of the
- * same session it most likely belongs to. Best effort and without a lock: a record kept at the same moment may be
- * missed, and no other record is changed.
- */
+/** WHY: ADR-0126. No lock: a record kept at the same moment may be missed, but no other record is ever changed. */
 export async function deferPendingDecision(
   stateDir: string,
   input: PendingInput,
@@ -335,11 +283,6 @@ export async function deferPendingDecision(
   return addPendingDecision(stateDir, { ...input, ...(target ? { attachTo: target } : {}) }, at)
 }
 
-/**
- * Takes back a Pending Decision the caller has just kept, when what it was about ended while it was being kept (Answer
- * Wait: a person answered meanwhile). Only that exact one: the id it got back, still open and kept at `at`; an older
- * one the dedupe returned is left alone. Best effort.
- */
 export async function withdrawPendingDecision(
   stateDir: string,
   kept: PendingDecision,
@@ -364,10 +307,7 @@ export async function withdrawPendingDecision(
   }))
 }
 
-/**
- * Bounded open Pending Decision counter (`ADR-0094`) for the fast Menu Bar snapshot: never creates directories,
- * never prunes old records, and caps disk reads at `maxScan` valid entries.
- */
+/** WHY: ADR-0094. The Menu Bar's fast path: creates no folder and prunes nothing. */
 export async function countOpenPendingDecisions(
   stateDir: string,
   maxScan = 500,
@@ -386,20 +326,14 @@ export async function countOpenPendingDecisions(
     .filter((id) => ID.test(id))
   const partial = allIds.length > maxScan
   const ids = allIds.slice(0, maxScan)
-  // WHY: bounded parallel reads cut menu bar open-decision counting from hundreds of sequential I/O stalls to one burst.
   const read = await mapBounded(ids, READ_CONCURRENCY, (id) => readOne(join(dir, `${id}.json`)))
   let count = 0
   for (const d of read) if (d && !d.doneAt) count++
   return { count, partial }
 }
 
-/**
- * The Pending Decisions, oldest first: open ones, or with `all` the done ones too. Deletes the files of those done
- * more than 30 days ago.
- */
 export async function listPendingDecisions(
   stateDir: string,
-  /** `prune: false` only reads (a read-only Panel): old done ones are left out but not deleted. */
   opts: { all?: boolean; now?: Date; prune?: boolean } = {},
 ): Promise<PendingDecision[]> {
   const now = (opts.now ?? new Date()).getTime()
@@ -418,7 +352,6 @@ export async function listPendingDecisions(
   return out
 }
 
-/** Opens a Pending Decision marked done again (the Panel's Undo after "Done"); throws when there is no such id. */
 export async function reopenPendingDecision(stateDir: string, id: string): Promise<PendingDecision> {
   const d = (await readAll(stateDir)).find((x) => x.id === id)
   if (!d)
@@ -446,11 +379,6 @@ function urgentItems(ds: readonly PendingDecision[]): PendingSummaryItem[] {
   return out
 }
 
-/**
- * Opens Pending Decisions marked done again, reading the folder once (the Panel's Undo after a bulk "Done", and
- * `sideby unattended pending reopen`). Ids no Pending Decision has, and ones that are open already, are left out:
- * it returns only the ones it opened. When none of the ids is there it throws.
- */
 export async function reopenPendingDecisions(
   stateDir: string,
   ids: readonly string[],
@@ -479,7 +407,6 @@ export async function reopenPendingDecisions(
   return out
 }
 
-/** The open Pending Decision an id names: the whole id, or a start of it that only one has. */
 export async function findPendingDecision(
   stateDir: string,
   id: string,
@@ -491,12 +418,7 @@ export async function findPendingDecision(
   return starts.length === 1 ? starts[0] : undefined
 }
 
-/**
- * Marks Pending Decisions done: one by id (or a unique start of it), every open one with `'all'`, or a list of whole
- * ids read in one go (ADR-0078; ids no Pending Decision has, and ones done already, are left out, so a list returns
- * only the ones this call marked). An id, or a list, that names no Pending Decision throws an Error whose message
- * says how to list them.
- */
+/** WHY: ADR-0078. Returns only the ones this call marked, so an Undo never opens one that was done before. */
 export async function markPendingDone(
   stateDir: string,
   id: string | 'all' | readonly string[],
@@ -517,7 +439,6 @@ export async function markPendingDone(
   if (targets.length) await ensureDir(stateDir)
   const out: PendingDecision[] = []
   for (const d of targets) {
-    // Only the ones this call marks: one done already (elsewhere, a moment ago) is left out, so an Undo never opens it.
     if (d.doneAt) continue
     const done = { ...d, doneAt: at.toISOString() }
     const file = fileOf(stateDir, d.id)
@@ -535,12 +456,6 @@ export async function markPendingDone(
   return out
 }
 
-/**
- * Marks open Pending Decisions seen (ADR-0125), or with `seen: false` not seen again (the Panel's Undo), reading the
- * folder once. A seen one stays open: only the urgent badge stops counting it. Ids no open Pending Decision has, and
- * ones already as asked, are left out, so it returns only the ones it changed; when none of the ids is there it
- * throws.
- */
 export async function markPendingSeen(
   stateDir: string,
   ids: readonly string[],

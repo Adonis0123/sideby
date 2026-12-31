@@ -1,6 +1,3 @@
-// The tab title of a running Host (spec §3.32, config `accountTitle`): `[cc002]` grows into the Session Label once
-// the Account's Live Session for this Host process shows up. Runs only in the `sideby` process that started the
-// Host, never in `statusline-tap` or `handoff-hook`.
 import { basename, join } from 'node:path'
 import { claudeSessionTitle, claudeTranscript } from '../families/claude/live-sessions.ts'
 import { readSessionRecord, recordStart } from '../families/claude/session-files.ts'
@@ -17,29 +14,18 @@ import { orcaWorktreeName } from './orca-terminals.ts'
 import { resolvePaths } from './paths.ts'
 
 export const TITLE_EVERY_MS = 10_000
-/** The first look comes sooner: Claude Code writes its session file as it starts. */
 export const TITLE_FIRST_MS = 3_000
-/** One check gives up after this long, so a slow `ps` or `lsof` never piles up behind the next one. */
 export const TITLE_DEADLINE_MS = 8_000
-/** How long the one question to Orca may take: less than the first look, so the first title is already the final one. */
 export const ORCA_NAME_MS = 2_000
 
 export interface TitleWatchOptions {
   account: Account
-  /** The short name in the title (`SIDEBY_LABEL`), for example `cc002`. */
   accountLabel: string
-  /** The Host process sideby started. */
   pid: number
-  /** Writes one title; called only when it changes. */
   write(title: string): void
   deps?: LiveSessionDeps
   env?: Record<string, string | undefined>
-  /**
-   * Orca, only when the Host runs in an Orca terminal (ADR-0105): asked once, when the watch starts, for the name of
-   * the worktree an orchestrator created for this task.
-   */
   orca?: Pick<OrcaDeps, 'run'>
-  /** Canonical task title carried across an Auto Handoff chain (ADR-0121). */
   handoffTitle?: string
   orcaMs?: number
   everyMs?: number
@@ -47,7 +33,6 @@ export interface TitleWatchOptions {
   deadlineMs?: number
 }
 
-/** Whether `pid` is `root` or runs under it (a Host started through a wrapper script). */
 function under(pid: number, root: number, procs: readonly ProcessInfo[]): boolean {
   const parent = new Map(procs.map((p) => [p.pid, p.ppid]))
   for (let p: number | undefined = pid, n = 0; p !== undefined && n < 64; p = parent.get(p), n++)
@@ -73,7 +58,6 @@ async function sessionTitleMatch(
     env,
     ...(o.deps?.orcaAgents ? { orcaAgents: o.deps.orcaAgents } : {}),
   })
-  // A guess is not tied to a process: it may be another tab's session.
   const mine = raw.find((s) => !s.guessed && s.pid !== undefined && under(s.pid, o.pid, list))
   if (!mine || mine.pid === undefined) return undefined
   const title = pickDisplayTitle({
@@ -92,10 +76,6 @@ async function sessionTitleMatch(
   }
 }
 
-/**
- * The title for the Live Session of the Host process `pid`, or undefined while it has none. `worktreeName` (ADR-0105)
- * takes the place of the Host's own title, except a name the user gave the session.
- */
 export async function sessionTitleOf(
   o: Pick<TitleWatchOptions, 'account' | 'accountLabel' | 'pid' | 'deps' | 'env' | 'handoffTitle'> & {
     worktreeName?: string
@@ -116,10 +96,7 @@ interface ClaudeTitleCache {
   title: string
 }
 
-/**
- * WHY: `spawnHost` already owns the Claude child PID, so reading `<accountDir>/sessions/<pid>.json` by `stat` avoids
- * spawning `ps` over every process on the machine every 10 seconds across every running session.
- */
+/** WHY: by the child's own pid, so no running session spawns `ps` over the whole machine every 10 s. */
 export async function claudeTitleDirect(
   accountDir: string,
   accountLabel: string,
@@ -215,11 +192,7 @@ async function codexStatSnap(
   }
 }
 
-/**
- * WHY: once a Codex session is matched to its PID, checking `session_index.jsonl` and today's rollout folder by
- * `stat` avoids spawning `ps` and `lsof` every 10 s for the lifetime of the session; a new rollout file in today's
- * folder invalidates the cache so `/new` is caught on the next tick.
- */
+/** WHY: `stat` alone, no `ps` or `lsof` every 10 s; a new rollout in today's folder ends the match, as after `/new`. */
 export async function codexTitleDirect(
   accountDir: string,
   accountLabel: string,
@@ -253,10 +226,6 @@ export async function codexTitleDirect(
   }
 }
 
-/**
- * Checks every 10 s and writes the title only when it changes. Each check has a deadline, and the returned function
- * stops the timers and ends a check still running (its `ps` and `lsof`), so nothing keeps sideby alive after the Host.
- */
 export function watchSessionTitle(o: TitleWatchOptions): () => void {
   let last: string | undefined
   let busy = false
@@ -388,7 +357,6 @@ export function watchSessionTitle(o: TitleWatchOptions): () => void {
         o.write(title)
       }
     } catch {
-      // keep the title as it is; the next check tries again
     } finally {
       clearTimeout(deadline)
       if (current === ctl) current = undefined

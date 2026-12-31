@@ -1,0 +1,143 @@
+.c-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-height: 100%;
+  padding: 24px 0;
+  text-align: center;
+  animation: c-in 150ms var(--c-ease);
+}
+
+.c-thread:has(> .c-turns > .c-empty) {
+  padding-block: 0;
+}
+
+.c-turns:has(> .c-empty) {
+  height: 100%;
+}
+
+/* WHY: most of the time the answer is there sooner, and then nothing should flash. */
+.c-load {
+  animation: c-in 150ms 400ms var(--c-ease) both;
+}
+
+.c-empty-mark {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: var(--c-accent);
+  color: var(--orca-accent-foreground, var(--c-text));
+}
+
+.sb-side .state-title {
+  font-weight: 500;
+  color: var(--c-strong);
+}
+
+.c-empty .state-desc,
+.c-choose .state-desc {
+  max-width: 384px;
+  margin: 0;
+  line-height: 16px;
+  text-wrap: balance;
+}
+
+.c-empty > .btn {
+  margin-top: 6px;
+}
+
+.c-empty .setup-cmd {
+  align-self: stretch;
+  max-width: 420px;
+}
+
+.c-examples {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.c-example {
+  max-width: 100%;
+  min-height: 28px;
+  padding: 5px 12px;
+  border: 1px solid var(--sb-border);
+  border-radius: var(--c-r-lg);
+  background: var(--c-bg);
+  color: var(--c-fg);
+  box-shadow: var(--c-shadow);
+  font-size: var(--c-xs);
+  line-height: 16px;
+  cursor: pointer;
+}
+
+:where(html[data-sb-theme="dark"]) .c-example {
+  border-color: var(--sb-input-border);
+  background: color-mix(in srgb, var(--sb-input-border) 30%, transparent);
+}
+
+.c-example:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.c-example:hover:not(:disabled) {
+  background: var(--c-accent);
+  color: var(--orca-accent-foreground, var(--c-text));
+}
+
+.c-choose {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+}
+
+.c-choose > .btn {
+  align-self: flex-start;
+  margin-top: 6px;
+}
+
+.c-choose .c-list {
+  margin-inline: -8px;
+}
+
+.c-newest {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--c-composer-line);
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--orca-popover, var(--c-bg)) 80%, transparent);
+  backdrop-filter: blur(12px);
+  box-shadow:
+    0 1px 3px 0 rgb(0 0 0 / 0.1),
+    0 1px 2px -1px rgb(0 0 0 / 0.1);
+  color: var(--orca-popover-foreground, var(--c-text));
+  cursor: pointer;
+  opacity: 0;
+  visibility: hidden;
+  translate: -50% 4px;
+}
+
+:where(html[data-sb-theme="dark"]) .c-newest {
+  border-color: rgb(255 255 255 / 0.18);
+  background: color-mix(in srgb, var(--orca-secondary, #262626) 95%, transparent);
+}
+
+.c-newest.on {
+  opacity: 1;
+  visibility: visible;
+  translate: -50% 0;
+}

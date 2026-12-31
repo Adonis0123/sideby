@@ -36,7 +36,6 @@ export interface LoadedPlugin {
 }
 
 export interface PluginLoadError {
-  /** Plugin directory, or the plugin name when known. */
   where: string
   message: string
 }
@@ -45,7 +44,6 @@ export interface BuiltinPlugin {
   plugin: Plugin
   version: string
   description: string
-  /** Built-in Plugins that stay off unless the config enables them. */
   defaultEnabled: boolean
 }
 
@@ -54,7 +52,6 @@ export interface LoadResult {
   errors: PluginLoadError[]
   families: Map<string, FamilyDef>
   familyOwner: Map<string, string>
-  /** The first Plugin's Project Categories, and who registered it. */
   categories?: { def: ProjectCategoriesDef; owner: string }
 }
 
@@ -65,15 +62,11 @@ function trustProblem(path: string, st: import('node:fs').Stats): string | null 
   return null
 }
 
-/** Rejects plugin files other users could have written: plugins run with the user's full permissions. */
+// WHY: plugins run with the user's full permissions, so files other users could have written are rejected.
 export async function checkTrusted(path: string): Promise<string | null> {
   return trustProblem(path, await stat(path))
 }
 
-/**
- * checkTrusted for a directory and everything under it, at any depth; symlinks are judged by their
- * targets and each real directory is visited once, so a link cycle cannot loop forever.
- */
 export async function checkTrustedTree(root: string, seen = new Set<string>()): Promise<string | null> {
   let st: import('node:fs').Stats
   try {
@@ -88,17 +81,15 @@ export async function checkTrustedTree(root: string, seen = new Set<string>()): 
   if (seen.has(real)) return null
   seen.add(real)
   const entries = (await readdir(root)).sort()
-  // WHY: check sibling entries in parallel while preserving deterministic first-error ordering across sorted names.
   const results = await Promise.all(entries.map((e) => checkTrustedTree(join(root, e), seen)))
   return results.find((p) => p !== null) ?? null
 }
 
-/** SVG path data only: commands, numbers and separators, so a logo cannot carry markup or script. */
+// WHY: path data only (commands, numbers, separators), so a Plugin's logo cannot carry markup or script.
 const LOGO_PATH_RE = /^[MmLlHhVvCcSsQqTtAaZz0-9eE.,+\-\s]+$/
 const LOGO_COLOR_RE = /^#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/
 export const MAX_LOGO_PATH = 20_000
 
-/** Why a Family logo is unusable, or null when it is fine. The Panel draws it with DOM APIs, never as markup. */
 export function logoProblem(logo: unknown): string | null {
   if (typeof logo !== 'object' || logo === null || Array.isArray(logo)) return 'logo must be an object'
   const { path, color, title, fillRule, gradients } = logo as Record<string, unknown>
@@ -127,7 +118,6 @@ export function logoProblem(logo: unknown): string | null {
 }
 
 const MAX_LOGO_GRADIENTS = 4
-/** A point of a logo wash: two plain numbers near the 24x24 view box, so it reaches markup as nothing else. */
 function isLogoPoint(p: unknown): boolean {
   return (
     Array.isArray(p) &&
@@ -136,12 +126,11 @@ function isLogoPoint(p: unknown): boolean {
   )
 }
 
-// The url reaches `open` and, on WSL, `cmd.exe /c start`, so it holds no character a shell gives meaning to.
+// WHY: the url reaches `open` and, on WSL, `cmd.exe /c start`, so it holds no character a shell gives meaning to.
 const WEBSITE_URL_RE =
   /^https:\/\/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+(?:\/[A-Za-z0-9._~/-]*)?$/
 const WEBSITE_ORIGIN_RE = /^https:\/\/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/
 
-/** Why a Family website is unusable, or null when it is fine. */
 export function websiteProblem(website: unknown): string | null {
   if (typeof website !== 'object' || website === null || Array.isArray(website))
     return 'website must be an object'
@@ -158,7 +147,6 @@ export function websiteProblem(website: unknown): string | null {
   return null
 }
 
-/** Why a Family's `limitReset` is unusable (ADR-0072), or null when it is fine. */
 export function limitResetProblem(limitReset: unknown): string | null {
   if (typeof limitReset !== 'object' || limitReset === null || Array.isArray(limitReset))
     return 'limitReset must be an object'
@@ -170,12 +158,10 @@ export function limitResetProblem(limitReset: unknown): string | null {
   return null
 }
 
-/** Only the known `limitReset` fields. */
 function cleanLimitReset(r: FamilyLimitReset): FamilyLimitReset {
   return { ...(r.use ? { use: r.use } : {}), ...(r.vendorPage ? { vendorPage: r.vendorPage } : {}) }
 }
 
-/** Only the known website fields. */
 function cleanWebsite(website: FamilyWebsite): FamilyWebsite {
   return {
     url: website.url,
@@ -183,7 +169,6 @@ function cleanWebsite(website: FamilyWebsite): FamilyWebsite {
   }
 }
 
-/** Only the known logo fields, so nothing else a Plugin put on the object reaches the Panel. */
 function cleanLogo(logo: FamilyLogo): FamilyLogo {
   return {
     path: logo.path,
@@ -217,8 +202,7 @@ async function register(
 ): Promise<string[]> {
   if (!plugin || typeof plugin.name !== 'string' || typeof plugin.register !== 'function')
     throw new Error(`${source}: default export must be { name, register(api) }`)
-  // Stage everything the Plugin registers; commit only after register() succeeds, so a Plugin that fails
-  // halfway leaves no Family and no hook behind.
+  // WHY: commit only after register() succeeds, so a Plugin that fails halfway leaves no Family or hook behind.
   const stagedFamilies: FamilyDef[] = []
   const stagedHooks: (() => void)[] = []
   const stagedErrors: string[] = []
@@ -241,7 +225,7 @@ async function register(
       }
     },
     family(def: FamilyDef) {
-      // The id becomes part of account refs and shell function names.
+      // WHY: the id becomes part of shell function names.
       if (!/^[a-z][a-z0-9-]{0,31}$/.test(def.id))
         throw new Error(
           `family id "${def.id}" must be lowercase letters, digits or "-", starting with a letter`,
@@ -251,7 +235,6 @@ async function register(
       if (stagedFamilies.some((f) => f.id === def.id)) throw new Error(`family ${def.id} is registered twice`)
       const shape = mainOnlyProblem(def)
       if (shape) throw new Error(`family ${def.id}: ${shape}`)
-      // A bad logo or website costs only that field: the Family still loads.
       let clean: FamilyDef = def
       if (def.logo !== undefined) {
         const problem = logoProblem(def.logo)
@@ -294,7 +277,6 @@ async function register(
     on<E extends HookEvent>(event: E, a: HookFilter | HookHandler<E>, b?: HookHandler<E>) {
       const [filter, handler] = typeof a === 'function' ? [{}, a] : [a, b!]
       if (!Object.hasOwn(HOOK_TIMEOUT_MS, event)) throw new Error(`unknown hook event ${event}`)
-      // Each hook sees its own Plugin's settings; env and args stay shared so mutations reach the Launch.
       const withConfig = ((ctx: { config: Record<string, unknown> }) =>
         handler({ ...ctx, config: settings } as never)) as HookHandler<E>
       stagedHooks.push(() => bus.add(plugin.name, event, filter, withConfig))
@@ -327,9 +309,7 @@ async function candidateDirs(
   let entries: string[] = []
   try {
     entries = (await readdir(userPluginsDir)).sort()
-  } catch {
-    // no user plugins directory
-  }
+  } catch {}
   for (const e of entries) {
     if (e.startsWith('.')) continue
     const p = join(userPluginsDir, e)
@@ -380,7 +360,7 @@ export async function loadPlugins(opts: {
     }
   }
 
-  // WHY: check manifests and trust trees in parallel, then enforce name dedupe before importing and registering in deterministic order.
+  // WHY: checked in parallel, but names are deduplicated and plugins registered in order, so the winner is always the same.
   const dirs = await candidateDirs(opts.config, opts.userPluginsDir, opts.home, result.errors)
   type PreparedPlugin =
     | { kind: 'skip' }
@@ -401,8 +381,7 @@ export async function loadPlugins(opts: {
         const settings = settingsFor(opts.config, manifest.name, manifest)
         if (settings.enabled === false) return { kind: 'skip' }
         const entry = join(dir, manifest.main ?? 'index.ts')
-        // The entry can import any file next to it, so every file in the plugin directory must be trusted,
-        // and the entry itself must be one of those files (`main: "../x.ts"` must not escape the check).
+        // WHY: the entry can import any sibling, so the whole tree must be trusted and `main: "../x.ts"` must not escape.
         const [problem, dirReal, entryReal] = await Promise.all([
           checkTrustedTree(dir),
           realpath(dir).catch(() => null),
@@ -450,11 +429,6 @@ export async function loadPlugins(opts: {
   return result
 }
 
-/**
- * What is wrong with how a FamilyDef says where its Accounts live (ADR-0047, ADR-0090): either `layout.account` with
- * `selectVar` and/or `selectArgs`, or `mainOnly: true` with `selectVar`, `selectArgs`, `selectEnv` and `layout.account`
- * left out. undefined when it is right.
- */
 export function mainOnlyProblem(def: {
   mainOnly?: unknown
   selectVar?: unknown

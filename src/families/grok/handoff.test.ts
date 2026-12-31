@@ -1,5 +1,3 @@
-// Grok Build in a Handoff (spec §3.17): the sandbox decides start and receive, arguments, the hook file setup and
-// the fallback Brief.
 import assert from 'node:assert/strict'
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'

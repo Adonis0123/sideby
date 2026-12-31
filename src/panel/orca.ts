@@ -1,8 +1,3 @@
-// "Go to its Orca tab" on the Sessions page (spec §3.32, ADR-0039). Orca sets `ORCA_TERMINAL_HANDLE` in every
-// terminal it runs, and `orca terminal list --json` lists the handles of its live terminals: a Live Session whose Host
-// process carries a listed handle runs in that tab. A handle that is not listed (Orca restarted, the tab closed) offers
-// nothing. Tried with Orca 1.4.230 on macOS on 2026-10-20. Every Orca call goes through OrcaDeps, without a shell.
-// What the page gets back is one of three fixed sentences: never the command, the handle or anything Orca printed.
 import { spawn } from 'node:child_process'
 import { access, constants, stat } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -12,34 +7,22 @@ import { systemDeps } from '../core/live-sessions-procs.ts'
 import type { Env } from '../types.ts'
 
 export const ORCA_HANDLE_VAR = 'ORCA_TERMINAL_HANDLE'
-/** Where the Orca app keeps its CLI on macOS, for a user who never added `orca` to PATH. */
 export const ORCA_APP_CLI = '/Applications/Orca.app/Contents/Resources/bin/orca'
 
 export interface OrcaDeps {
-  /**
-   * Runs the Orca CLI with these arguments: its exit code and output. Throws only when Orca cannot be run or does not
-   * finish in time.
-   */
   run(args: string[]): Promise<{ exitCode: number; stdout: string }>
-  /** The value of one environment variable of a running process. */
   envVar(pid: number, name: string): Promise<string | undefined>
 }
 
-/** The only texts a failed switch shows, so nothing of the command, the handle or Orca's output reaches the page. */
+// WHY: the page gets only these texts, never the command, the handle or anything Orca printed.
 export const ORCA_MESSAGES = {
   notRunning: 'Orca is not running or did not answer. Open Orca and try again.',
   gone: 'That Orca tab no longer exists. Refresh the list and try again.',
   unconfirmed: 'Orca did not confirm the switch. Look in Orca, then try again.',
 } as const
-/** Orca error codes that mean the terminal is gone (Orca 1.4.230 answers `terminal_handle_stale`). */
 const GONE_CODES = new Set(['terminal_handle_stale', 'terminal_not_found'])
 const MAX_OUTPUT = 8 * 1024 * 1024
 
-/**
- * Runs a program without a shell and always settles: after `timeoutMs` it gets SIGTERM, and SIGKILL `graceMs` later if
- * it is still there. Gives the exit code and stdout; stderr is dropped. Rejects when the program cannot start, does
- * not finish, or prints more than 8 MB.
- */
 export function runBounded(
   file: string,
   args: string[],
@@ -58,7 +41,6 @@ export function runBounded(
       failure ??= why
       child.kill('SIGTERM')
       killTimer ??= setTimeout(() => child.kill('SIGKILL'), graceMs)
-      // The last word: a child that survives even SIGKILL (or never reports its exit) still ends the call.
       setTimeout(() => finish(), graceMs + 500).unref()
     }
     const finish = (exitCode?: number | null) => {
@@ -83,8 +65,6 @@ export function runBounded(
   })
 }
 
-// WHY: short-lived per-env caches inside systemOrca avoid repeated `which`, `orca terminal list` (~250ms) and
-// per-PID `ps eww` spawns within one Orca context while isolating distinct environments (e.g. different HOME/ORCA_*).
 const ORCA_BIN_TTL_MS = 60_000
 const ORCA_BIN_MISSING_TTL_MS = 10_000
 const ORCA_LIST_TTL_MS = 3_000
@@ -143,7 +123,6 @@ function isTerminalListArgs(args: readonly string[]): boolean {
   )
 }
 
-/** The real Orca CLI (`orca` on PATH, else the macOS app's copy) and the real process environment reader. */
 export function systemOrca(env: Env, opts: { timeoutMs?: number } = {}): OrcaDeps {
   const timeoutKey = opts.timeoutMs ?? 5000
   const bin = async (ctx: OrcaContextCache): Promise<string> => {
@@ -202,7 +181,6 @@ export function systemOrca(env: Env, opts: { timeoutMs?: number } = {}): OrcaDep
         ctx.listCache.set(timeoutKey, { at: now, inFlight: pending })
         return pending
       }
-      // WHY: a read changes no terminal, so it does not make the next list start Orca again.
       if (args[1] !== 'read' && args[1] !== 'list') ctx.listCache.clear()
       const resolved = await bin(ctx)
       try {
@@ -228,7 +206,6 @@ export function systemOrca(env: Env, opts: { timeoutMs?: number } = {}): OrcaDep
   }
 }
 
-/** Orca's JSON answer when it is an object that says `ok: true` and the CLI exited 0; else undefined. */
 function confirmed(answer: { exitCode: number; stdout: string }): Record<string, unknown> | undefined {
   try {
     const out: unknown = JSON.parse(answer.stdout)
@@ -239,7 +216,6 @@ function confirmed(answer: { exitCode: number; stdout: string }): Record<string,
   }
 }
 
-/** The handles of the terminals Orca runs now; empty when Orca is missing, not running or answers something else. */
 export async function orcaHandles(deps: OrcaDeps): Promise<Set<string>> {
   try {
     const out = confirmed(await deps.run(['terminal', 'list', '--json', '--limit', '1000']))
@@ -258,11 +234,6 @@ export async function orcaHandles(deps: OrcaDeps): Promise<Set<string>> {
   }
 }
 
-/**
- * The Orca terminal of each Session that runs in one, by Session id. Asks Orca only when some Session has a process
- * id; a Session whose process has no listed handle is left out, and so is an Orca Chat, whose process can carry the
- * handle of a terminal it does not run in (ADR-0130).
- */
 export async function orcaTabs(
   deps: OrcaDeps,
   sessions: readonly { sessionId: string; pid?: number; orcaSessionId?: string }[],
@@ -288,7 +259,6 @@ export async function orcaTabs(
   return out
 }
 
-/** Brings one Orca terminal tab to the front; a refusal throws one of ORCA_MESSAGES and nothing else. */
 export async function switchOrcaTab(deps: OrcaDeps, handle: string): Promise<void> {
   let answer: { exitCode: number; stdout: string }
   try {

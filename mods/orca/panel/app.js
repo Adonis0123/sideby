@@ -27,18 +27,46 @@ const orca = globalThis.orca
 // ADR-0139: the panel speaks Orca's language; only an Orca that does not say it leaves this to the Panel's setting, kept
 // from the last answer so the first frame has it, and then to the system.
 const LANG_KEY = 'sideby.orcaPanel.lang'
-const savedLang = () => {
+const LOCALE_KEY = 'sideby.orcaPanel.locale'
+const LOCALE_MS = 1000
+const readKept = (key) => {
   try {
-    return localStorage.getItem(LANG_KEY) ?? ''
+    return localStorage.getItem(key) ?? ''
   } catch {
     return ''
   }
 }
+const writeKept = (key, value) => {
+  try {
+    localStorage.setItem(key, value)
+  } catch {}
+}
+const savedLang = () => readKept(LANG_KEY)
+/**
+ * WHY: every text is chosen once, and until Orca's first message is in, `orca.locale` is the system's language. That
+ * message also tells the theme, and the answer to any call comes after it, so one of the two says when it is in. Nothing
+ * is drawn before; when it takes too long, the language Orca had last time is the best guess.
+ */
+const orcaSpoke = Promise.withResolvers()
+const listens = orca?.on?.('theme', orcaSpoke.resolve)
+let localeIn = !listens || orca.locale !== globalThis.navigator?.language
+if (localeIn) orcaSpoke.resolve()
+else orca.host.call('editor.readTypography').then(orcaSpoke.resolve, orcaSpoke.resolve)
+const localeCame = orcaSpoke.promise.then(() => {
+  localeIn = true
+  if (listens) writeKept(LOCALE_KEY, orca.locale)
+})
+if (!localeIn) await Promise.race([localeCame, new Promise((r) => setTimeout(r, LOCALE_MS))])
 const isZh = (saved) =>
   (orca?.locale
-    ? panelLang('', '', orca.locale)
+    ? panelLang('', '', (localeIn ? '' : readKept(LOCALE_KEY)) || orca.locale)
     : panelLang(saved, '', globalThis.navigator?.languages?.[0] ?? '')) === 'zh'
 const ZH = isZh(savedLang())
+document.documentElement.lang = ZH ? 'zh-CN' : 'en'
+// WHY: only a kept language may start the page again, or it never ends.
+void localeCame.then(() => {
+  if (listens && readKept(LOCALE_KEY) === orca.locale && isZh(savedLang()) !== ZH) location.reload()
+})
 const PREFS_KEY = 'sideby.orcaPanel.prefs.v2'
 const PAGE_SIZE = 40
 const READER_CLIP = 3000
@@ -51,6 +79,7 @@ const LIVE_HOLD_MS = 5 * 60_000
 const KEPT_PREFS_MS = 800
 const SIDEBY_URL = 'https://github.com/Adonis0123/sideby'
 const INSTALL_COMMAND = 'npm install -g sideby'
+const FIND_KEY = /mac/i.test(globalThis.navigator?.platform ?? '') ? '⌘F' : 'Ctrl+F'
 
 const STR = ZH
   ? {
@@ -100,6 +129,8 @@ const STR = ZH
       since7d: '近 7 天',
       since30d: '近 30 天',
       sinceAll: '全部时间',
+      timeRange: '时间范围',
+      findIn: '在对话中查找',
       grpProject: '按项目',
       grpCategory: '按分类',
       grpDay: '按时间',
@@ -291,6 +322,10 @@ const STR = ZH
       restartConfirm: '确认重启该空闲会话？',
       restartGo: '立即重启',
       tagChat: (b) => `给标签页加上 [${b}]`,
+      rebind: '换个账号打开',
+      rebindTip: '这个 Chat 的账号现在用不了，换一个账号继续',
+      rebound: (b) => `已换成 ${b}，回到 Chat 重新发送消息即可`,
+      rebindFailed: '没能换账号，请点刷新后再试',
       justNow: '刚刚',
       minAgo: (n) => `${n} 分钟前`,
       hAgo: (n) => `${n} 小时前`,
@@ -346,6 +381,8 @@ const STR = ZH
       since7d: '7 days',
       since30d: '30 days',
       sinceAll: 'All time',
+      timeRange: 'Time range',
+      findIn: 'Find in conversation',
       grpProject: 'By project',
       grpCategory: 'By category',
       grpDay: 'By time',
@@ -539,6 +576,10 @@ const STR = ZH
       restartConfirm: 'Restart this idle session?',
       restartGo: 'Restart now',
       tagChat: (b) => `Add [${b}] to tab title`,
+      rebind: 'Use another account',
+      rebindTip: "This Chat's account cannot be used now. Go on with another one.",
+      rebound: (b) => `Now opens with ${b}. Send your message in the Chat again.`,
+      rebindFailed: 'The account was not changed. Press Refresh and try again.',
       justNow: 'just now',
       minAgo: (n) => `${n}m ago`,
       hAgo: (n) => `${n}h ago`,
@@ -1115,6 +1156,8 @@ function loadPrefs(held) {
       /** ADR-0150: ids only: the side chats open as tabs by session, and those whose answer was not looked at yet. */
       sideTabs: sideTabsOf(raw.sideTabs),
       sideWait: Array.isArray(raw.sideWait) ? raw.sideWait.slice(-100) : [],
+      /** ADR-0150: small choices of a side chat's features, by feature; absent until one is made. */
+      sideMore: raw.sideMore && typeof raw.sideMore === 'object' ? raw.sideMore : undefined,
       /** ADR-0153: the AI the New session menu was left on. */
       startAi: typeof raw.startAi === 'string' ? raw.startAi : '',
       /** ADR-0141: which parts of the Skills list are open, by part, and the names used most last time. */
@@ -1191,7 +1234,8 @@ if (!held) {
 }
 const prefs = loadPrefs(held)
 const keepPrefs = () => {
-  void orca.plugin.request('prefs.save', { prefs }).catch(() => {})
+  // WHY: Orca refuses a request in which any value is `undefined`, as an absent setting is here.
+  void orca.plugin.request('prefs.save', { prefs: JSON.parse(JSON.stringify(prefs)) }).catch(() => {})
 }
 function savePrefs() {
   if (!prefsKnown) return
@@ -1241,6 +1285,7 @@ const state = {
   },
   meta: { families: [], accounts: [] },
   liveLoaded: false,
+  liveKnown: false,
   refreshing: false,
   setupTried: false,
 
@@ -1893,7 +1938,8 @@ function buildShell() {
     {
       class: 'f-chip f-menu-btn',
       type: 'button',
-      'aria-label': 'Time range',
+      'aria-label': STR.timeRange,
+      title: STR.timeRange,
       'aria-haspopup': 'listbox',
       'aria-expanded': 'false',
       onclick: (ev) => {
@@ -1911,7 +1957,8 @@ function buildShell() {
     {
       class: 'f-chip f-menu-btn',
       type: 'button',
-      'aria-label': 'Group by',
+      'aria-label': STR.groupBy,
+      title: STR.groupBy,
       'aria-haspopup': 'listbox',
       'aria-expanded': 'false',
       onclick: (ev) => {
@@ -2001,6 +2048,11 @@ function buildShell() {
       ...(state.snapshot.workspacePath ? { cwd: state.snapshot.workspacePath } : {}),
       ...(state.snapshot.workspaceId ? { id: state.snapshot.workspaceId } : {}),
     }),
+    takeChat: (orcaChat) => {
+      const same = JSON.stringify(state.snapshot.orcaChat) === JSON.stringify(orcaChat)
+      state.snapshot.orcaChat = orcaChat
+      return !same
+    },
     kept: () => prefs.startAi,
     keep: (id) => {
       prefs.startAi = id
@@ -2025,15 +2077,26 @@ function buildShell() {
     kept: () => ({
       tabs: prefs.sideTabs,
       wait: prefs.sideWait,
+      more: prefs.sideMore,
     }),
-    keep: ({ tabs, wait }) => {
-      if (JSON.stringify([tabs, wait]) === JSON.stringify([prefs.sideTabs, prefs.sideWait])) return
+    keep: ({ tabs, wait, more }) => {
+      if (
+        JSON.stringify([tabs, wait, more]) ===
+        JSON.stringify([prefs.sideTabs, prefs.sideWait, prefs.sideMore])
+      )
+        return
       prefs.sideTabs = tabs
       prefs.sideWait = wait
+      prefs.sideMore = more
       savePrefs()
     },
     sessions: () => state.snapshot.sessions,
+    // WHY: a list that could not be read says nothing of a session that is not in it.
+    sessionsRead: (well = false) => (well ? state.liveKnown : state.liveLoaded),
     openHistory: () => setMode('history'),
+    openLink: (href) => {
+      if (/^(https?:\/\/|mailto:)/i.test(href)) void orca?.shell?.openExternal?.(href)
+    },
     // ADR-0150, §3.64 item 19: the conversation in the reader can be quoted too.
     reading: (at) => {
       const box = at?.closest('.reader-msgs')
@@ -2887,6 +2950,21 @@ async function doTagChat(tagKey) {
     else toast(`[${res.accountLabel}]`)
   } catch (err) {
     toast(err instanceof Error ? err.message : 'Could not tag Chat.')
+  }
+}
+
+async function doRebindChat(row) {
+  if (state.busyKey) return
+  state.busyKey = `rebind:${row.sessionId}`
+  renderList(true)
+  try {
+    const res = await orca.plugin.request('orca.rebindChat', { sessionId: row.sessionId })
+    toast(res?.ok ? STR.rebound(res.accountLabel) : res?.error || STR.rebindFailed)
+  } catch {
+    toast(STR.rebindFailed)
+  } finally {
+    state.busyKey = null
+    renderList(true)
   }
 }
 
@@ -3752,6 +3830,24 @@ function buildLiveRow(s, words, inProject) {
       ? el('div', { class: `s-said${attention ? '' : ' one-line'}`, title: said.text, text: said.text })
       : null,
     el('div', { class: 's-meta' }, ...metaNodes),
+    s.canRebind
+      ? el(
+          'div',
+          { class: 's-rebind' },
+          el('button', {
+            key: 'rebind',
+            class: 'act-pill act-rebind',
+            type: 'button',
+            disabled: Boolean(state.busyKey?.startsWith('rebind:')),
+            text: STR.rebind,
+            title: STR.rebindTip,
+            onclick: (ev) => {
+              ev.stopPropagation()
+              void doRebindChat(s)
+            },
+          }),
+        )
+      : null,
     chipLine(s),
   )
 }
@@ -4165,7 +4261,11 @@ function projectNodes(list, words) {
     if (folded) continue
     const inProject = g.kind !== 'asleep'
     for (const s of g.rows) nodes.push(buildLiveRow(s, words, inProject))
-    if (!g.asleep.length) continue
+    // ADR-0166: the Chat in front that cannot start keeps its way out in sight.
+    const stuck = g.kind === 'asleep' ? [] : g.asleep.filter((s) => s.canRebind && s.isCurrent)
+    for (const s of stuck) nodes.push(buildLiveRow(s, words, inProject))
+    const asleep = g.asleep.filter((s) => !stuck.includes(s))
+    if (!asleep.length) continue
     const open = g.kind === 'asleep' || !g.rows.length || state.asleepOpen.has(g.key)
     if (g.kind !== 'asleep' && g.rows.length) {
       const more = el(
@@ -4180,12 +4280,12 @@ function projectNodes(list, words) {
           },
         },
         el('span', { class: 'grp-chev' }, svgIcon('chevDown', 11)),
-        STR.nAsleep(g.asleep.length),
+        STR.nAsleep(asleep.length),
       )
       more._key = `asleep:${g.key}`
       nodes.push(more)
     }
-    if (open) for (const s of g.asleep) nodes.push(buildLiveRow(s, words, inProject))
+    if (open) for (const s of asleep) nodes.push(buildLiveRow(s, words, inProject))
   }
   return nodes
 }
@@ -5101,8 +5201,8 @@ function renderReader(scrollToBottom = false) {
             {
               class: `ic-btn${state.readerFindOpen ? ' active' : ''}`,
               type: 'button',
-              title: 'Find (⌘F)',
-              'aria-label': 'Find in conversation',
+              title: `${STR.findIn} (${FIND_KEY})`,
+              'aria-label': STR.findIn,
               onclick: () => {
                 state.readerFindOpen = !state.readerFindOpen
                 renderReader(false)
@@ -5702,6 +5802,7 @@ function drawStartPopover() {
             { class: 'agy-foot' },
             startFreshness(family.observedAt, {
               busy: start.refreshing() === id,
+              spin: start.checking(id),
               tip: START.refreshTip(FAMILY_NAMES[id] ?? family.title),
               run: () => void start.refresh(id),
             }),
@@ -5711,7 +5812,7 @@ function drawStartPopover() {
   )
 }
 
-function startFreshness(at, { busy, tip, run }) {
+function startFreshness(at, { busy, spin, tip, run }) {
   return el(
     'div',
     { class: 'agy-foot-left' },
@@ -5719,7 +5820,7 @@ function startFreshness(at, { busy, tip, run }) {
     el(
       'button',
       {
-        class: `agy-foot-btn${busy ? ' spinning' : ''}`,
+        class: `agy-foot-btn${busy || spin ? ' spinning' : ''}`,
         type: 'button',
         disabled: busy,
         title: tip,
@@ -5983,6 +6084,7 @@ function agyParts() {
     { class: 'agy-foot' },
     startFreshness(oc?.quotaUpdatedAt, {
       busy: state.agyQuotaRefreshing,
+      spin: start.checking('agy'),
       tip: STR.agyRefreshTip,
       run: () => void refreshAgyQuota(),
     }),
@@ -6593,6 +6695,7 @@ function applySnapshot(snapshot, force = false) {
   state.runningIds = running.sort().join()
   rebuildLiveIndex(state.snapshot.sessions)
   state.liveLoaded = true
+  state.liveKnown ||= !snapshot.error
   if (ranThen !== state.runningIds && state.mode === 'history' && !state.historyLoading && !state.keepLoading)
     reloadClosed()
   renderSetup()
@@ -6976,9 +7079,7 @@ async function init() {
         state.meta = res.meta
         const lang = res.meta.language
         if (typeof lang === 'string' && lang !== savedLang()) {
-          try {
-            localStorage.setItem(LANG_KEY, lang)
-          } catch {}
+          writeKept(LANG_KEY, lang)
           // WHY: every text is chosen once, at the start; only a kept setting may start the page again, or it never ends.
           if (savedLang() === lang && isZh(lang) !== ZH) location.reload()
         }
@@ -7013,6 +7114,7 @@ async function init() {
       state.liveLoaded = true
       renderIndexStrip()
       renderList(true)
+      side.sessionsChanged()
     })
 
   // WHY: grouping by the user's own categories is known only once they are read; listing first would draw by time.

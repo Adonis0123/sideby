@@ -1,4 +1,3 @@
-// Round trip: what the status line tap writes is exactly what the Claude Family reads back.
 import assert from 'node:assert/strict'
 import { readFile, symlink } from 'node:fs/promises'
 import { Readable, Writable } from 'node:stream'
@@ -93,7 +92,6 @@ describe('mergeQuotaCache', () => {
     windows: [at(iso, used)],
     ...(sessionId ? { sessionId } : {}),
   })
-  /** Folds readings into a cache the way the status line tap does; null readings leave it unchanged. */
   const fold = (...readings: ReturnType<typeof reading>[]) => {
     let cache: ReturnType<typeof mergeQuotaCache> = null
     let ignored = 0
@@ -129,7 +127,6 @@ describe('mergeQuotaCache', () => {
       mergeQuotaCache(cached, reading(80, '2030-01-01T04:00:00.000Z'))?.windows[0]?.usedPercent,
       80,
     )
-    // A repeat of the same numbers is written, so observedAt moves on.
     assert.deepEqual(
       mergeQuotaCache(cached, reading(96, '2030-01-01T06:00:00.000Z'))?.windows,
       cached.windows,

@@ -10,10 +10,8 @@ import { MARK_INSET, MARK_TILE, markDataUri } from '../src/core/brand-mark.ts'
 export const DEMO_HTML = join(resolve(import.meta.dirname, '..'), 'docs/assets/demo.html')
 const START = '<!-- mark:start -->'
 const END = '<!-- mark:end -->'
-/** The tile in the outro's viewBox (-4 9 72 51.4): a 48-unit square, centred, with the Panel tile's radius. */
 const TILE = { x: 8, y: 10.7, size: 48 }
 
-/** The markup that goes between the markers. */
 export function outroMark(): string {
   const r = (TILE.size * 10) / 40
   const inset = TILE.size * MARK_INSET
@@ -24,7 +22,6 @@ export function outroMark(): string {
   )
 }
 
-/** What demo.html holds between the markers; null without them. */
 export function markBetweenMarkers(html: string): string | null {
   const a = html.indexOf(START)
   const b = html.indexOf(END, a)

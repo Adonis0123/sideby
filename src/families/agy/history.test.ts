@@ -25,10 +25,8 @@ const account = (h: FakeHome): Account => ({
   kind: 'subscription',
 })
 
-/** agy's summary table as agy 1.5.14 creates it (2026-11-23), with fake rows. */
 async function seed(h: FakeHome): Promise<void> {
   await h.mkdir(`${MAIN}/conversations`)
-  // A record file sideby must never open: it is not even a database.
   await h.write(`${MAIN}/conversations/${TOP}.db`, 'NOT_A_DATABASE')
   const db = new DatabaseSync(h.path(`${MAIN}/conversation_summaries.db`))
   db.exec('PRAGMA journal_mode = WAL')

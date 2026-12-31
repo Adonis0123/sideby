@@ -18,7 +18,8 @@ Users running multiple Antigravity CLI (`agy`) subscription accounts (`agy:main`
 1. **Domain separation & Orca native account boundary**:
    - Define **Orca Chat Target** (new-Chat default account: `auto` or a pinned `agy:<name>`) and **Sticky Chat Binding** (durable `ORCA_AGENT_SESSION_ID → account` association) in `CONTEXT.md`.
    - Keep isolation strictly inside sideby's `--app_data_dir` + `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` model (ADR-0090); never read or mutate Orca's managed Antigravity account vault or the OS Keychain.
-   - When Orca has managed Antigravity accounts configured (`orca account list --agent antigravity --json`), surface a conflict notice explaining what each switcher owns, and pause sideby routing when Orca's own managed switcher is actively controlling launches.
+   - When Orca's own managed switcher controls launches (`selectedAccountId` is set in `orca account list --agent antigravity --json`), surface a conflict notice explaining what each switcher owns, and pause sideby routing.
+   - Amended 2026-12-30: a saved account alone is not a conflict. `activeAccountId` only says which saved account matches agy's current login, and Orca 1.4.323 leaves a launch untouched while `selectedAccountId` is null. Treating either one as active refused every bound Chat as soon as one account was saved in Orca.
 
 2. **Opt-in sideby-owned PATH shim (`sideby orca setup|teardown|status`)**:
    - Provide an opt-in standalone executable shim in sideby's own bin directory (`~/.local/share/sideby/shims/agy`), leaving the real `agy` binary untouched in place.
@@ -32,6 +33,7 @@ Users running multiple Antigravity CLI (`agy`) subscription accounts (`agy:main`
    - Terminal `ag` retains its existing spec §3.13 / ADR-0091 contract (`no-quota-data` falls back to `agy:main`).
    - Inside Orca ACP (`agy acp`), never read `stdin` (reserved for ACP JSON-RPC) and never run blocking `/usage` probes on the launch hot path.
    - Existing bound Chats always follow their Sticky Chat Binding. For confirmed new unbound Chats in `auto` mode, rank eligible enabled accounts by `agy.pickGroup` (default `Gemini Models`) using cached quota and local Pick Records, preferring an eligible `agy:main` when no quota cache exists yet (missing or expired-reset caches are not treated as exhausted; `agy:main`'s `unknown` Keychain login state never blocks on its own). Refuse launch with stderr + sidebar recovery actions when a pinned/bound account is disabled (ADR-0095), logged out, expired, or removed, or when all eligible accounts' valid cached quotas are exhausted. (If Orca cannot reliably distinguish new vs restored Chats—marked `UNVERIFIED`—only display `Unconfirmed` and do not auto-pick without a binding.)
+   - Superseded 2026-12-30 by ADR-0166 for a Chat with no binding: it always starts, and its Account is settled by the session request Orca sends. The new-or-old check, the setup snapshot as a gate and the read of Orca's database are gone.
    - One-shot "New Chat as `agy00x`" launch (`sideby orca chat`) is deferred until Orca exposes a public `sessionId` reservation or equivalent request token so concurrent native `+ New Chat` clicks in the same workspace cannot claim the wrong intent.
 
 4. **Sharded Sticky Chat Binding v2 store (`orca-chat/accounts-v2/`)**:

@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "sideby-sessions",
   "name": "sideby Sessions",
-  "version": "0.93.0",
+  "version": "0.98.0",
   "description": "See every Claude Code, Codex, Grok, pi and Antigravity session of all your accounts in one sidebar. Search, read and resume them, ask a question about a running session without interrupting it (Side chat), and click a skill into what you type. Needs the free sideby app.",
   "icon": "assets/icon.png",
   "cover": {
@@ -30,14 +30,14 @@
     },
     {
       "path": "assets/sidechat.webp",
-      "alt": "The Side chat tab: a question about a running session and its answer, with the session still working",
+      "alt": "The Side chat tab: a question with a skill and a file, and its answer with colored code and a table, while the session keeps working",
       "caption": "Ask about a running session without interrupting it",
       "theme": "light"
     },
     {
       "path": "assets/sidechat-dark.webp",
-      "alt": "The Side chat tab: a question about a running session and its answer, with the session still working",
-      "caption": "Ask about a running session without interrupting it",
+      "alt": "The Side chat tab: the answer shows each step it took and asks with Allow and Don't allow before it deletes a file",
+      "caption": "It looks for itself, and asks you when something needs a yes",
       "theme": "dark"
     }
   ],

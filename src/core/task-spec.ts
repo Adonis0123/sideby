@@ -24,13 +24,10 @@ import { isAccountDisabled } from './disabled.ts'
 import { UserError } from './errors.ts'
 import { TERMINALS } from './terminal.ts'
 
-/** The largest Task Spec read from stdin. */
 export const MAX_SPEC_BYTES = 1024 * 1024
 
-/** The Task Spec version this sideby understands; a Portal that sends another one is told to update sideby. */
 export const SPEC_VERSION = 1
 
-/** Why a Task Spec was refused; `spec-version` exits 2 so a Portal can tell "update sideby" apart. */
 export type SpecErrorCode = 'spec-invalid' | 'spec-too-large' | 'spec-version' | 'bad-cwd'
 
 export class SpecError extends UserError {
@@ -58,7 +55,6 @@ const invalid = (message: string) =>
 
 const COMMON = ['specVersion', 'lang', 'account', 'terminal', 'surface', 'remember', 'files']
 
-/** Reads a Task Spec from `input` (stdin), refusing more than MAX_SPEC_BYTES before it is all read. */
 export async function readSpecText(input: AsyncIterable<Buffer | string>): Promise<string> {
   const chunks: Buffer[] = []
   let size = 0
@@ -75,7 +71,6 @@ export async function readSpecText(input: AsyncIterable<Buffer | string>): Promi
   return Buffer.concat(chunks).toString('utf8')
 }
 
-/** Checks a Task Spec's shape. Values are kept as given; `cwd` is checked later against the HOME. */
 export function parseTaskSpec(text: string): TaskSpec {
   let raw: unknown
   try {
@@ -158,10 +153,6 @@ export function parseTaskSpec(text: string): TaskSpec {
   }
 }
 
-/**
- * The folder a Task Spec's prompt starts in: an existing directory inside the HOME, as its real path. Without one,
- * sideby's own task work folder (`"cwd": "engine"` in a Tool's declaration).
- */
 export async function specCwd(rt: Runtime, cwd: string | undefined): Promise<string | undefined> {
   if (cwd === undefined) return undefined
   const bad = (why: string) =>
@@ -188,7 +179,6 @@ function nativeInput(spec: Extract<TaskSpec, { native: unknown }>): AiTaskInput 
   }
 }
 
-/** A Portal's prompt as the Host gets it: keys removed again, then the attachments section at its heading level. */
 function specPrompt(spec: Extract<TaskSpec, { prompt: string }>, attachments: readonly Attachment[]) {
   const cleaned = stripSecrets(spec.prompt)
   const heading = /^(#{1,6} )\S/m.exec(cleaned.text)?.[1] ?? ''
@@ -200,7 +190,6 @@ function specPrompt(spec: Extract<TaskSpec, { prompt: string }>, attachments: re
   }
 }
 
-/** `sideby ask --spec - --print`: the prompt the Host would get, without writing a task or copying a file. */
 export async function previewTaskSpec(rt: Runtime, spec: TaskSpec) {
   if ('native' in spec) {
     const input = nativeInput(spec)
@@ -212,10 +201,8 @@ export async function previewTaskSpec(rt: Runtime, spec: TaskSpec) {
   return { schemaVersion: 1 as const, ...specPrompt(spec, files) }
 }
 
-/** `sideby ask --spec -`: starts the AI Task the spec describes; the result is `startAiTask`'s. */
 export async function startTaskSpec(rt: Runtime, spec: TaskSpec) {
   if ('native' in spec) return startAiTask(rt, nativeInput(spec))
-  // The folder is checked before any attachment is copied.
   const cwd = await specCwd(rt, spec.cwd)
   const taskId = newTaskId()
   const attachments = spec.files ? await copyAttachments(rt.paths, spec.files, taskId) : []
@@ -223,17 +210,10 @@ export async function startTaskSpec(rt: Runtime, spec: TaskSpec) {
   return openPromptTask(rt, spec, { taskId, ...written, attachments, ...(cwd ? { cwd } : {}) })
 }
 
-/**
- * `sideby ask --choices` (ADR-0030): what a Portal's dialog offers before it starts a task. `account` is what an AI
- * Task would pick now (null with `reason` and `detail` when nothing can be picked); `accounts` lists every API
- * Account and Subscription Account, signed-in ones first; `terminals` the supported terminals installed here, with
- * the one a task would open in `terminal`.
- */
 export async function taskChoices(rt: Runtime) {
   const pick = await pickTaskAccount(rt)
   const signedIn: { ref: string; label: string; signedIn: boolean }[] = []
   const api: typeof signedIn = []
-  // `unknown`: the sign-in is in the Keychain, which sideby never reads (agy); offered, since only the Host can tell.
   const unknown: typeof signedIn = []
   const signedOut: typeof signedIn = []
   const dis = rt.disabled()

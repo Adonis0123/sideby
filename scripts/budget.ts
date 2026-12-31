@@ -1,5 +1,5 @@
 // WHY: a ratchet on comment lines, test cases, subprocess starts and long waits in tests, so all only shrink unless a
-// test or subprocess is deliberately justified (AGENTS.md "Tests"). Baseline lives in .budget.json; a total above it
+// test or subprocess is deliberately justified. Baseline lives in .budget.json; a total above it
 // fails `pnpm check`.
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
@@ -10,7 +10,7 @@ const ROOT = resolve(import.meta.dirname, '..')
 const BASELINE = '.budget.json'
 const SCOPE = /^(src|scripts|testing|mods)\/.*\.(ts|js|mjs|sh)$/
 const EXCLUDE =
-  /^(src\/panel\/themes\.ts|src\/panel\/ui-css\.ts|src\/panel\/ui\/.*)$|(^|\/)(fixtures|dist|schemas)\//
+  /^(src\/panel\/themes\.ts|src\/panel\/ui-css\.ts|src\/panel\/ui\/.*|mods\/orca\/panel\/panel\.js|mods\/orca\/panel\/vendor\/.*|scripts\/orca-vendor\/orca\/.*)$|(^|\/)(fixtures|dist|schemas)\//
 const EXEMPT =
   /WHY:|HACK\(|ADR-\d+|biome-ignore|@ts-expect-error|@ts-ignore|eslint-disable|istanbul ignore|c8 ignore/
 const TEST_CALL = /^\s*(?:it|test)(?:\.\w+)?\s*\(/

@@ -1,4 +1,3 @@
-// WHY: ADR-0096 Orca Antigravity Chat PATH shim, login-shell block, conflict detection, and manual `[agy00x]` Chat tagging.
 import { spawn } from 'node:child_process'
 import { access, constants, mkdir, open, readFile, rm } from 'node:fs/promises'
 import { basename, delimiter, dirname, extname, join } from 'node:path'
@@ -183,7 +182,6 @@ function shQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`
 }
 
-/** WHY: POSIX-compatible tagged PATH block prepending the shim dir only once and easily removed byte-for-byte (ADR-0096). */
 export function orcaProfileBlock(home: string, env: Env): string {
   const dir = orcaShimDir(home, env)
   const quoted = shQuote(dir)
@@ -228,11 +226,7 @@ function isGeneratedShimBlock(block: string, home: string, env: Env, allowLegacy
   return legacyOrcaProfileBlocks(home, env).includes(block)
 }
 
-/**
- * WHY: builds the standalone POSIX `/bin/sh` shim at `~/.local/share/sideby/shims/agy` that fast-paths all non-Chat
- * calls and unattributed readiness probes directly to real `agy`, while routing structured Orca ACP Chats through
- * `sideby agy-shim` with fail-closed error handling (ADR-0096).
- */
+/** WHY: ADR-0096. Only structured Orca Chats go through `sideby agy-shim`; every other call reaches the real `agy`. */
 export function orcaShimScript(home: string, env: Env, sidebyArgs: readonly string[]): string {
   const shimDir = orcaShimDir(home, env)
   const fallbackLocalBin = join(home, '.local', 'bin')
@@ -346,7 +340,6 @@ export async function findRealAgyBin(env: Env, home: string): Promise<string | n
     rawSeen.add(dir)
     dirs.push(dir)
   }
-  // WHY: probe executable presence in parallel before calling `realpath`, skipping 20+ PATH dirs without `agy` (ADR-0096).
   const exists = await Promise.all(
     dirs.map((dir) =>
       access(join(dir, 'agy'), constants.X_OK).then(
@@ -397,9 +390,7 @@ function defaultRunCommand(
     const timer = setTimeout(() => {
       try {
         child.kill('SIGTERM')
-      } catch {
-        // ignore
-      }
+      } catch {}
       finish(1)
     }, timeoutMs)
     timer.unref?.()
@@ -443,8 +434,10 @@ export function parseOrcaAntigravityInspect(
       typeof r.activeAccountId === 'string' && r.activeAccountId ? r.activeAccountId : null
     const selectedAccountId =
       typeof r.selectedAccountId === 'string' && r.selectedAccountId ? r.selectedAccountId : null
-    const managedActive = Boolean(activeAccountId || selectedAccountId)
-    const orcaManagedConflict = accounts.length > 0 || managedActive
+    // WHY: `activeAccountId` only names the saved account that matches agy's current login; Orca leaves a
+    // launch untouched until an account is selected (ADR-0096).
+    const managedActive = selectedAccountId !== null
+    const orcaManagedConflict = managedActive
     const chatAgySignedOut = typeof r.chatAgySignedOut === 'boolean' ? r.chatAgySignedOut : null
     const chatUsesAgy = typeof r.chatUsesAgy === 'boolean' ? r.chatUsesAgy : null
     return {
@@ -753,7 +746,6 @@ async function resolveSidebyArgs(env: Env, entryPath?: string): Promise<string[]
   return ['sideby']
 }
 
-/** WHY: zero-subprocess check for whether a sideby-owned Orca shim already exists on disk (ADR-0096). */
 export async function orcaShimInstalled(home: string, env: Env): Promise<boolean> {
   const shimPath = orcaShimPath(home, env)
   const shimSt = await lstatOrNull(shimPath)
@@ -780,7 +772,6 @@ export async function checkOrcaShimStatus(opts: {
   const shimPath = orcaShimPath(home, env)
   const shell = orcaShimShell(env)
   const block = orcaProfileBlock(home, env)
-  // WHY: run independent profile, shim, real-agy, and sideby-path checks concurrently instead of serially (ADR-0096).
   const [profileInfo, shimInfo, realAgyPath, inv] = await Promise.all([
     orcaProfileFile(shell, home, env).then(async (profileFile) => ({
       profileFile,
@@ -816,7 +807,6 @@ export async function checkOrcaShimStatus(opts: {
       const dirs = loginPath.split(delimiter).filter(Boolean)
       const rawShimIdx = dirs.findIndex((d) => d === shimDir || d === shimReal)
       const scanDirs = rawShimIdx >= 0 ? dirs.slice(0, rawShimIdx) : dirs
-      // WHY: probe `agy` executability in parallel before resolving symlinks, avoiding 20+ `realpath` calls per check.
       const hasAgy = await Promise.all(
         scanDirs.map((dir) =>
           access(join(dir, 'agy'), constants.X_OK).then(
@@ -1172,9 +1162,7 @@ export async function tagOrcaChat(
     try {
       const parsed = JSON.parse(res.stdout) as { error?: { message?: string } }
       if (parsed?.error?.message) return { ok: false, error: parsed.error.message }
-    } catch {
-      // fall through
-    }
+    } catch {}
     return { ok: false, error: (res.stderr ?? '').trim() || 'Orca chat rename failed' }
   }
   return { ok: true, title: newTitle }

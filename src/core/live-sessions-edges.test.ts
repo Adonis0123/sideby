@@ -1,6 +1,3 @@
-// Live Sessions where something does not add up (spec §3.32): an environment that cannot be read, a start time that
-// cannot be checked, a prompt that looks like a subcommand, a neighbouring directory, an unreadable session folder,
-// a clipboard program that misbehaves, and a title check that is still running when the Host ends.
 import assert from 'node:assert/strict'
 import { chmod } from 'node:fs/promises'
 import { describe, it } from 'node:test'
@@ -59,7 +56,6 @@ describe('Live Sessions: edge cases from review', () => {
         { only: 'codex' },
         deps([proc(700, 'codex'), proc(701, 'codex')], { 700: {}, 701: 'unreadable' }, { 700: [open] }),
       )
-      // codex:main keeps its own session; process 701 is reported once, not shown as a guess of either Account.
       assert.deepEqual(
         r.sessions.map((s) => [s.account, s.sessionId, s.guessed]),
         [['codex:main', ID3, false]],
@@ -168,7 +164,6 @@ describe('Live Sessions: edge cases from review', () => {
         { only: 'codex:main' },
         deps([proc(700, 'codex')], { 700: {} }, { 700: [next] }),
       )
-      // The open file is outside sessions/, so the Account's newest rollout is shown, as a guess.
       assert.deepEqual(
         r.sessions.map((s) => [s.sessionId, s.guessed]),
         [[ID2, true]],

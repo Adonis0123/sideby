@@ -1,18 +1,15 @@
-// Asks Antigravity CLI for the Main Account's Quota (spec §3.26, ADR-0048): `agy -p /usage --output-format json` runs
-// the `/usage` command with agy's own sign-in and starts no model turn (`num_turns` 0, every token count 0; tried with
-// agy 1.4.4 on 2026-10-21). sideby never reads the sign-in and sends no request of its own.
-//
-// A background check must never open a browser (ADR-0082). When agy cannot refresh its sign-in, `-p` prints a sign-in
-// link, runs `open <link>` (`xdg-open` on Linux), looked up on PATH, and waits 60 s for the sign-in (agy 1.5.14,
-// 2026-11-23). agy has no BROWSER or NO_BROWSER variable; it skips the browser in an SSH session, but then gives no
-// sign that it waits. So the check puts sideby's own `open` first on agy's PATH: it opens nothing and leaves a mark,
-// and sideby stops agy at once and says to sign in again.
+// WHY: `agy -p /usage` starts no model turn (ADR-0048; agy 1.4.4, 2026-10-21). A background check must never open a
+// browser (ADR-0082), but agy 1.5.14 (2026-11-23) runs `open` from PATH when it cannot refresh its sign-in, then waits
+// 60 s; it has no BROWSER variable, and in an SSH session it gives no sign that it waits. So sideby's own `open` comes
+// first on its PATH: it opens nothing and leaves a mark, and sideby stops agy at once.
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { readFile, rm, stat } from 'node:fs/promises'
-import { delimiter, join } from 'node:path'
+import { readdir, readFile, rm, stat } from 'node:fs/promises'
+import { delimiter, dirname, join } from 'node:path'
 import { ownedFolder, writeFileAtomic } from '../../core/fs-safe.ts'
+import { mapLimit } from '../../core/live-sessions-procs.ts'
+import { IN_USE_MS } from '../../core/quota-fetch.ts'
 import type { Account, QuotaFetch, QuotaFetchContext, QuotaResult, QuotaWindow } from '../../types.ts'
 import { AGY_FORCE_FILE_TOKEN_VAR, agySelectArgs } from './layout.ts'
 
@@ -26,23 +23,15 @@ const MAX_SPENT_VERSIONS = 20
 const VERSION_TIMEOUT_MS = 5_000
 const SPENT_DETAIL =
   'Antigravity CLI used a model turn to answer /usage, so sideby stopped asking it for the quota; update it (`agy update`) and sideby asks again once its version changes'
-/** WHY: default primary model group ranked by `sideby next agy`, pick commands, and Panel recommendations (ADR-0091). */
 export const AGY_DEFAULT_PICK_GROUP = 'Gemini Models'
 /** WHY: detect upstream removal of `--app_data_dir` without storing or echoing raw stderr (ADR-0048, ADR-0090). */
 const MAX_ERR_PROBE = 512
 const UNSUPPORTED_APP_DIR = /flag provided but not defined|unknown flag|--app_data_dir|-app_data_dir/i
-/** agy answers in about 6 s; anything far larger than its answer is not one. */
 const MAX_OUTPUT = 256 * 1024
-/** agy's own limit, under sideby's `FETCH_TIMEOUT_MS`, so agy is stopped here and has time to exit. */
 export const AGY_QUOTA_TIMEOUT_MS = 15_000
-/** After SIGTERM, how long agy gets to exit before SIGKILL. */
 const KILL_AFTER_MS = 2_000
-/** How often the check looks for the sign-in mark. */
 const MARK_POLL_MS = 200
-/** Names agy may run to open its sign-in page. */
-// Linux and WSL builds of agy may also try sensible-browser.
 const OPENERS = ['open', 'xdg-open', 'sensible-browser'] as const
-/** Where sideby's `open` leaves its mark; set only for the quota check. */
 const MARK_VAR = 'SIDEBY_AGY_SIGN_IN_MARK'
 const OPENER = `#!/bin/sh
 # sideby's Antigravity CLI quota check (ADR-0082): agy asked to open its sign-in page. Open nothing, keep nothing of
@@ -58,10 +47,6 @@ const WINDOWS: Record<string, { label: string; minutes: number }> = {
   weekly: { label: '7d', minutes: 7 * 24 * 60 },
 }
 
-/**
- * The Quota in agy's JSON answer: one window per bucket, named after its model group, since each limit covers only
- * that group's models. Only group names, windows, percentages and reset times are kept.
- */
 export function agyQuota(answer: unknown, observedAt: string): QuotaResult | null {
   if (typeof answer !== 'object' || answer === null) return null
   const a = answer as { status?: unknown; error?: unknown; command?: { data?: { groups?: unknown } } }
@@ -105,7 +90,6 @@ export function agySpentTurn(answer: unknown): boolean {
   return usage.some((n) => typeof n === 'number' && n > 0)
 }
 
-/** `agy --version`, cut short; null when agy gives none within `VERSION_TIMEOUT_MS`. */
 function agyVersion(env: NodeJS.ProcessEnv, cwd: string): Promise<string | null> {
   return new Promise((resolve) => {
     const child = spawn('agy', ['--version'], { cwd, env, stdio: ['ignore', 'pipe', 'ignore'] })
@@ -129,13 +113,11 @@ function agyVersion(env: NodeJS.ProcessEnv, cwd: string): Promise<string | null>
   })
 }
 
-/** Writes the versions that spent a turn, newest last, keeping at most `MAX_SPENT_VERSIONS`; false when it could not. */
 async function writeSpent(file: string, versions: Set<string>): Promise<boolean> {
   const lines = [...versions].slice(-MAX_SPENT_VERSIONS)
   return writeFileAtomic(file, lines.length ? `${lines.join('\n')}\n` : '', 0o600).catch(() => false)
 }
 
-/** Why agy's answer gave no Quota, and what to do. agy's own words are only matched, never repeated. */
 function errorDetail(account: Account, answer: unknown): string {
   const { status, error } = (answer ?? {}) as { status?: unknown; error?: unknown }
   if (status === 'SUCCESS')
@@ -152,7 +134,6 @@ const needsSignIn = (account: Account): QuotaResult => ({
   loginExpired: true,
 })
 
-/** sideby's folder for the check, with its `open` in `bin`; null when it is not safe to use. */
 async function checkFolder(stateDir: string): Promise<{ dir: string; bin: string } | null> {
   try {
     const dir = await ownedFolder(stateDir, ['quota', 'agy-run'], { create: true })
@@ -160,7 +141,6 @@ async function checkFolder(stateDir: string): Promise<{ dir: string; bin: string
     if (!dir || !bin) return null
     for (const name of OPENERS) {
       const p = join(bin, name)
-      // agy looks openers up on PATH and skips files that are not executable, so the mode matters too.
       const same = (await readFile(p, 'utf8').catch(() => null)) === OPENER
       const mode = (await stat(p).catch(() => null))?.mode
       if (!same || mode === undefined || (mode & 0o777) !== 0o700) await writeFileAtomic(p, OPENER, 0o700)
@@ -178,7 +158,6 @@ export async function fetchAgyQuota(
 ): Promise<QuotaResult> {
   if (ctx.signal.aborted) return failed('the quota check was stopped')
   const folder = await checkFolder(ctx.stateDir)
-  // Without sideby's `open` first on PATH, agy could open a browser: it is not asked.
   if (!folder)
     return failed(
       `sideby's folder ${join(ctx.stateDir, 'quota')} is not safe to use; check its owner and mode`,
@@ -222,7 +201,6 @@ export async function fetchAgyQuota(
   })
   const alive = () => child.exitCode === null && child.signalCode === null
   let killTimer: NodeJS.Timeout | undefined
-  // SIGTERM lets agy print its answer and exit (it does within a second); SIGKILL if it does not.
   const stop = () => {
     if (!alive()) return
     child.kill('SIGTERM')
@@ -268,7 +246,7 @@ export async function fetchAgyQuota(
         ),
       )
       const done = () => {
-        // A process agy started may still hold the output open; let go of it so sideby itself can exit.
+        // WHY: a process agy started may still hold the output open, which would keep sideby from exiting.
         child.stdout?.destroy()
         child.stderr?.destroy()
         const unsupportedFlag =
@@ -313,7 +291,6 @@ export async function fetchAgyQuota(
         resolve(failed(errorDetail(account, answer)))
       }
       child.on('close', done)
-      // A process agy started may keep its output open after agy ended: answer anyway.
       child.on('exit', () => setTimeout(done, 1_000).unref())
     })
   } finally {
@@ -333,26 +310,49 @@ const AGY_ACTIVITY_PATHS = [
 ] as const
 
 /** WHY: agy -p /usage touches only logs/cache; conversation files update only on real turns, giving a zero-cost activity signal (ADR-0092). */
-export async function agyLastActivityAt(account: Pick<Account, 'dir'>): Promise<number | undefined> {
-  const times = await Promise.all(
-    AGY_ACTIVITY_PATHS.map((p) =>
-      stat(join(account.dir, p)).then(
-        (s) => s.mtimeMs,
-        () => Number.NaN,
-      ),
-    ),
-  )
-  const valid = times.filter(Number.isFinite)
-  return valid.length ? Math.max(...valid) : undefined
+export async function agyLastActivityAt(
+  account: Pick<Account, 'dir'> & { isMain?: boolean },
+): Promise<number | undefined> {
+  const own = await newestMtime(AGY_ACTIVITY_PATHS.map((p) => join(account.dir, p)))
+  if (!account.isMain || (own !== undefined && Date.now() - own < IN_USE_MS)) return own
+  const slots = await orcaSlotActivityAt(dirname(dirname(account.dir)))
+  return own === undefined || (slots !== undefined && slots > own) ? slots : own
+}
+
+async function newestMtime(files: readonly string[]): Promise<number | undefined> {
+  let newest: number | undefined
+  await mapLimit(files, 64, async (file) => {
+    const at = (await stat(file).catch(() => null))?.mtimeMs
+    if (at !== undefined && (newest === undefined || at > newest)) newest = at
+  })
+  return newest
+}
+
+/**
+ * WHY: ADR-0164 an Orca Chat of the Main Account keeps its conversation in Orca's own `agy-sessions/<id>`, not in the
+ * Account's folder, so the Account looked idle while its Chats used it up. Only modification times are read.
+ */
+async function orcaSlotActivityAt(home: string): Promise<number | undefined> {
+  const orca =
+    process.platform === 'darwin'
+      ? join(home, 'Library', 'Application Support', 'orca')
+      : process.platform === 'win32'
+        ? join(home, 'AppData', 'Roaming', 'orca')
+        : join(home, '.config', 'orca')
+  const root = join(orca, 'agy-sessions')
+  const slots = await readdir(root).catch(() => [] as string[])
+  return newestMtime(slots.flatMap((id) => AGY_ACTIVITY_PATHS.map((p) => join(root, id, p))))
 }
 
 export const agyQuotaFetch: QuotaFetch = {
-  everyMinutes: 30,
-  jitterMinutes: 15,
+  // WHY: ADR-0164 a 5-hour window went from 59% to used up between two asks 30 to 45 minutes apart.
+  everyMinutes: 15,
+  activeEveryMinutes: 5,
+  jitterMinutes: 5,
   onlyWhenActive: true,
   serialGapMs: 3_000,
   lastActivityAt: agyLastActivityAt,
   summary:
-    'Antigravity CLI asks Google for its quota only after local activity (every 30–45 minutes, one account at a time) or on manual refresh',
+    'Antigravity CLI asks Google for its quota only after local activity (every 5 minutes while the account is in use, one account at a time) or on refresh',
   fetch: fetchAgyQuota,
 }

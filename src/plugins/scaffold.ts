@@ -1,34 +1,22 @@
-// `sideby plugins new` (spec §3.28 "加一个新宿主"): writes a Family Plugin skeleton the loader accepts as it is, with a
-// TODO on every fact the author has to look up in the Host's own docs.
 import { chmod, mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { UserError } from '../core/errors.ts'
 
-/** Same rule the loader applies to a Family id: it becomes part of account refs and shell function names. */
 export const FAMILY_ID_RE = /^[a-z][a-z0-9-]{0,31}$/
 
-/** Marks each line of the skeleton the author still has to fill in; `checkPlugin` reports any that are left. */
 export const TODO_MARK = 'TODO(sideby)'
 
 export interface ScaffoldResult {
-  /** The new plugin directory, `<dir>/<id>`. */
   dir: string
-  /** Every file written, in the order written. */
   files: string[]
 }
 
-/** Why `id` cannot name a Family Plugin, or null when it can. */
 export function pluginIdProblem(id: string): string | null {
   return FAMILY_ID_RE.test(id)
     ? null
     : `"${id}" cannot name a plugin: use lowercase letters, digits or "-", starting with a letter, at most 32 characters (for example "mytool")`
 }
 
-/**
- * Creates `<dir>/<id>/` with `plugin.json`, `index.ts` (an `api.family(def)` skeleton that only imports types from
- * sideby) and `index.test.ts` (a starter on `sideby/testing`). The directory is mode 700 and the files 600, owned by
- * the current user, so the loader's trust checks pass. Refuses a bad id or an existing directory before writing.
- */
 export async function scaffoldPlugin(opts: { id: string; dir: string }): Promise<ScaffoldResult> {
   const problem = pluginIdProblem(opts.id)
   if (problem) throw new UserError(problem, { code: 'plugin-id-invalid' })
@@ -44,7 +32,7 @@ export async function scaffoldPlugin(opts: { id: string; dir: string }): Promise
       )
     throw err
   }
-  // mkdir's mode is narrowed by the umask; set it exactly.
+  // WHY: mkdir's mode is narrowed by the umask; the loader's trust check needs it exact.
   await chmod(dir, 0o700)
   const files: string[] = []
   for (const [name, text] of [

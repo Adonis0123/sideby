@@ -1,6 +1,3 @@
-// Shared by the src/cli/cli-*.test.ts files (spec §5: 1, 2, 3, 11, 12 and the --json contract), which run `sideby`
-// through main() in this process against a fake HOME and fake Host binaries; `sidebySpawn` runs a real child process.
-// Kept out of dist/ by tsconfig.build.json.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { PassThrough, Writable } from 'node:stream'

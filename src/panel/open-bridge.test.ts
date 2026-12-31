@@ -1,6 +1,3 @@
-// The Panel's `open` option and config `editor` (spec §3.30, ADR-0033 amendment): in a Portal that opens files itself,
-// "Open settings.json" asks the server only where the real file is and posts that path to the Portal; on its own, the
-// server opens the file with config `editor`. No test starts a program: every one goes through a fake `exec`.
 import assert from 'node:assert/strict'
 import { readFile, symlink } from 'node:fs/promises'
 import { createServer, request } from 'node:http'

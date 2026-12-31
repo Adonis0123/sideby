@@ -1,0 +1,332 @@
+/*
+ * ADR-0163: the names are those of the parts beside them (`c-`), not `f-tools-`: they were there before the features were.
+ * The sizes and tones are those of Orca Chat's tool rows and approval card (Orca 1.4.323, `components/native-chat/`).
+ */
+.c-steps {
+  margin-top: 8px;
+}
+
+.c-steps[hidden] {
+  display: none;
+}
+
+/* Where no answer stands between them, what follows the steps keeps its distance. */
+.c-steps:not([hidden]) ~ .c-a:empty ~ .c-tail {
+  margin-top: 8px;
+}
+
+/* WHY: the place and the height of the line it follows, so the first step moves nothing. */
+.c-steps-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: var(--c-r-md);
+  background: transparent;
+  color: var(--c-faint);
+  font-size: inherit;
+  line-height: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.c-steps-head > :is(span):first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.c-steps-head:disabled {
+  cursor: default;
+}
+
+.c-steps-head:hover:not(:disabled) {
+  color: var(--c-fg);
+}
+
+.c-steps-head.wait {
+  color: var(--c-fg);
+}
+
+.c-steps-chev {
+  display: grid;
+  flex: none;
+  color: var(--c-hint);
+  transition: transform 160ms var(--c-ease);
+}
+
+[aria-expanded="false"] > .c-steps-chev {
+  transform: rotate(-90deg);
+}
+
+/* WHY: as in Orca Chat a thin line beside the rows says that they belong to the words above. */
+.c-steps-list {
+  margin: 2px 0 0 7px;
+  padding-left: 12px;
+  border-left: 1px solid var(--c-code-line);
+}
+
+.c-step {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: var(--c-r-md);
+  background: transparent;
+  color: var(--c-fg);
+  font-size: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.c-step:hover {
+  color: var(--c-strong);
+}
+
+.c-step > :is(svg) {
+  flex: none;
+  color: var(--c-faint);
+}
+
+.c-step.failed > :is(svg) {
+  color: var(--sb-err);
+  opacity: 0.7;
+}
+
+.c-step-word {
+  flex: none;
+  color: var(--c-faint);
+}
+
+.c-step:hover > .c-step-word {
+  color: var(--c-fg);
+}
+
+.c-step.other > .c-step-word {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.c-step-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.c-step-said {
+  flex: none;
+  color: var(--c-faint);
+  font-size: var(--c-xs);
+}
+
+.c-step.failed > .c-step-said {
+  color: var(--sb-err);
+}
+
+.c-step.denied > .c-step-said {
+  color: var(--sb-warn);
+}
+
+.c-step-now {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--c-fg);
+  animation: sbPulse 1.3s ease-in-out infinite;
+}
+
+.c-step-more {
+  display: grid;
+  gap: 6px;
+  padding: 4px 0 6px 20px;
+}
+
+.c-step-text,
+.c-want-what {
+  max-height: 256px;
+  margin: 0;
+  padding: 8px;
+  overflow: auto;
+  border: 1px solid var(--c-code-line);
+  border-radius: var(--c-r-lg);
+  background: var(--c-code);
+  color: var(--c-code-fg);
+  scrollbar-width: thin;
+  font-family: var(--sb-mono);
+  font-size: var(--c-xs);
+  line-height: 16px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.c-step-text + .c-step-text {
+  color: var(--c-faint);
+}
+
+.c-step-more.note > .c-step-text {
+  font-family: inherit;
+}
+
+/* WHY: the gap above the card is part of its height, so it grows and folds with it. */
+.c-want {
+  display: flow-root;
+}
+
+.c-want:empty {
+  display: none;
+}
+
+.c-want-card {
+  margin-top: 12px;
+  padding: 12px 16px;
+  border: 1px solid var(--sb-border);
+  border-radius: var(--c-r-lg);
+  background: var(--c-composer);
+  box-shadow: var(--c-shadow);
+}
+
+.c-want-card.going {
+  opacity: 0.6;
+  transition: opacity 120ms var(--c-ease);
+}
+
+.c-want-title {
+  font-weight: 600;
+  color: var(--c-strong);
+  overflow-wrap: anywhere;
+}
+
+.c-want-say {
+  margin: 8px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.c-want-what {
+  margin-top: 8px;
+}
+
+.c-want-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.sb-side .c-want-acts > .btn {
+  height: auto;
+  min-height: 28px;
+  padding: 4px 14px;
+  font-size: var(--c-s);
+  font-weight: 500;
+}
+
+.c-want-q + .c-want-q {
+  margin-top: 16px;
+}
+
+.c-options {
+  display: grid;
+  gap: 2px;
+  margin: 4px -8px 0;
+}
+
+.c-option {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 7px 8px 7px 34px;
+  border: none;
+  border-radius: var(--c-r-lg);
+  background: transparent;
+  color: var(--c-fg);
+  font-size: inherit;
+  line-height: var(--c-line-s);
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.c-option::before {
+  content: "";
+  position: absolute;
+  top: 9px;
+  left: 8px;
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--c-faint);
+  border-radius: 50%;
+}
+
+.c-option.many::before {
+  border-radius: 4px;
+}
+
+.c-option-why {
+  display: block;
+  color: var(--c-faint);
+  font-size: var(--c-xs);
+  line-height: 16px;
+}
+
+.c-option:hover {
+  background: color-mix(in srgb, var(--c-text) 5%, transparent);
+}
+
+.c-option[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--c-text) 8%, transparent);
+}
+
+.c-option[aria-pressed="true"]::before {
+  border-color: var(--sb-primary);
+  background: var(--sb-primary-fg);
+  box-shadow: inset 0 0 0 4px var(--sb-primary);
+}
+
+.c-option.many[aria-pressed="true"]::before {
+  background: var(--sb-primary);
+  box-shadow: none;
+}
+
+.c-option.many[aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  top: 12px;
+  left: 14px;
+  width: 4px;
+  height: 8px;
+  border: solid var(--sb-primary-fg);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+
+.c-want-text {
+  width: 100%;
+  height: 32px;
+  margin-top: 8px;
+  padding: 0 10px;
+  border: 1px solid var(--sb-input-border);
+  border-radius: var(--c-r-md);
+  background: transparent;
+  color: var(--c-fg);
+  font: inherit;
+}
+
+.c-want-text::placeholder {
+  color: var(--c-faint);
+}
+
+.c-want-text:focus-visible {
+  outline: 2px solid var(--sb-ring);
+  outline-offset: -1px;
+}

@@ -17,7 +17,6 @@ if (!root || !['normal', 'empty', 'error', 'slow', 'resets', 'duplicate'].includ
 const home = join(root, 'home')
 const bin = join(root, 'bin')
 const MARKER = '.sideby-demo'
-// Only ever delete a directory this script created: refuse anything else that is not empty.
 const existing = await readdir(root).catch(() => [] as string[])
 if (existing.length > 0 && !existing.includes(MARKER)) {
   console.error(`${root} is not empty and was not made by this script; pick a new directory`)
@@ -62,9 +61,6 @@ console.log(JSON.stringify({ type: 'result', is_error: false, num_turns: 0, tota
 `,
   { mode: 0o755 },
 )
-// The official Codex quota protocol, with demo numbers only (ADR-0038). In the `resets` variant it also answers the
-// request that spends a Limit Reset (ADR-0072), keeping what it "spent" in `<dir>/codex-demo.json`, outside every
-// Host directory. `<dir>/codex-consume-mode` chooses the answer: `reset` (default), `nothing`, `none` or `hang`.
 await writeFile(
   join(bin, 'codex'),
   `#!${process.execPath}
@@ -72,7 +68,6 @@ const fs = require('node:fs')
 if (!process.argv.includes('app-server')) { console.log('demo host'); process.exit(0) }
 const team = /codex-team$/.test(process.env.CODEX_HOME || '')
 const resets = ${variant === 'resets'}
-// The \`resets\` variant: the team account's check gets no answer, and the main account holds one Limit Reset.
 if (team && resets) process.exit(1)
 const stateFile = ${JSON.stringify(join(root, 'codex-demo.json'))}
 const modeFile = ${JSON.stringify(join(root, 'codex-consume-mode'))}
@@ -109,7 +104,6 @@ process.stdin.on('data', d => {
     let result
     if (req.method === 'initialize') result = { userAgent: 'demo' }
     else if (req.method === 'account/rateLimitResetCredit/consume') {
-      // \`hang\`: the request is taken and never answered, as when the answer is lost.
       if (mode() === 'hang') continue
       result = { outcome: consume(req.params.idempotencyKey) }
     } else result = answer()
@@ -120,8 +114,6 @@ process.stdin.on('end', () => process.exit(0))
 `,
   { mode: 0o755 },
 )
-// Grok answers sideby's quota check (`grok agent --no-leader stdio`, `_x.ai/billing`, spec §3.26) with fake numbers per
-// account, so the Panel shows Grok quota as it does with the real CLI. Nothing here talks to xAI.
 await writeFile(
   join(bin, 'grok'),
   `#!${process.execPath}
@@ -144,7 +136,6 @@ process.stdin.on('end', () => process.exit(0))
   { mode: 0o755 },
 )
 
-/** A Codex auth.json whose id_token carries fake email and ChatGPT user id claims (no real token, no signature). */
 function codexAuth(email: string, userId: string): string {
   const part = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url')
   const claims = { email, 'https://api.openai.com/auth': { chatgpt_user_id: userId } }
@@ -153,15 +144,10 @@ function codexAuth(email: string, userId: string): string {
   })
 }
 
-// Fake ids that tie the demo accounts to the fake Chrome browser users below (spec §3.24).
 const CLAUDE_MAIN_ID = '00000000-0000-4000-8000-00000000c1a1'
 const CLAUDE_WORK_ID = '00000000-0000-4000-8000-00000000c1a2'
 const CODEX_MAIN_ID = 'user-DemoMain00000001'
 
-/**
- * A Chrome Local Storage `.log` holding the given key names (one WriteBatch, values empty), enough for the reader in
- * core/leveldb-keys.ts. Checksums are left zero; the reader does not check them.
- */
 function chromeLog(origin: string, names: string[]): Buffer {
   const varint = (n: number) => {
     const out: number[] = []
@@ -178,7 +164,6 @@ function chromeLog(origin: string, names: string[]): Buffer {
 }
 
 if (variant !== 'empty') {
-  // Claude: main + a work subscription + a DeepSeek API account.
   await write('.claude/settings.json', '{\n  "model": "opus"\n}\n')
   // ADR-0135: skills for `sideby skills list`: shared ones, one of Claude Code's own, one of Codex's own, one the shop
   // project ships, one only the user calls, and a hint file that covers some of them.
@@ -324,7 +309,6 @@ if (variant !== 'empty') {
     }),
     0o600,
   )
-  // Codex, Grok and pi main accounts.
   await write('.codex/config.toml', 'model = "gpt-5.5"\n')
   await write('.codex/AGENTS.md', '# My rules\n')
   await mkdir(join(home, '.codex/skills'), { recursive: true })
@@ -352,7 +336,6 @@ if (variant !== 'empty') {
     JSON.stringify({ 'https://auth.x.ai::00000000-lab': { email: 'lab@example.com', access_token: 'demo' } }),
     0o600,
   )
-  // Short commands, so the Panel shows them next to the account names as people really use it.
   await rt.addAlias('ccw', 'claude:work')
   await rt.addAlias('ccd', 'claude:deepseek')
   await rt.addAlias('cxt', 'codex:team')
@@ -375,8 +358,6 @@ if (variant !== 'empty') {
   )
   await write('.codex-team/auth.json', codexAuth('team@example.com', 'user-DemoTeam00000002'), 0o600)
 
-  // Chrome with three browser users, for "Open in browser" (spec §3.24). Finding sign-ins stays off, as for a new
-  // user; turn it on in the Panel to see Personal and Work matched.
   const chrome = 'Library/Application Support/Google/Chrome'
   await write(
     `${chrome}/Local State`,
@@ -404,11 +385,9 @@ if (variant !== 'empty') {
     chromeLog('https://claude.ai', [`frame-design-systems:demo-org:${CLAUDE_WORK_ID}`]),
   )
   await writeFile(join(ls('Profile 2'), '000003.log'), chromeLog('https://claude.ai', ['theme']))
-  // A fixable issue for the health section: Grok refuses linked hooks.
   await rm(join(home, '.grok-lab/hooks'), { recursive: true, force: true })
   await symlink(join(home, '.grok/hooks'), join(home, '.grok-lab/hooks'))
 
-  // Usage: Claude session records and Codex rollouts.
   const claudeTurn = (id: string, at: number, input: number, output: number, cache: number) =>
     JSON.stringify({
       type: 'assistant',
@@ -438,7 +417,6 @@ if (variant !== 'empty') {
       claudeTurn('w2', 50 * H, 61_000, 12_000, 7_300_000),
     ].join('\n'),
   )
-  // Context tuning (spec §3.18): one long Claude session that compacted twice, and a Codex rollout that compacted once.
   const tuneRows: string[] = []
   for (let i = 0; i < 400; i++) {
     const at = 3 * H - i * 20_000
@@ -518,8 +496,6 @@ if (variant !== 'empty') {
   await write(`.codex/sessions/${day}/rollout-demo-1.jsonl`, rollout(0.4 * H, 38, 61))
   await write(`.codex-team/sessions/${day}/rollout-demo-2.jsonl`, rollout(3 * H, 12, 27))
 
-  // Session History (spec §3.33): a few past conversations in two projects, one of them in a folder that is gone.
-  // Codex's rollout sits days back, so the quota above still comes from today's files.
   const shop = join(home, 'code/shop')
   await mkdir(join(shop, '.git'), { recursive: true })
   await mkdir(join(shop, 'web'), { recursive: true })
@@ -696,10 +672,6 @@ if (variant !== 'empty') {
     ]),
   )
 
-  // Unattended Mode's Pending Decisions (spec §3.37), grouped by Project on the Unattended page: in `shop` (one session
-  // in the repository, where the user replied later, and one in a worktree that folds into it, where only sideby's and
-  // Claude Code's own notes came after), in `blog` (nobody came back), one kept outside any session, and one in `blog`
-  // marked done half an hour ago, for the done list and its Reopen.
   const checkout = join(home, 'code/shop-worktrees/checkout-fix')
   await mkdir(checkout, { recursive: true })
   await writeFile(join(checkout, '.git'), `gitdir: ${join(shop, '.git/worktrees/checkout-fix')}\n`)
@@ -762,7 +734,6 @@ if (variant !== 'empty') {
         'assistant',
         'Fixed, with a test. The old legacy-cart branch can go.',
       ),
-      // Only notes came after: sideby's own (Claude Code keeps it as meta) and a background task's.
       turn(night.checkout, checkout, 4.9 * H, 'user', 'Stop hook feedback: Nobody is here to answer.', {
         isMeta: true,
         origin: undefined,
@@ -901,7 +872,6 @@ if (variant !== 'empty') {
   for (const dir of ['.local/state/sideby', '.local/state/sideby/unattended', pendingDir])
     await chmod(join(home, dir), 0o700)
 
-  // Claude quota as the status line wrapper would have cached it.
   const cache = (five: number, seven: number, at: number) =>
     JSON.stringify({
       observedAt: iso(-at),
@@ -910,7 +880,6 @@ if (variant !== 'empty') {
         { label: '7d', windowMinutes: 10080, usedPercent: seven, resetsAt: iso(96 * H) },
       ],
     })
-  // `resets`: the team account's last good answer is three hours old, and its Host stopped answering since.
   if (variant === 'resets')
     await write(
       '.local/state/sideby/quota/codex/team.fetched.json',
@@ -1011,7 +980,6 @@ if (variant !== 'empty') {
   }
 
   if (variant === 'error' || variant === 'slow') {
-    // A local plugin Family that fails (error) or answers slowly (slow), to show those Panel states.
     const dir = '.config/sideby/plugins/demo-states'
     await write(`${dir}/plugin.json`, JSON.stringify({ name: 'demo-states', version: '1.0.0' }))
     await write(

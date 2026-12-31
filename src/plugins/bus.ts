@@ -14,7 +14,6 @@ interface Entry<E extends HookEvent> {
   handler: HookHandler<E>
 }
 
-/** Error thrown by a hook, labelled with the Plugin that raised it. */
 export class HookError extends Error {
   readonly plugin: string
   readonly aborted: boolean
@@ -25,7 +24,6 @@ export class HookError extends Error {
   }
 }
 
-/** Thrown by `api.abort()` to stop a Launch or a new Account on purpose. */
 export class HookAbort extends Error {}
 
 export class HookBus {
@@ -46,10 +44,10 @@ export class HookBus {
     return this.entries.get(event)?.length ?? 0
   }
 
-  /**
-   * Runs matching handlers in registration order. Each gets the event's timeout.
-   * Returns per-plugin results; the first failure stops the chain and is thrown as HookError.
-   */
+  has(event: HookEvent, family: string): boolean {
+    return (this.entries.get(event) ?? []).some((e) => !e.filter.family || e.filter.family === family)
+  }
+
   async run<E extends HookEvent>(
     event: E,
     family: string,
@@ -64,7 +62,6 @@ export class HookBus {
     return out
   }
 
-  /** Like `run`, but a failing handler is reported and the others still run (used by Doctor). */
   async runIsolated<E extends HookEvent>(
     event: E,
     family: string,
@@ -90,12 +87,11 @@ export class HookBus {
     const ms = this.timeouts[event]
     let timer: NodeJS.Timeout | undefined
     const timeout = new Promise<never>((_, reject) => {
+      // WHY: not unref'd: a hook stuck on a bare Promise holds no handle, so the process would exit silently.
       timer = setTimeout(
         () => reject(new HookError(e.plugin, `${event} timed out after ${ms / 1000}s`, false)),
         ms,
       )
-      // Kept referenced: a hook stuck on a bare Promise holds no handle, and an unref'd timer would let
-      // the process exit silently mid-operation. `finally` clears it, so it never delays a normal exit.
     })
     try {
       return await Promise.race([Promise.resolve().then(() => e.handler(ctx)), timeout])

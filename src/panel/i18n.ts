@@ -1,7 +1,3 @@
-// Panel text in English and Chinese. Only the page's own words: messages from the server (errors, Findings,
-// next steps) stay as the server wrote them. `{name}` is a placeholder; keys ending in `.one` / `.other` are
-// chosen by count (Chinese uses the same text for both).
-
 export type PanelLang = 'en' | 'zh'
 
 const en = {
@@ -1773,7 +1769,6 @@ const en = {
   'ai.ask.restart': 'Restart my idle Claude sessions so they load the new plugin.',
   'ai.ask.send': 'Tell cc002 to run the tests again and send me the result.',
   'ai.ask.inbound': 'Let my Claude sessions get messages without me approving each one.',
-  // Side chats (spec §3.64, ADR-0150).
   'sc.ask': 'Side chat',
   'sc.askLabel': 'Side chat about {label}, without interrupting it',
   'sc.askBusy': 'Side chat: writing an answer',
@@ -2340,9 +2335,9 @@ const en = {
   'set.g.quota': 'Quota checks',
   'set.g.ai': 'Let AI help',
   'set.quotaChecksHint':
-    'Each tool asks for its own quota, at most every {n} minutes per account; Claude Code every 5 minutes while the account is in use. sideby does not read their sign-ins.',
+    'Each tool asks for its own quota, at most every {n} minutes per account; every 5 minutes while a Claude Code, Codex or Antigravity CLI account is in use. sideby does not read their sign-ins.',
   'set.quotaCheckActive':
-    'Checks only after local use (every {min}–{max} min, one account at a time) or manual refresh.',
+    'Checks only accounts in use on this computer, one at a time, and when you refresh.',
   'set.ahHint': 'When an account is about to run out, the task moves on to another account by itself.',
   'net.title': 'Network check',
   'net.hint':
@@ -4751,7 +4746,6 @@ const zh: Record<MessageKey, string> = {
   'ai.ask.restart': '把空闲的 Claude 会话都重启一下，让新插件生效。',
   'ai.ask.send': '告诉 cc002 再跑一遍测试，把结果发给我。',
   'ai.ask.inbound': '让我的 Claude 会话直接收消息，不用每条都批准。',
-  // Side chats (spec §3.64, ADR-0150).
   'sc.ask': '侧聊',
   'sc.askLabel': '就 {label} 开侧聊，不打断它',
   'sc.askBusy': '侧聊正在回答',
@@ -5287,8 +5281,8 @@ const zh: Record<MessageKey, string> = {
   'set.g.quota': '额度查询',
   'set.g.ai': '让 AI 帮我',
   'set.quotaChecksHint':
-    '各工具自己查询每个账号的额度，最多每 {n} 分钟一次；Claude Code 账号在用时每 5 分钟一次。sideby 不读它们的登录信息。',
-  'set.quotaCheckActive': '仅本机活跃后（每 {min}–{max} 分钟、单账号串行）或手动刷新时查询。',
+    '各工具自己查询每个账号的额度，最多每 {n} 分钟一次；Claude Code、Codex、Antigravity CLI 账号在用时每 5 分钟一次。sideby 不读它们的登录信息。',
+  'set.quotaCheckActive': '只查这台电脑上用过的账号，一次查一个；你点刷新时也会查。',
   'set.ahHint': '账号额度快用完时，任务自己换到另一个账号接着做。',
   'net.title': '网络检查',
   'net.hint': '请求要从你没允许的国家或地区发出时（比如代理断了），拦下 Claude 和 Codex。',

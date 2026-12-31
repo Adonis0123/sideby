@@ -21,18 +21,10 @@ import {
 } from './fs-safe.ts'
 import { takeFileLock } from './lock.ts'
 
-/** The one field of a `projects` entry sideby reads or writes. */
 export const TRUST_FIELD = 'hasTrustDialogAccepted'
 
-/** `.claude.json` holds history and caches; a file larger than this is not read. */
 const MAX_JSON_BYTES = 64 * 1024 * 1024
 
-/**
- * The key a Claude Account's trust is looked up by for one folder, by Claude Code's documented rules
- * (https://code.claude.com/docs/en/permissions): inside a git checkout the main checkout's root (`git`, a linked
- * worktree uses its main checkout's), elsewhere the folder or any parent folder (`folder`). `unclear` when sideby
- * cannot tell from the files alone; then nothing counts as trusted and nothing is written.
- */
 export type TrustRoot =
   | { kind: 'git'; folder: string; path: string }
   | { kind: 'folder'; folder: string; path: string }
@@ -40,12 +32,6 @@ export type TrustRoot =
 
 const realOrNull = (p: string) => realpath(p).catch(() => null)
 
-/**
- * The main checkout root of a linked worktree whose checkout root is `root` (its `.git` is a file), or null when
- * `.git` does not describe one exactly: `gitdir: <common>/worktrees/<name>`, that folder's `gitdir` pointing back at
- * `root/.git`, its `commondir` (or the folder layout) leading to `<common>`, and `<common>` being the `.git` folder of
- * a checkout.
- */
 export async function worktreeMain(root: string): Promise<string | null> {
   const text = await readSmallFile(join(root, '.git'), 4096)
   const m = text === undefined ? null : /^gitdir:[ \t]*(\S.*?)\s*$/m.exec(text.split('\n')[0] ?? '')
@@ -69,12 +55,6 @@ export async function worktreeMain(root: string): Promise<string | null> {
   return main
 }
 
-/**
- * Where trust is looked up for `cwd`, from the files alone: walks up from its real path to the first `.git`. A `.git`
- * folder makes that folder the root; a `.git` file must describe a linked worktree exactly (`worktreeMain`). Anything
- * else (a submodule, a separate git folder, a link, a file sideby cannot read) is `unclear`. Without any `.git`, the
- * folder and its parents count.
- */
 export async function trustRoot(cwd: string): Promise<TrustRoot> {
   const folder = await realOrNull(cwd)
   if (!folder) return { kind: 'unclear', folder: cwd, why: 'the folder cannot be found' }
@@ -102,10 +82,6 @@ export async function trustRoot(cwd: string): Promise<TrustRoot> {
   return { kind: 'folder', folder, path: folder }
 }
 
-/**
- * The keys that make an Account trust the folder, narrowest first: the main checkout root in a git checkout, else the
- * folder and every parent. HOME and a filesystem root never count, as Claude Code does not keep trust for them.
- */
 export async function trustCandidates(root: TrustRoot, home: string): Promise<string[]> {
   if (root.kind === 'unclear') return []
   const homes = new Set([home, (await realOrNull(home)) ?? home])
@@ -116,10 +92,7 @@ export async function trustCandidates(root: TrustRoot, home: string): Promise<st
   return out
 }
 
-/**
- * `file` with every folder above it resolved and its own name kept: the file sideby reads and writes, fixed once, so a
- * folder swapped afterwards cannot move a write (a link at the file itself is still refused when it is opened).
- */
+// WHY: the folders are resolved once, so one swapped afterwards cannot move a write.
 async function realFile(file: string): Promise<string | null> {
   try {
     return join(await realpath(dirname(file)), basename(file))
@@ -129,11 +102,9 @@ async function realFile(file: string): Promise<string | null> {
   }
 }
 
-/** What one Account's `.claude.json` says about trust: the keys it trusts, or why it cannot be read. */
 export type TrustRead =
   { status: 'ok'; keys: Set<string> } | { status: 'missing' } | { status: 'problem'; why: string }
 
-/** The text of `file`, opened without following a link; never quotes the file in an error. */
 async function readNoFollow(
   file: string,
 ): Promise<{ text: string } | { status: 'missing' } | { status: 'problem'; why: string }> {
@@ -146,7 +117,6 @@ async function readNoFollow(
   return { status: 'problem', why: `${file} cannot be read` }
 }
 
-/** Parses `.claude.json` text into an object; the error names the file only, never a slice of it. */
 function parseObject(text: string, file: string): { obj: Json } | { why: string } {
   let parsed: unknown
   try {
@@ -157,7 +127,6 @@ function parseObject(text: string, file: string): { obj: Json } | { why: string 
   return isObj(parsed) ? { obj: parsed } : { why: `${file} is not a JSON object` }
 }
 
-/** The keys of `.claude.json` whose `hasTrustDialogAccepted` is `true`; nothing else of the file is kept. */
 export async function readTrustKeys(file: string): Promise<TrustRead> {
   const read = await readNoFollow(file)
   if (!('text' in read)) return read
@@ -171,27 +140,17 @@ export async function readTrustKeys(file: string): Promise<TrustRead> {
   return { status: 'ok', keys }
 }
 
-/** The narrowest key of `candidates` that `read` trusts, or null. Keys compare as written (a real path). */
 export function trustedKey(read: TrustRead, candidates: readonly string[]): string | null {
   if (read.status !== 'ok') return null
   return candidates.find((k) => read.keys.has(k)) ?? null
 }
 
-/** What the field held before sideby set it: no entry for the key, an entry without it, or `false`. */
 export type TrustBefore = 'no-entry' | 'no-field' | 'false'
 
-/** Internal, for tests: runs between reading the file and writing it, to change it in between. */
 export interface WriteHooks {
   afterRead?: () => Promise<void>
 }
 
-/**
- * Sets `projects[key].hasTrustDialogAccepted` to true in `file`, under the rules of Share Mode `json-key`: never
- * through a link, never in a file that is not a JSON object, a `projects` or an entry that is not an object, or a field
- * that is neither absent nor `false`; only that one field (a new entry is `{ "hasTrustDialogAccepted": true }`), every
- * other key and its order and the file's indentation kept; written atomically (mode 600) only while the file still
- * has the hash it was read with. Never creates the file.
- */
 export async function writeTrust(
   file: string,
   key: string,
@@ -220,7 +179,6 @@ export async function writeTrust(
   if (field !== undefined && field !== false)
     return { ok: false, why: `the trust field for this folder in ${file} is neither true nor false` }
   const before: TrustBefore = entry === undefined ? 'no-entry' : field === undefined ? 'no-field' : 'false'
-  // Spreading keeps every key where it was; a key the object did not have goes last.
   const nextEntry = entry === undefined ? { [TRUST_FIELD]: true } : { ...entry, [TRUST_FIELD]: true }
   const next = { ...obj, projects: { ...(projects ?? {}), [key]: nextEntry } }
   await hooks.afterRead?.()
@@ -232,19 +190,13 @@ export async function writeTrust(
   return { ok: true, before }
 }
 
-/** One carry sideby made, as its record keeps it (sideby's state folder; never a value of `.claude.json`). */
 export interface TrustCarry {
   version: 1
-  /** The Account that got the mark. */
   account: string
-  /** Its `.claude.json`. */
   file: string
-  /** Where that file really was when sideby wrote it: an undo leaves the mark alone once the path leads elsewhere. */
   real: string
-  /** The `projects` key sideby set the field under (a folder path). */
   key: string
   before: TrustBefore
-  /** The Account whose trust was copied. */
   from: string
   at: string
 }
@@ -265,7 +217,6 @@ function isCarry(v: unknown): v is TrustCarry {
   )
 }
 
-/** Every carry sideby recorded, oldest first; a record that cannot be read is left out. */
 export async function readCarries(
   stateDir: string,
 ): Promise<(TrustCarry & { record: string; parked?: true })[]> {
@@ -275,7 +226,6 @@ export async function readCarries(
   const nameSet = new Set(names)
   const items: { name: string; parked: boolean }[] = []
   for (const name of names) {
-    // `<id>.json.undoing` is a record an undo set aside and could not put back: listed, never used to undo.
     const parked = /^[0-9a-f]{32}\.json\.undoing$/.test(name)
     if (!parked && !/^[0-9a-f]{32}\.json$/.test(name)) continue
     if (parked && nameSet.has(name.slice(0, -'.undoing'.length))) continue
@@ -294,7 +244,6 @@ export async function readCarries(
   )
 }
 
-/** One carry record, or null when it is gone or not a record. */
 async function readCarry(record: string): Promise<TrustCarry | null> {
   const text = await readSmallFile(record, 64 * 1024)
   if (text === undefined) return null
@@ -316,10 +265,8 @@ async function recordCarry(stateDir: string, carry: TrustCarry): Promise<void> {
   )
 }
 
-/** How long a carry waits for another sideby change of the same `.claude.json`; mutable for tests only. */
 export const trustLockWait = { timeoutMs: 2_000, pollMs: 50 }
 
-/** Runs `fn` while no other sideby process changes `file` (the lock Claude settings writers use too). */
 async function withFileLock<T>(stateDir: string, file: string, fn: () => Promise<T>): Promise<T | null> {
   const dir = await ownedFolder(stateDir, ['settings-locks'], { create: true })
   if (!dir) return null
@@ -337,28 +284,19 @@ async function withFileLock<T>(stateDir: string, file: string, fn: () => Promise
 }
 
 export interface TrustContext {
-  /** Every Claude Account sideby knows (the Main Account included). */
   accounts: readonly Account[]
-  /** Where each Account keeps `.claude.json` (the Family's own rule). */
   jsonOf: (account: Account) => string
   home: string
   stateDir: string
 }
 
 export type CarryResult =
-  /** The folder has no key trust could be carried by (HOME, a root, or sideby cannot tell). */
   | { status: 'no-root' }
   | { status: 'already' }
-  /** No other Account trusts the folder: nothing to copy, and nothing is created. */
   | { status: 'none' }
   | { status: 'carried'; key: string; from: string; recordProblem?: boolean }
   | { status: 'skipped'; key: string; from: string; why: string }
 
-/**
- * Before `target` starts in `cwd`: when it does not trust the folder and another Claude Account does, copies that
- * Account's matching key into `target`'s `.claude.json` and records the carry. Reads the other Accounts only when the
- * target lacks trust. Never throws for a file it cannot read or write: the answer says why.
- */
 export async function carryTrust(
   ctx: TrustContext,
   target: Account,
@@ -404,27 +342,21 @@ export async function carryTrust(
   }
   if (!pick) return { status: 'none' }
   const { key, from } = pick
-  // The file first, the record after, both under the file's lock: a write that failed leaves no record claiming a
-  // carry, and an undo running meanwhile cannot remove the record of a carry made after it restored the field.
   let recorded = false
   const done = await withFileLock(ctx.stateDir, file, async () => {
     const real = await realFile(file).catch(() => null)
     if (!real) return { ok: false as const, why: `${file} cannot be read` }
-    // Looked at again under the lock: a carry that ran meanwhile already wrote it, and its record stays.
     const now = await readTrustKeys(real)
-    // A file sideby cannot read now is not taken for one without trust: nothing changes, the earlier record stays.
     if (now.status !== 'ok')
       return { ok: false as const, why: now.status === 'missing' ? `${file} is not there` : now.why }
     if (trustedKey(now, [key])) return { ok: true as const, already: true as const }
-    // A record left from an earlier carry of this folder is stale (the mark it wrote is gone, or this carry would not
-    // run): it goes first, so it can never undo with an old `before` if the new record cannot be written. A record
-    // folder sideby cannot check is not taken for an empty one.
     let dir: string | null
     try {
       dir = await carriedDir(ctx.stateDir, false)
     } catch {
       return { ok: false as const, why: "sideby's record folder is not safe to use" }
     }
+    // WHY: a stale record goes before the write, or it could undo with an old `before` if the new one fails.
     if (dir) {
       const cleared = await rm(join(dir, carryName(file, key))).then(
         () => true,
@@ -461,7 +393,6 @@ export async function carryTrust(
   return { status: 'carried', key, from: from.ref, ...(recorded ? {} : { recordProblem: true }) }
 }
 
-/** The one line a Launch prints for a carry, or null when there is nothing to say. `show` shortens a path. */
 export function carryLine(r: CarryResult, target: string, show: (p: string) => string): string | null {
   if (r.status === 'carried')
     return `${target} now trusts ${show(r.key)}, as ${r.from} does (claude.carryTrust; undo: sideby trust undo)${r.recordProblem ? '; sideby could not record it, so undo will not find it' : ''}`
@@ -470,13 +401,10 @@ export function carryLine(r: CarryResult, target: string, show: (p: string) => s
   return null
 }
 
-/** Each Claude Account's trust of one folder, for `sideby trust`: booleans only, never another `projects` key. */
 export interface TrustAccountState {
   ref: string
-  /** Absent when sideby cannot tell (the folder is unclear, or the file cannot be read: `problem`). */
   trusts?: boolean
   problem?: string
-  /** With the setting on, the next Launch of this Account here copies this Account's trust. */
   carryFrom?: string
 }
 
@@ -495,7 +423,6 @@ export async function trustStates(
     const r = reads[i]!
     const own = trusts[i]
     let carryFrom: string | undefined
-    // The same pick a Launch makes: the narrowest key, then the first Account that trusts it.
     for (const key of own === false ? candidates : []) {
       const j = list.findIndex(
         (b, k) => k !== i && ctx.jsonOf(b) !== ctx.jsonOf(a) && trustedKey(reads[k]!, [key]),
@@ -519,7 +446,6 @@ export async function trustStates(
 export type UndoStatus = 'undo' | 'undone' | 'changed' | 'gone' | 'blocked' | 'busy'
 
 export interface UndoItem {
-  /** The carry's record (its file name without `.json`): what a confirmation names to undo only what it showed. */
   id: string
   account: string
   key: string
@@ -529,11 +455,6 @@ export interface UndoItem {
   why?: string
 }
 
-/**
- * Takes back what one carry wrote, only while the field still holds `true` (what sideby wrote): a field that was
- * absent goes again (with the entry, when sideby made it and nothing else was added to it), one that was `false` is
- * `false` again. Every other key is kept. A change of the field since then is the user's (`changed`).
- */
 async function undoOne(
   c: TrustCarry,
   apply: boolean,
@@ -546,7 +467,6 @@ async function undoOne(
       status: 'blocked',
       why: `${c.file} now leads somewhere else than when sideby wrote it, so sideby left it alone`,
     }
-  // From here on only the path sideby wrote: a folder swapped after this check cannot move the write elsewhere.
   const read = await readNoFollow(c.real)
   if (!('text' in read))
     return read.status === 'missing' ? { status: 'gone' } : { status: 'blocked', why: read.why }
@@ -579,16 +499,11 @@ async function undoOne(
     : { status: 'busy', why: `${c.file} changed while sideby was writing it` }
 }
 
-/**
- * `sideby trust undo`: every recorded carry, with what undoing it does (`apply` false) or did. A carry that was undone,
- * or whose field the user changed since or whose file is gone, loses its record; one that is blocked or busy keeps it.
- */
 export async function undoCarries(
   stateDir: string,
   opts: {
     apply: boolean
     hooks?: WriteHooks
-    /** Only these carries, each as shown (`id` and `at`): one made or carried again since is left for another look. */
     only?: readonly { id: string; at: string }[]
   },
 ): Promise<UndoItem[]> {
@@ -603,15 +518,13 @@ export async function undoCarries(
         }
       : opts.apply
         ? ((await withFileLock(stateDir, c.file, async () => {
-            // Read again under the lock: a carry made since the listing replaced this record and is not this one.
             const now = await readCarry(c.record)
             if (!now || now.at !== c.at || now.before !== c.before || now.key !== c.key)
               return {
                 status: 'busy' as const,
                 why: 'sideby carried this trust again meanwhile; run `sideby trust undo` again',
               }
-            // Set the record aside first: when its folder cannot be changed, the mark is not touched either, so no record
-            // that could later take back trust the user gave by hand is left behind a successful undo.
+            // WHY: the record goes first: one left behind could later take back trust the user gave by hand.
             const parked = `${c.record}.undoing`
             try {
               await rename(c.record, parked)
@@ -653,21 +566,14 @@ export async function undoCarries(
   return out
 }
 
-/** What `sideby trust` and the Panel show (spec §3.43). */
 export interface TrustStatus {
-  /** Config `claude.carryTrust`. */
   on: boolean
-  /** The carries sideby recorded and can undo, oldest first. */
   carried: { account: string; key: string; from: string; at: string }[]
-  /** The folder asked about (its real path), only while on. */
   dir?: string
-  /** Where trust is looked up for it, only while on. */
   root?: { kind: TrustRoot['kind']; path?: string; why?: string }
-  /** Each Claude Account's trust of that folder, only while on. */
   accounts?: TrustAccountState[]
 }
 
-/** `sideby trust` (spec §3.43): never reads a `.claude.json` while the setting is off. */
 export async function trustStatus(ctx: TrustContext, on: boolean, cwd?: string): Promise<TrustStatus> {
   const carried = (await readCarries(ctx.stateDir)).map(({ account, key, from, at }) => ({
     account,

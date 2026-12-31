@@ -21,11 +21,8 @@ export type HandoffRuleId =
 
 export interface HandoffRule {
   id: HandoffRuleId
-  /** What the sentence needs; the Panel words it from these. */
   params: Record<string, string | number | boolean | string[]>
-  /** The `handoff` config keys that change it; empty when it is fixed. */
   settings: string[]
-  /** The rule in plain English, for the CLI and `--json` readers. */
   text: string
 }
 
@@ -37,13 +34,11 @@ export interface HandoffRulesView {
    * ADR-0046 they did, now they do not until the user allows it again.
    */
   apiUndecided: boolean
-  /** Where each account's work would go if a Handoff started now (spec §3.17, Q12). */
   takeover: HandoffOverview['takeover']
 }
 
 const list = (xs: readonly string[]) => xs.join(' → ')
 
-/** The rules for `settings`; `titles` names each Family, `families` is every Family in load order. */
 export function handoffRules(
   s: HandoffSettings,
   ctx: { titles: Readonly<Record<string, string>>; families: readonly string[]; apiAccounts: number },
@@ -136,7 +131,6 @@ export function handoffRules(
   return rules
 }
 
-/** The Handoff Rules as they apply on this machine, with where each account's work would go now. */
 export async function handoffRulesView(rt: Runtime, overview?: HandoffOverview): Promise<HandoffRulesView> {
   const s = rt.handoffSettings()
   const apiAccounts = (await rt.accounts()).filter((a) => a.kind === 'api').length
@@ -154,7 +148,6 @@ export async function handoffRulesView(rt: Runtime, overview?: HandoffOverview):
   }
 }
 
-/** Whether to ask a user who had Auto Handoff on before ADR-0046 if API Accounts may still take over. */
 export function apiUndecided(rt: Runtime, apiAccounts: number): boolean {
   return rt.handoffSettings().auto && rt.config.handoff?.api === undefined && apiAccounts > 0
 }

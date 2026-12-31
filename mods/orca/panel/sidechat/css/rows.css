@@ -1,0 +1,115 @@
+.c-acts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-height: 20px;
+  margin: 8px 0 0 -5px;
+}
+
+.c-act {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--c-r-md);
+  background: transparent;
+  color: var(--c-faint);
+  font-size: var(--c-xs);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+/* WHY: the tone Orca gives these marks is enough for a shape (3:1), not for words (4.5:1). */
+.c-act-icon {
+  color: var(--c-hint);
+  justify-content: center;
+  width: 24px;
+  padding: 0;
+}
+
+.c-act:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.c-err-acts .c-act {
+  margin-left: 0;
+}
+
+.c-act:hover:not(:disabled) {
+  background: var(--sb-hover);
+  color: var(--sb-fg);
+}
+
+.c-note {
+  margin: 6px 0 0;
+  font-size: var(--c-xs);
+  line-height: 16px;
+  color: var(--c-faint);
+  overflow-wrap: anywhere;
+}
+
+.c-note.warn {
+  color: var(--sb-warn);
+}
+
+.c-err {
+  margin-top: 16px;
+  padding: 12px;
+  border: 1px solid var(--sb-border);
+  border-radius: var(--c-r-md);
+  background: color-mix(in srgb, var(--orca-muted, var(--c-accent)) 20%, transparent);
+  animation: c-in 150ms var(--c-ease);
+}
+
+.c-err-title {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--sb-err);
+}
+
+.c-err-title > :is(svg) {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.c-err-text {
+  margin-top: 4px;
+  padding-left: 24px;
+  color: var(--c-faint);
+  overflow-wrap: anywhere;
+}
+
+.c-err .setup-cmd {
+  margin-top: 8px;
+}
+
+.c-busy-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 12px;
+}
+
+.c-code {
+  font-family: var(--sb-mono);
+  font-size: 11px;
+}
+
+.c-err-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+  padding-left: 24px;
+}
+
+@keyframes c-in {
+  from {
+    opacity: 0;
+  }
+}

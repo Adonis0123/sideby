@@ -53,3 +53,13 @@ A fork with a picture still reads the prompt cache: 211,024 tokens read, 4,144 w
 ## Revisit when
 
 Antigravity CLI takes pictures in `stream-json`, or `agy acp` was tried with every tool refused.
+
+## Amended 2026-12-30
+
+- **Decision 5**: a file can also be taken by its path inside the project, with `@` (ADR-0165). It is then known by that path.
+- **Decision 6**: a file never sent goes after a day unless a draft that is kept still names it (ADR-0165).
+
+## Amended 2026-12-31
+
+- **Decision 2**: another Account is still chosen alone, without the model and effort the user had chosen: whether it offers that model is not known before its list is read, and a question with a model it does not have fails. When the choice is kept and the model or the thinking level on screen is another one than before, the Orca plugin says which and what it was.
+- **Decision 7**: a question whose answer the user stopped counts as an earlier one once that answer has text.

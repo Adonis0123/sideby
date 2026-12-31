@@ -11,10 +11,8 @@ import { claudePlugin } from './index.ts'
 import { CLAUDE_QUOTA_ARGS, claudeUsageAnswer, resetInstant, usageQuota } from './quota-fetch.ts'
 
 const builtins = [{ plugin: claudePlugin, version: '0.1.0', description: '', defaultEnabled: true }]
-/** Words of the answer's other parts, which must never reach a result, the kept answer or a log. */
 const PRIVATE = ['secret-skill-x1', 'secret-agent-x2', 'secret-mcp-x3', '4073 requests', 'Start fresh']
 
-/** The text of `claude -p /usage` as Claude Code 2.1.314 writes it (2026-10-30), with fake names. */
 const usageText = (session: string, week: string, extra = '') =>
   [
     'You are currently using your subscription to power your Claude Code usage',
@@ -52,7 +50,6 @@ const acct = (name: string, kind: Account['kind'] = 'subscription'): Account => 
   kind,
 })
 
-/** "resets Oct 30 at 8:30pm (UTC)" for `at`, as Claude Code words it. */
 function resetText(at: Date): string {
   const mon = at.toLocaleString('en-US', { month: 'short', timeZone: 'UTC' })
   const h = at.getUTCHours()
@@ -61,7 +58,6 @@ function resetText(at: Date): string {
   return `resets ${mon} ${at.getUTCDate()} at ${time} (UTC)`
 }
 
-/** A fake `claude` that records its start and cwd and answers as `<bin>/claude.answer` holds (`hang`: never). */
 async function fakeClaude(h: FakeHome, body: unknown): Promise<void> {
   await writeFile(join(h.bin, 'claude.answer'), body === 'hang' ? 'hang' : JSON.stringify(body))
   await fakeHost(h, 'claude', {
@@ -84,7 +80,6 @@ const COST_SUMMARY = [
 /** ADR-0071: and with a stored login it could not use, offline or rejected by the server (same version and day). */
 const NO_NUMBERS = 'You are currently using your subscription to power your Claude Code usage'
 
-/** A signed-in main Account and `work`, and an API Account. */
 async function seed(h: FakeHome): Promise<void> {
   const login = JSON.stringify({ oauthAccount: { emailAddress: 'me@example.com' } })
   await h.write('.claude/.claude.json', login, 0o600)
@@ -104,7 +99,6 @@ const live = () => {
 }
 
 describe('Claude quota from /usage (ADR-0063)', () => {
-  // 18:00 in Singapore.
   const NOW = Date.parse('2026-10-30T10:00:00.000Z')
 
   it('reads the session, the week and a named week, each reset at its next occurrence, or nothing rather than a guess', () => {
@@ -142,7 +136,6 @@ describe('Claude quota from /usage (ADR-0063)', () => {
     for (const text of [
       usageText('resets Oct 30 at 8:30pm (Asia/Singapore)', ok).replace('16% used', 'lots used'),
       usageText('resets Oct 30 at 8:30pm (Nowhere/Land)', ok),
-      // Not within the 5 hours of a session window.
       usageText('resets Nov 3 at 8:30pm (Asia/Singapore)', ok),
       usageText('resets Oct 30 at 13pm (Asia/Singapore)', ok),
       usageText('resets soon', ok),
@@ -390,16 +383,13 @@ describe('Claude quota from /usage (ADR-0063)', () => {
       const cwds = (await readFile(join(h.bin, 'claude.cwd'), 'utf8')).trim().split('\n')
       assert.deepEqual([...new Set(cwds)], [join(rt.paths.stateDir, 'quota', 'claude-run')])
       assert.deepEqual(await Promise.all(['.claude', '.claude-work'].map((d) => snapshot(h.path(d)))), before)
-      // Nothing of the answer's other parts is kept anywhere in sideby's state.
       for (const name of await readdir(join(rt.paths.stateDir, 'quota', 'claude'))) {
         const kept = await readFile(join(rt.paths.stateDir, 'quota', 'claude', name), 'utf8')
         for (const p of PRIVATE) assert.ok(!kept.includes(p), `${name}: ${p}`)
       }
-      // The API Account is never asked.
       const api = await rt.quota(await rt.resolve('claude:api'))
       assert.equal(api.status === 'unavailable' && api.reason, 'api-account')
       assert.equal((await readHostLog(h, 'claude')).length, 2)
-      // Asked again only after `everyMinutes`.
       await rt.quota(await rt.resolve('claude:main'))
       assert.equal((await readHostLog(h, 'claude')).length, 2)
     })

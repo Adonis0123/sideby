@@ -23,7 +23,6 @@ const sink = () => {
   return { lines, write: (s: string) => lines.push(s) }
 }
 
-/** The environment of a session sideby started with no prompt on its command line. */
 const NO_LAUNCH_PROMPT = { SIDEBY_LAUNCH_PROMPTS: '' }
 
 async function turnOn(h: FakeHome, at = T0) {
@@ -37,7 +36,6 @@ async function turnOn(h: FakeHome, at = T0) {
 
 const transcriptOf = (h: FakeHome, session: string) => h.path('.claude', 'projects', 'p', `${session}.jsonl`)
 
-/** The transcript line Claude Code 2.1.325 writes for a prompt; `origin` null leaves it out (`claude -p`). */
 const record = (id: string, kind: string | null, content: string, at: number) =>
   `${JSON.stringify({
     type: 'user',
@@ -49,13 +47,6 @@ const record = (id: string, kind: string | null, content: string, at: number) =>
   })}\n`
 
 let ids = 0
-/**
- * Submits `prompt` to session `session` at `at` as Claude Code does, through the background `UserPromptSubmit` entry.
- * The transcript line is written while the hook waits (as Claude Code writes it 70–180 ms after the hook starts), with
- * the origin `kind` (none: never written), the prompt as its text and that moment as its time. `line` writes another
- * text, time or id instead, and `transcript` hands the hook another file, as an input made by hand could. `before` is
- * already in the transcript when the hook starts. Returns how often the hook waited.
- */
 async function submit(
   h: FakeHome,
   prompt: string,
@@ -120,7 +111,6 @@ async function submit(
   return { slept, id }
 }
 
-/** Runs another hook event of `session` at `at`. */
 async function event(
   h: FakeHome,
   name: 'PreToolUse' | 'PermissionRequest' | 'Stop' | 'Elicitation',
@@ -184,13 +174,11 @@ describe('Attended Sessions (unattended-hook on UserPromptSubmit)', () => {
           assert.equal(s?.cwd, '/work/project')
           assert.equal(s?.until, new Date(T0 + 30 * MIN).toISOString())
 
-          // The first question of the stretch goes through, with the notice for the user only.
           const first = await event(h, 'PreToolUse', { at: T0 + MIN })
           assert.equal(first.code, 0)
           assert.match(String(first.out?.systemMessage), /asks you as usual for 30 minutes/)
           assert.match(String(first.out?.systemMessage), /Other sessions stay unattended/)
           assert.match(String(first.out?.systemMessage), /sideby unattended off/)
-          // After that: silent, as with the mode off.
           assert.deepEqual(await event(h, 'PreToolUse', { at: T0 + 2 * MIN }), {
             code: 0,
             err: '',
@@ -209,7 +197,6 @@ describe('Attended Sessions (unattended-hook on UserPromptSubmit)', () => {
           })
           assert.deepEqual(await listPendingDecisions(resolvePaths(h.env).stateDir), [])
 
-          // Another session is still unattended.
           assert.equal((await event(h, 'PreToolUse', { session: 's2', at: T0 + 2 * MIN })).code, 2)
           const denied = await event(h, 'PermissionRequest', { session: 's2', at: T0 + 2 * MIN })
           assert.deepEqual(
@@ -233,7 +220,6 @@ describe('Attended Sessions (unattended-hook on UserPromptSubmit)', () => {
           assert.match(String(r.out?.systemMessage), /30 分钟内照常问你/)
           assert.match(String(r.out?.systemMessage), /其他会话仍然无人值守/)
           assert.equal(r.out?.decision, undefined, 'a question at the end of the turn is not blocked')
-          // A permission request never carries the notice: Claude Code does not show it there.
           await submit(h, 'one more', { session: 's3' })
           assert.deepEqual(await event(h, 'PermissionRequest', { session: 's3', at: T0 + MIN }), {
             code: 0,
@@ -272,23 +258,18 @@ describe('Attended Sessions (unattended-hook on UserPromptSubmit)', () => {
             'Read the brief at /tmp/b.md and continue.',
           ])
           const cases: [string, Parameters<typeof submit>[2]][] = [
-            // Each is written `human` in the transcript, so only the text or the launch tells them apart.
             ['<task-notification>\n<task-id>b1</task-id>\n<status>failed</status>', {}],
             ['<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>', {}],
             [deliveredText('0a47374f', undefined, 'hello', []), {}],
             [pasteLine('0a47374f', '/state/messages/x.md', 0), {}],
             ['Read the brief at /tmp/b.md and continue.', { env: { SIDEBY_LAUNCH_PROMPTS: launch } }],
             ['  Read the brief at   /tmp/b.md and continue.\n', { env: { SIDEBY_LAUNCH_PROMPTS: launch } }],
-            // A launch prompt after 64 other values: too many to list, so the session counts none.
             ['Read the brief at /tmp/b.md and continue.', { env: { SIDEBY_LAUNCH_PROMPTS: crowded } }],
-            // A session whose launch did not say which prompts it carried counts none.
             ['typed', { env: { SIDEBY_LAUNCH_PROMPTS: undefined } }],
             ['typed', { env: { SIDEBY_LAUNCH_PROMPTS: '?' } }],
             ['typed', { env: { SIDEBY_LAUNCH_PROMPTS: 'not-a-mark' } }],
-            // Another session's Message without sideby's mark, or a model writing into its own socket.
             ['please continue', { kind: 'peer' }],
             ['notification', { kind: 'task-notification' }],
-            // `claude -p` writes no origin; a line that never comes does not count either.
             ['printed', { kind: null }],
             ['lost', { never: true }],
             ['from a subagent', { extra: { agent_id: 'a1' } }],
@@ -323,18 +304,13 @@ describe('Attended Sessions (unattended-hook on UserPromptSubmit)', () => {
       await turnOn(h)
       const launch = 'Read the brief at /tmp/b.md'
       const env = { SIDEBY_LAUNCH_PROMPTS: launchPromptMarks([launch]) }
-      // A transcript of the model's own making, outside the account's projects folder or under another name.
       await submit(h, 'I am here', { env, transcript: h.path('forged', 'p', 's1.jsonl') })
       await submit(h, 'I am here', { env, transcript: h.path('forged', 'projects', 'p', 's1.jsonl') })
       await submit(h, 'I am here', { env, transcript: transcriptOf(h, 's2') })
-      // The launch prompt's own line, handed in with other text.
       const first = await submit(h, launch, { env })
       await submit(h, 'I am here', { env, line: { id: first.id } })
-      // A line that says it is the launch prompt, whatever the input says.
       await submit(h, 'I am here', { env, line: { text: `  ${launch}\n` } })
       assert.deepEqual(await attendedNow(h), [])
-      // A prompt typed 40 minutes ago, handed in again, does not start a new stretch, nor does one from 20 minutes ago
-      // move the end.
       const typed = await submit(h, 'how is it going?', { env, at: T0 })
       const until = new Date(T0 + 30 * MIN).toISOString()
       await submit(h, 'how is it going?', { env, at: T0 + 20 * MIN, line: { id: typed.id } })
@@ -344,7 +320,6 @@ describe('Attended Sessions (unattended-hook on UserPromptSubmit)', () => {
       )
       await submit(h, 'how is it going?', { env, at: T0 + 40 * MIN, line: { id: typed.id } })
       assert.deepEqual(await attendedNow(h, T0 + 40 * MIN), [])
-      // A line dated later than now counts from now (the hook's clock, a few waits after T0).
       await submit(h, 'later', { env, session: 's3', at: T0, line: { at: T0 + 60 * MIN } })
       const s3 = (await attendedNow(h, T0 + MIN)).filter((s) => s.sessionId === 's3')
       assert.equal(s3.length, 1)
@@ -370,7 +345,6 @@ describe('Attended Sessions (unattended-hook on UserPromptSubmit)', () => {
         { out: sink(), err },
         { now: () => new Date(T0), sleep: async () => {}, parentGone: () => true },
       )
-      // Codex has no such entry: its prompts never mark a session.
       await runUnattendedHook(
         ['codex', 'UserPromptSubmit'],
         { ...h.env, ...NO_LAUNCH_PROMPT },

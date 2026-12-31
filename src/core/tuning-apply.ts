@@ -1,8 +1,5 @@
-// Applying a Tuning Suggestion: writes one key, `autoCompactWindow`, of an Account's `settings.json` (spec §3.18,
-// ADR-0012). Everything else in the file is kept, nothing but that key is ever read out of it into an output, an
-// error or the undo record, and the write goes through `writeIfUnchanged`. A symlinked `settings.json` (settings
-// shared with the Main Account) is written at the real file it points to, and the plan names every Account that
-// shares it; a link is never created, replaced or retargeted.
+// ADR-0012: only `autoCompactWindow` is ever read out of `settings.json` into an output, an error or the undo record.
+// A symlinked file is written at its real target; the link is never created, replaced or retargeted.
 import { rm, stat } from 'node:fs/promises'
 import type { Account, ReadContext } from '../types.ts'
 import {
@@ -24,21 +21,13 @@ export const MIN_WINDOW = MIN_COMPACT_WINDOW
 export const MAX_WINDOW = MAX_COMPACT_WINDOW
 
 export interface TuneApplyPlan {
-  /** `ready`: will write; `unchanged`: already that value; `blocked`: `reason` says why and what to do. */
   status: 'ready' | 'unchanged' | 'blocked'
-  /** The real file that will be written. */
   file: string
-  /** The Account's `settings.json` is a link to `file`. */
   link: boolean
-  /** Refs of the Accounts whose `settings.json` is `file`, the planned Account first. */
   affected: string[]
-  /** The value in the file now, or null when the key is not there. */
   current: number | null
-  /** The size to set, or null to go back to the default (the key is removed). */
   next: number | null
-  /** The file does not exist yet and will be created. */
   creates: boolean
-  /** Models that save a size of their own (`modelSettings`), which wins over this one for them. */
   overrides: ModelOverride[]
   reason?: string
 }
@@ -50,11 +39,8 @@ export interface ModelOverride {
 
 export interface TuneUndoRecord {
   file: string
-  /** The value before sideby wrote, or null when the key was not there. */
   previous: number | null
-  /** The value written; null when the default was restored (the key removed). */
   applied: number | null
-  /** sideby created the file. */
   created: boolean
   at: string
 }
@@ -68,7 +54,6 @@ function checkValue(value: number | null): void {
     )
 }
 
-/** The sizes models save for themselves under `modelSettings`: only those `autoCompactWindow` numbers are read. */
 function overridesOf(obj: Json): ModelOverride[] {
   const ms = obj.modelSettings
   if (!isObj(ms)) return []
@@ -93,7 +78,6 @@ async function readRecord(ctx: ReadContext, file: string): Promise<TuneUndoRecor
     : null
 }
 
-/** What applying `value` to the Account would do. Writes nothing. */
 export async function planTuneApply(
   account: Account,
   value: number | null,
@@ -148,7 +132,6 @@ export interface TuneChange {
   plan: TuneApplyPlan
 }
 
-/** Plans, and writes only when the plan is `ready`. */
 export async function applyTune(
   account: Account,
   value: number | null,
@@ -170,7 +153,6 @@ export async function applyTune(
     mode = (await stat(plan.file)).mode & 0o777
   }
   const have = typeof obj[TUNE_KEY] === 'number' ? (obj[TUNE_KEY] as number) : null
-  // Applying again over what sideby itself wrote keeps the original value, so one undo goes all the way back.
   const earlier = await readRecord(ctx, plan.file)
   const chained = earlier !== null && (earlier.applied ?? null) === have
   const previous = chained ? earlier.previous : have
@@ -200,7 +182,6 @@ export async function applyTune(
   }
 }
 
-/** What could be undone for the Account: the record, only while the key still holds the value sideby wrote. */
 export async function tuneUndoInfo(account: Account, ctx: ReadContext): Promise<TuneUndoRecord | null> {
   const where = await locate(account)
   if (!where.exists) return null
@@ -211,7 +192,6 @@ export async function tuneUndoInfo(account: Account, ctx: ReadContext): Promise<
   return record
 }
 
-/** Puts the key back as it was, only while it still holds what sideby wrote. */
 export async function undoTune(
   account: Account,
   ctx: ReadContext,
@@ -227,7 +207,6 @@ export async function undoTune(
   if (record.previous === null) delete obj[TUNE_KEY]
   else obj[TUNE_KEY] = record.previous
   if (record.created && Object.keys(obj).length === 0) {
-    // Same care as a write: delete only if the file is still what was read.
     if ((await fileHash(where.file)) !== sha256(read.text))
       return {
         ok: false,
@@ -247,15 +226,10 @@ export async function undoTune(
   return { ok: true, message: 'Undone. New sessions go back to the previous setting.' }
 }
 
-/** The real file an Account's setting lives in (canonical, so Accounts sharing it get the same answer). */
 export async function settingsFileOf(account: Account): Promise<string> {
   return (await locate(account)).file
 }
 
-/**
- * The size in the Account's settings file now (null: the default) and the sizes models save for themselves. Reads
- * only those `autoCompactWindow` numbers.
- */
 export async function readTuneSettings(
   account: Account,
 ): Promise<{ current: number | null; overrides: ModelOverride[] }> {

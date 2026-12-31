@@ -131,6 +131,8 @@ export const docRules: Rule[] = [
     find: () =>
       under(/^(src|docs|skills|testing|scripts|mods|README|CONTEXT|AGENTS|CONTRIBUTING|llms)/)
         .filter((f) => /\.(ts|js|mjs|md|json|txt)$/.test(f))
+        // WHY: a licence names its authors as they wrote it, and it has to stay as it is.
+        .filter((f) => !f.startsWith('mods/orca/panel/vendor/'))
         .flatMap((f) =>
           [...read(f).matchAll(/\b[\w.+-]+@([\w-]+\.(?:com|dev|io|net|org|cn))\b/gi)]
             .filter((m) => !/^(example\.|users\.noreply|x\.dev$|work\.dev$)/i.test(m[1] ?? ''))

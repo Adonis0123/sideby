@@ -19,11 +19,9 @@ import {
 const SID = '61230c3d-0000-4000-8000-000000000001'
 const STATE = '.local/state/agent-dispatch'
 
-/** `file://` as the orchestrator writes it: Python's `quote` of the absolute path, then `#lane-<id>`. */
 const fileUrl = (path: string, lane?: string) =>
   `file://${path.replaceAll(' ', '%20')}${lane ? `#lane-${lane}` : ''}`
 
-/** One index entry as the orchestrator writes it (`index_entries`). */
 function entry(board: string, over: Record<string, unknown> = {}, lane: string | null = 'D2') {
   return {
     run: '20261020-145836-fcf2',
@@ -45,7 +43,6 @@ const index = (sessions: Record<string, unknown[]>) =>
     sessions: Object.fromEntries(Object.entries(sessions).map(([id, entries]) => [id, { entries }])),
   })
 
-/** A board file in the fake HOME's boards folder; returns its absolute path. */
 const board = (h: FakeHome, name = 'r1.html') =>
   h.write(`${STATE}/boards/${name}`, '<!doctype html>\n', 0o600)
 
@@ -81,7 +78,6 @@ describe('run links', () => {
         [],
         'bad board',
       )
-      // The same good entry passes, and fails for another owner.
       await h.write(`${STATE}/session-index.json`, index({ [SID]: [entry(good)] }))
       assert.equal((await runsForSessions(h.env, h.home, [SID])).size, 1, 'bad board')
       const uid = process.getuid!()
@@ -90,11 +86,9 @@ describe('run links', () => {
     await withFakeHome(async (h) => {
       assert.equal((await runsForSessions(h.env, h.home, [SID])).size, 0, 'bad index')
       const file = `${STATE}/session-index.json`
-      // No boards folder at all.
       await h.write(file, index({ [SID]: [entry(h.path(`${STATE}/boards/r1.html`))] }))
       assert.equal((await runsForSessions(h.env, h.home, [SID])).size, 0, 'bad index')
       const good = await board(h)
-      // Too big: ignored before parsing.
       const big = JSON.stringify({
         schemaVersion: 1,
         sessions: { [SID]: { entries: [entry(good)] } },
@@ -102,12 +96,10 @@ describe('run links', () => {
       })
       await h.write(file, big)
       assert.equal((await runsForSessions(h.env, h.home, [SID])).size, 0, 'bad index')
-      // A link at the index is not followed.
       const real = await h.write('elsewhere.json', index({ [SID]: [entry(good)] }))
       await rm(h.path(file))
       await symlink(real, h.path(file))
       assert.equal((await runsForSessions(h.env, h.home, [SID])).size, 0, 'bad index')
-      // A boards folder that is a link is not used.
       await rm(h.path(file))
       await h.write('real-boards/r1.html', 'x', 0o600)
       await rm(h.path(`${STATE}/boards`), { recursive: true })
@@ -148,16 +140,12 @@ describe('run links', () => {
       const st = await lstat(good)
       const id = { dev: st.dev, ino: st.ino }
       assert.equal(await stillTheBoard(good, check, id), true, 'swapped')
-      // Swapped for a link to a file outside the boards folder. The old file is moved aside rather than removed,
-      // so the next file cannot reuse its inode number (Linux hands a freed one out at once).
       await rename(good, `${good}-old`)
       await symlink(outside, good)
       assert.equal(await stillTheBoard(good, check, id), false, 'swapped')
-      // Swapped for another regular file of the same name.
       await rm(good)
       await h.write(`${STATE}/boards/r1.html`, 'new', 0o600)
       assert.equal(await stillTheBoard(good, check, id), false, 'swapped')
-      // The boards folder itself swapped for a link to a look-alike folder.
       const fresh = await lstat(good)
       await h.write('lookalike/r1.html', 'x', 0o600)
       await rename(h.path(`${STATE}/boards`), h.path(`${STATE}/boards-old`))

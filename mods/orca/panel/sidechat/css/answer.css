@@ -1,0 +1,122 @@
+.c-a.msg {
+  margin-top: 16px;
+  padding: 0;
+  font-size: var(--c-s);
+  line-height: var(--c-line-s);
+}
+
+.c-a:empty {
+  display: none;
+}
+
+.c-a > :is(p) {
+  margin: 10px 0;
+}
+
+.c-a > :is(ul, ol) {
+  margin: 10px 0;
+  padding-left: 20px;
+}
+
+.c-a :is(li) {
+  margin: 0 0 3px;
+}
+
+.c-a > .msg-h {
+  margin: 20px 0 10px;
+  font-size: 1.143em;
+  line-height: 1.25;
+}
+
+.c-a :is(b, strong) {
+  color: var(--c-strong);
+}
+
+.c-a :is(a) {
+  color: var(--c-link);
+  text-underline-offset: 2px;
+}
+
+.c-a :is(code) {
+  background: var(--c-chip);
+  font-size: 0.9em;
+  line-height: 1;
+}
+
+.c-a .code-wrap {
+  margin: 12px 0;
+  border-color: var(--c-code-line);
+  border-radius: var(--c-r-lg);
+  background: var(--c-code);
+}
+
+.c-a .code-bar {
+  gap: 2px;
+  height: 30px;
+  padding: 0 6px 0 12px;
+  border: none;
+  font-size: var(--c-xs);
+}
+
+.c-a .code-bar > :first-child {
+  margin-right: auto;
+}
+
+.c-a .code-copy {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: var(--c-r-md);
+  color: var(--c-faint);
+}
+
+.c-a .code-copy:is(:hover, [aria-pressed="true"]) {
+  background: var(--c-row-on);
+  color: var(--c-fg);
+}
+
+.c-a .code-wrap pre {
+  padding: 2px 14px 12px;
+  font-size: var(--c-xs);
+  line-height: 16px;
+  color: var(--c-code-fg);
+}
+
+.c-a .code-wrap pre code {
+  background: none;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.c-a .wraps pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.c-a .md-table {
+  font-size: inherit;
+}
+
+.c-a > :first-child {
+  margin-top: 0;
+}
+
+.c-a > :last-child {
+  margin-bottom: 0;
+}
+
+.c-word-in {
+  animation: c-word-in 300ms var(--c-ease) both;
+}
+
+.c-chip-in {
+  animation: c-in 300ms var(--c-ease) both;
+}
+
+@keyframes c-word-in {
+  from {
+    color: transparent;
+  }
+}

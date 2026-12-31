@@ -184,6 +184,7 @@ async function mount({ sessions, agent, agents = [], tab, side, onBridgeEvent, r
   await worker.request('sessions.list')
   return {
     front: async () => (await worker.request('sidechat.front')).session?.sessionId,
+    soon: () => worker.request('sidechat.front', { soon: true }),
     now: (l) => (list = l),
   }
 }
@@ -206,6 +207,35 @@ test('the session in front runs there, is of the AI Orca names and is the only o
   const stale = await mount({ sessions: [{ ...claude, pid: GONE }], agent: 'codex' })
   stale.now([codex])
   assert.equal(await stale.front(), 'x')
+})
+
+test('only a tab whose AI was looked for in vain is answered at once, until a session stands for it (ADR-0129)', async () => {
+  const claude = session('c', 'claude')
+  const { soon, front, now } = await mount({ sessions: [], agent: 'claude' })
+  const nobody = { session: null }
+  assert.deepEqual(await soon(), nobody)
+  now([claude])
+  assert.deepEqual(await soon(), { ...nobody, again: true })
+  assert.equal(await front(), 'c')
+  assert.equal((await soon()).session.sessionId, 'c')
+  // WHY: where a listed program has ended, another one may have begun: that is not the same as last time.
+  now([])
+  await worker.request('sessions.refresh')
+  assert.deepEqual(await soon(), nobody)
+  now([{ ...claude, pid: GONE }])
+  await worker.request('sessions.refresh')
+  now([session('d', 'claude')])
+  assert.equal((await soon()).session.sessionId, 'd')
+  await worker.deactivate()
+  // WHY: going to a known session and back is no reason to search for the unknown one again.
+  const tab = { viewMode: 'chat', terminal: 'term_x' }
+  const known = session('k', 'claude', { orcaTerminal: 'term_k' })
+  const both = await mount({ sessions: [known], agent: 'claude', tab })
+  assert.deepEqual(await both.soon(), nobody)
+  tab.terminal = 'term_k'
+  assert.equal((await both.soon()).session.sessionId, 'k')
+  tab.terminal = 'term_x'
+  assert.deepEqual(await both.soon(), { ...nobody, again: true })
 })
 
 test('a Chat in front is a session that runs there, of the AI Orca names', async () => {
@@ -279,6 +309,9 @@ test('the end of an old bridge leaves the answers of the new one alone', async (
       .map((p) => JSON.parse(JSON.stringify(p.payload))),
     news,
   )
+  const stage = { ...at, n: 4, at: 0, text: '', stage: 'thinking' }
+  tell({ event: 'sidechat.progress', ...stage })
+  assert.deepEqual(worker.posts.findLast((p) => p.event === 'sidechat.progress').payload, stage)
 })
 
 test('what a question and a refusal carry goes through the worker whole', async () => {
@@ -298,6 +331,8 @@ test('what a question and a refusal carry goes through the worker whole', async 
     remember: false,
     expect: { service: 'claude' },
     files,
+    skills: [{ name: 'plan' }],
+    draft: '0123456789abcdef',
   }
   const got = await worker.request('sidechat.ask', { chat: 'c1', question: 'why?', ...choice })
   assert.equal(got.command, 'sideby login claude:work')
@@ -317,6 +352,10 @@ test('what a question and a refusal carry goes through the worker whole', async 
     ['choose', { for: 'claude:work', follow: true }],
     ['attach', { id: 'f1', at: 45_000, data: 'QQ==', name: 'a.png', last: true }],
     ['attach', { id: 'f1', drop: true }],
+    ['attach', { path: 'src/a.ts', session: 's', sessionAccount: 'claude:work' }],
+    ['skills', { session: 's', sessionAccount: 'claude:work' }],
+    ['files', { session: 's', sessionAccount: 'claude:work', q: 'a' }],
+    ['draft', { id: 'd1', session: 's', sessionAccount: 'claude:work', question: 'so', files, skills: [] }],
     ['reply', { chat: 'c1', turn: 't1', ask: 'a1', allow: true, answers: { q1: { options: ['o1'] } } }],
     ['reply', { chat: 'c1', turn: 't1', ask: 'a1', allow: false }],
   ]

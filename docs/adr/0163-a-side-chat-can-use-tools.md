@@ -56,3 +56,25 @@ Tried on macOS on 2026-12-29 with Claude Code 2.1.358: `claude -p --input-format
 ## Revisit when
 
 A second Host was tried, or Claude Code offers its built-in computer use with `-p`.
+
+## Note: no text of the prompt opens a file by itself (2026-12-30)
+
+Claude Code opens what is written as `@name` in a message by itself, before a model is asked: a file by an absolute path, `~/`, `../` or a name in its folder. Nothing asks the user, and no step shows it. It cannot tell the user's words from the record, an attached file or an earlier answer, all of which stand in the one message a side question sends. So a page the session once read could have a file of the user read into a side chat, although decision 3 has what needs a yes asked, and decision 5 has each step shown.
+
+Tried on macOS on 2026-12-30 with Claude Code 2.1.358, an empty home folder, a made-up key and a local server in place of the API. The path stood in the record, in an attached file (also of a fork), in an earlier answer or in the question; the file was outside the session's folder.
+
+| Permission mode | Before: `@path` in the prompt | After | The model reads that file with its tool |
+| --- | --- | --- | --- |
+| `default`, `acceptEdits` | opened, nobody asked | not opened | asks |
+| `dontAsk` | opened, nobody asked | not opened | refused |
+| `plan`, `bypassPermissions` | opened, no step shown | not opened | read, as a step |
+
+**Decision.** Where the whole prompt of a run with tools is handed to Claude Code (`claudeTools.prompt`), every `@` that could begin such a name gets a backslash, and one sentence tells the model that `\@` stands for `@`. This holds for the user's own words too: what is needed is opened with a tool, as a step, under the permission mode. An `@` inside a word, an address or a web address, or right after a quotation mark, begins none and stays as it is; a decorator or a package name after a space gets the backslash. A run without tools is unchanged: it opens only what is in its own folder, which sideby keeps empty.
+
+**Considered.** `CLAUDE_CODE_DISABLE_ATTACHMENTS=1` keeps every file closed too, but the list of skills and most of what Claude Code says of the surroundings went with it, and decision 1 promises those.
+
+## Amended 2026-12-31
+
+- **Decision 4**: it answers from the record when that is enough, and only else looks, by reading and searching before running a command that needs a yes. Told to look for itself, it asked for a long command before it said a word about what the session was doing, which stood in the record.
+- **Decision 6**: a stopped answer with text goes along with the next question too, also without a step, and the prompt says that the user stopped it. The user still sees it and goes on from it.
+- A turn says in `waitedMs` how long it waited for the user; `totalMs` stays the whole time and is never less. Both are measured, not taken from the time of day, which can be set back or forward. A wait still open is counted up to when the turn is read, so a panel opened anew goes on from the right time. The Orca plugin leaves the wait out of "Worked for".

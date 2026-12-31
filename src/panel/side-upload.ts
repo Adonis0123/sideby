@@ -4,10 +4,6 @@
 
 type Any = any
 
-/**
- * WHY: big ones are drawn smaller, since a Host does the same and each piece takes a request. Text
- * and pictures that cannot be drawn go as they are; sideby judges them.
- */
 export async function sideShrink(file: Any): Promise<{ blob: Any; thumb: string }> {
   const g = globalThis as Any
   // WHY: a file can come without a type; whether it is a picture is seen by drawing it.
@@ -46,10 +42,6 @@ export async function sideShrink(file: Any): Promise<{ blob: Any; thumb: string 
   }
 }
 
-/**
- * ADR-0161: sends `blob` in pieces and gives sideby's answer to the last one. `on` hears how much is there, from
- * 0 to 1; `gone` says that the user took the file out, and nothing more is sent then.
- */
 export async function sideUpload(
   blob: Any,
   name: string,

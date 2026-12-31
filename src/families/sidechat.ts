@@ -1,13 +1,21 @@
 // WHY: ADR-0150. What a side question needs from each Host: the entries of a session's record with its tool calls, and
 // how the Host answers once without a terminal and without any tool. Internal, not part of the public FamilyDef.
 import { stat } from 'node:fs/promises'
-import { basename, dirname, extname, join } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join } from 'node:path'
 import { openRegularFile, readSmallFile } from '../core/fs-safe.ts'
 import type { Account, FamilyDef, ModelChoice } from '../types.ts'
-import { transcriptForRecord, userPromptFrom } from './agy/history.ts'
+import { readAgySummaries, transcriptForRecord, userPromptFrom } from './agy/history.ts'
+import { decodeCwd } from './grok/history.ts'
 import { historyReader } from './history.ts'
 import { blockText, isoTime, jsonText, parseRecord, str, typedText } from './shared/history-text.ts'
-import { claudeMessage, claudeTools, type SideTools, sideMode, stricterMode } from './sidechat-tools.ts'
+import {
+  claudeMessage,
+  claudeTools,
+  type SideTools,
+  sideMode,
+  stricterMode,
+  THINKS,
+} from './sidechat-tools.ts'
 
 export type RecordEntry =
   | { kind: 'user' | 'assistant' | 'message'; text: string; at?: string }
@@ -206,6 +214,36 @@ export async function recordsNamed(
   })
 }
 
+/**
+ * ADR-0165: the folder a session began in, where Session History finds it too, from the first part of its record alone.
+ * Undefined when that does not say; nothing is guessed.
+ */
+export async function recordFolder(
+  account: Account,
+  sessionId: string,
+  path: string,
+): Promise<string | undefined> {
+  const said = async (): Promise<string | undefined> => {
+    if (account.family === 'grok') return decodeCwd(basename(dirname(dirname(path))))
+    if (account.family === 'agy')
+      return (await readAgySummaries(account.dir, [sessionId])).get(sessionId)?.cwd
+    if (!['claude', 'codex', 'pi'].includes(account.family)) return undefined
+    for (const line of await linesWithin(path, 0, FACT_BYTES)) {
+      const rec = parseRecord(line)
+      const own =
+        account.family === 'claude'
+          ? (rec?.type === 'user' || rec?.type === 'assistant') && rec.isSidechain !== true && rec
+          : rec?.type === (account.family === 'codex' ? 'session_meta' : 'session') &&
+            (account.family === 'codex' ? obj(rec.payload) : rec)
+      const cwd = own ? str(own.cwd) : undefined
+      if (cwd) return cwd
+    }
+    return undefined
+  }
+  const cwd = await said().catch(() => undefined)
+  return cwd && isAbsolute(cwd) ? cwd : undefined
+}
+
 /** WHY: ADR-0150: Session History knows an Antigravity session by its database; what was said is in its transcript. */
 export const recordFile = (family: string, path: string): string =>
   family === 'agy' && path.endsWith('.db') ? (transcriptForRecord(path) ?? path) : path
@@ -324,6 +362,7 @@ export interface AnswerPart {
   /** WHY: ADR-0156: the run did something it must not be able to do, or its hooks did not report: it ends at once. */
   broke?: boolean
   usage?: SideUsage
+  stage?: SideStage
 }
 
 export interface SideUsage {
@@ -333,6 +372,9 @@ export interface SideUsage {
   /** WHY: ADR-0163: the first request found little in the prompt cache; the sums over many requests no longer show it. */
   cold?: true
 }
+
+/** ADR-0165: what sideby has seen of a run that wrote no text yet. */
+export type SideStage = 'starting' | 'waiting' | 'thinking'
 
 /** ADR-0161: a picture of a question: where it is, and its bytes. */
 export interface SideImage {
@@ -357,7 +399,14 @@ export interface Answerer {
   models: readonly string[]
   /** WHY: ADR-0150: its model names already say the effort (`…-low`), so with a model no effort is passed, shown or kept. */
   effortInModel?: true
-  listModels?: { args: string[]; parse(out: string): SideModel[] }
+  /** ADR-0165: with `input` on stdin; a Host that has `models` falls back to them when it lists nothing usable. */
+  listModels?: {
+    args: string[]
+    input?: string
+    env?: Record<string, string>
+    timeoutMs?: number
+    parse(out: string): SideModel[]
+  }
   /** WHY: ADR-0156: answering from a fork of the whole session; `tried` says whether a version may be asked. */
   whole?: {
     tried(version: string | undefined): boolean
@@ -485,9 +534,9 @@ const claudeWhole: Answerer['whole'] = {
     let message: string | undefined
     return (j) => {
       if (j.type === 'system') {
-        if (j.subtype === 'hook_response' && j.hook_event === 'UserPromptSubmit')
-          armed = j.outcome === 'success'
-        return undefined
+        if (j.subtype !== 'hook_response' || j.hook_event !== 'UserPromptSubmit') return undefined
+        armed = j.outcome === 'success'
+        return armed ? { stage: 'waiting' } : undefined
       }
       if (j.type === 'user') {
         const results = list(obj(j.message).content).filter((b) => b.type === 'tool_result')
@@ -503,16 +552,41 @@ const claudeWhole: Answerer['whole'] = {
         return { broke: true }
       const part = claudePart(j)
       if (part?.text) return armed ? { ...part, message } : { broke: true }
+      if (part?.stage) return armed && message !== undefined ? part : undefined
       const { cache_read_input_tokens: cached } = obj(j.usage)
       return part?.usage ? { ...part, usage: { ...part.usage, cachedTokens: num(cached) } } : part
     }
   },
 }
 
+/** ADR-0165: `Opus` is described as `Opus 5.6 · For …`; its version stands nowhere else that is meant to be shown. */
+function claudeModels(out: string): SideModel[] {
+  for (const line of out.split('\n')) {
+    const said = obj(parseRecord(line))
+    if (said.type !== 'control_response') continue
+    return list(obj(obj(said.response).response).models).flatMap((m) => {
+      const id = str(m.value)
+      if (!id || id === 'default' || m.disabled === true) return []
+      const name = str(m.displayName)
+      const full = (str(m.description) ?? '').split(' · ')[0]!
+      const versioned =
+        name && full.startsWith(`${name} `) && /^\d+(\.\d+)*$/.test(full.slice(name.length + 1))
+      const title = versioned ? full : name
+      const levels = Array.isArray(m.supportedEffortLevels) ? m.supportedEffortLevels : undefined
+      const efforts = levels?.filter((x): x is string => typeof x === 'string')
+      return [{ id, ...(title ? { title } : {}), ...(efforts ? { efforts } : {}) }]
+    })
+  }
+  return []
+}
+
 function claudePart(j: Obj): AnswerPart | undefined {
   if (j.type === 'stream_event') {
-    const text = str(obj(obj(j.event).delta).text)
-    return text ? { text } : undefined
+    const event = obj(j.event)
+    const text = str(obj(event.delta).text)
+    if (text) return { text }
+    const thinks = event.type === 'content_block_start' && THINKS.has(String(obj(event.content_block).type))
+    return thinks ? { stage: 'thinking' } : undefined
   }
   if (j.type !== 'result') return undefined
   const usage = usageOf(j.usage)
@@ -533,6 +607,30 @@ const claudeAnswerer: Answerer = {
   defaults: { model: 'sonnet', effort: 'low' },
   efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
   models: ['sonnet', 'opus', 'haiku', 'fable'],
+  listModels: {
+    args: [
+      '-p',
+      '--input-format',
+      'stream-json',
+      '--output-format',
+      'stream-json',
+      '--verbose',
+      '--no-session-persistence',
+      '--tools',
+      '',
+      '--restricted',
+      '--safe-mode',
+      '--strict-mcp-config',
+      '--disable-slash-commands',
+      '--permission-mode',
+      'dontAsk',
+    ],
+    input: `${JSON.stringify({ type: 'control_request', request_id: '1', request: { subtype: 'list_models' } })}\n`,
+    // WHY: ADR-0165: without it Claude Code 2.1.358 connects to its service for this (2026-12-30).
+    env: { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' },
+    timeoutMs: 5_000,
+    parse: claudeModels,
+  },
   args: (c) => [
     '-p',
     '--no-session-persistence',

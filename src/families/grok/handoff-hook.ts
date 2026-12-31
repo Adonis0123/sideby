@@ -1,6 +1,3 @@
-// Grok Build for the handoff hook (spec §3.17, §3.26): the Quota windows from the kept answer of its CLI and the billing
-// lines it writes to its log, and a turn that failed at the limit. Leaf module: the hook runs on every tool call. The
-// wording comes from the grok 1.0.50 binary; check it again when Grok changes.
 import { homedir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { ACCOUNT_NAME } from '../../core/account-name.ts'
@@ -14,7 +11,6 @@ import { grokLogFile, HOOK_LOG_READ_BYTES, lastGrokBilling } from './quota-log.t
 const MAIN_DIR = '.grok'
 const ACCOUNT_PREFIX = '.grok-'
 
-/** The Account the hook runs for, from `GROK_HOME`: unset or `~/.grok` is `main`, `.grok-<name>` is `<name>`. */
 export function grokAccountFromEnv(env: Env): { name: string; dir: string } | null {
   const home = env.HOME || homedir()
   const dir = env.GROK_HOME
@@ -25,7 +21,8 @@ export function grokAccountFromEnv(env: Env): { name: string; dir: string } | nu
   return name !== 'main' && ACCOUNT_NAME.test(name) ? { name, dir } : null
 }
 
-/** Substrings that mean the usage pool or credits are used up. `StopFailure.error` has no class of its own for it. */
+// WHY: wording of the grok 1.0.50 binary. A bare `status 403` may be a refused request and a plain "rate limit"
+// is transient, so neither belongs here.
 export const GROK_USED_UP = [
   'You hit your weekly limit',
   'You hit your free usage limit',
@@ -62,8 +59,6 @@ export const grokHookReader: HookReader = {
   },
   limitHit(input) {
     if (field(input, 'subagentType')) return false
-    // `status 403` is not listed: alone it may be a refused request, and next to a used-up message that message
-    // matches by itself. A plain "rate limit … try again later" is transient and matches nothing here.
     const text = `${field(input, 'errorDetails') ?? ''}\n${field(input, 'lastAssistantMessage') ?? ''}`
     return GROK_USED_UP.some((s) => text.includes(s))
   },

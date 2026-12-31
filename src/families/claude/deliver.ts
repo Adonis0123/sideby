@@ -1,6 +1,5 @@
-// Delivering a Message into a running Claude Code session (spec §3.32 step 2, ADR-0040): the session's own message
-// socket, after `crossSessionInbound` and the socket's owner, folder and identity are checked. Every refusal comes
-// back as a paste with the reason; nothing here reads a key file or a token.
+// ADR-0040: nothing is written before the socket's owner, folder and identity are checked, and nothing here reads a
+// key file or a token.
 import { inboundGroups } from '../../core/inbound.ts'
 import { hostArgs } from '../../core/live-sessions-procs.ts'
 import type { Delivery, DeliveryRequest } from '../messaging.ts'
@@ -22,7 +21,7 @@ export async function deliverClaude(req: DeliveryRequest): Promise<Delivery> {
   const paste = (note: string) => ({ status: 'paste-needed' as const, note })
   const [group] = await inboundGroups([acct], rt.readContext())
   const inbound = group?.state ?? 'default'
-  // A settings file sideby cannot read may still hold "refuse" for the running session, so it is not a guess to act on.
+  // WHY: a settings file sideby cannot read may still say "refuse" to the running session.
   if (inbound === 'blocked')
     return paste(
       `sideby could not tell if ${to.accountLabel} accepts messages (${group?.reason}); paste this line into its tab`,
@@ -48,15 +47,14 @@ export async function deliverClaude(req: DeliveryRequest): Promise<Delivery> {
       () => socketChanged(sock.path, checked.identity),
     )
   } catch (err) {
+    // WHY: never a paste or a retry here: the bytes were written, so the session could get the message twice.
     if (err instanceof UnconfirmedWrite) {
-      // Written, but never confirmed: a paste on top of it could reach the session twice.
       const ended = await req.ended()
       return {
         status: 'unknown',
         note: `sideby wrote it to ${to.label} but could not confirm it arrived (${err.message}).${ended ? ' The session has ended since.' : ''} It may still show up; check the session before you send it again`,
       }
     }
-    // Nothing was written: a failure that may pass is tried again (core/messages.ts), any other is a paste.
     return {
       ...paste(`sideby could not reach ${to.label} (${(err as Error).message}); paste the line into its tab`),
       ...(err instanceof PassingWriteError ? { retry: true } : {}),

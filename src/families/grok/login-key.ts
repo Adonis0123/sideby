@@ -5,7 +5,6 @@ import { join } from 'node:path'
 import { KEY_ALONE } from '../../core/same-login.ts'
 import type { Account } from '../../types.ts'
 
-// The shapes Grok Build writes; anything else gives no key rather than a key built from an unexpected value.
 const ID = /^[A-Za-z0-9-]{8,64}$/
 const CURSOR_ID = /^[A-Za-z0-9_|-]{8,96}$/
 
@@ -36,11 +35,6 @@ export function grokSignInEntry(
   return { email, user_id, team_id }
 }
 
-/**
- * `user_id` and `team_id` of the sign-in entry `grokSignInEntry` picks, with `cursor` set for a Cursor sign-in;
- * tokens and every other field are dropped at once. A missing or null `team_id` is ''. Undefined on any problem or an
- * unexpected shape.
- */
 export async function grokSignInIds(
   account: Account,
 ): Promise<{ user: string; team: string; cursor?: true } | undefined> {
@@ -58,10 +52,6 @@ export async function grokSignInIds(
   }
 }
 
-/**
- * A hash of the sign-in's ids, cut to 16 hex characters, only for comparing two Accounts while the Runtime groups a
- * Same Login. Undefined on any problem: the Account then simply does not group.
- */
 export async function grokLoginKey(account: Account): Promise<string | undefined> {
   const ids = await grokSignInIds(account)
   if (!ids) return undefined

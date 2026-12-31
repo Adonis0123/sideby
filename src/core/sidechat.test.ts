@@ -132,6 +132,17 @@ it('a stop keeps what was written, a second question waits, a dead process reads
     const t = await a.done
     assert.deepEqual([t.status, t.answer, t.error], ['stopped', 'half', undefined])
     assert.equal((await stopSide(rt, a.chat.id)).stopped, false)
+    let prompt = ''
+    const next = { chat: a.chat.id, question: 'And in one sentence?' }
+    const listens: HostSpawn = async (run) => {
+      prompt = run.input!
+      return { code: 1, stderr: '' }
+    }
+    await (await askSide(rt, next, () => {}, { spawn: listens })).done
+    assert.match(
+      prompt,
+      /Question: why\?\nAnswer: half\n\(The user stopped this answer here[^\n]*\)\n\nThe question: And/,
+    )
 
     const store = new SidechatStore(rt.paths.stateDir)
     const dir = join(rt.paths.stateDir, 'sidechat', 'chats')

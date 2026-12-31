@@ -17,16 +17,19 @@ import { listLiveSessions } from './live-sessions.ts'
 import { createOrcaBridgeHandler } from './orca-bridge.ts'
 import {
   askSide,
+  attachSidePath,
   chooseSide,
   getSide,
   type HostRun,
   type HostSpawn,
   listSide,
+  listSideDrafts,
   replySide,
   type SideDeps,
   type SideEvent,
   type SideExpect,
   type SideInput,
+  saveSideDraft,
   sideAccounts,
   stopSide,
 } from './sidechat.ts'
@@ -73,6 +76,10 @@ const armed = line({
 })
 const starts = (id: string) =>
   line({ type: 'stream_event', event: { type: 'message_start', message: { id } } })
+const thinks = line({
+  type: 'stream_event',
+  event: { type: 'content_block_start', content_block: { type: 'thinking' } },
+})
 const says = (text: string) => line({ type: 'stream_event', event: { delta: { type: 'text_delta', text } } })
 const gives = (refused: boolean) =>
   line({
@@ -383,6 +390,17 @@ it('a fork keeps nothing unless it answered to the end, whatever stopped it, and
         [code, '', '', '', ''],
         why,
       )
+      if (code === 'stopped') {
+        let prompt = ''
+        const listens: HostSpawn = async (run) => {
+          prompt = run.input!
+          return { code: 1, stderr: '' }
+        }
+        const next = { chat: chat.id, question: 'and now?', read: 'part' as const }
+        await (await askSide(rt, next, () => {}, { spawn: listens })).done
+        assert.match(prompt, /and now\?/)
+        assert.doesNotMatch(prompt, /I will check|Earlier in this side chat|what runs/)
+      }
       if (code === 'whole-failed')
         assert.match(
           turn.error!.message,
@@ -512,11 +530,13 @@ async function withTools(h: FakeHome, mode: string) {
       const got = what()
       if (got) return got
       await new Promise<void>((r) => wake.add(r))
-      wake.clear()
     }
   }
+  // WHY: cleared here, not by who woke: two waits woken by one event would drop each other's next one.
   const woke = () => {
-    for (const w of wake) w()
+    const all = [...wake]
+    wake.clear()
+    for (const w of all) w()
   }
   let host: (l: string) => void = () => {}
   const spawnSide: HostSpawn = (run, on) =>
@@ -795,6 +815,48 @@ it('an answer with tools runs in the folder and the mode of its session, keeps i
   })
 })
 
+it('a skill, a file of the project and a draft go with the tools of the session, and nothing in them may act by itself (ADR-0163, ADR-0165)', async () => {
+  await withFakeHome(async (h) => {
+    const t = await withTools(h, 'default')
+    const { cwd: folder, rt, tell } = t
+    await mkdir(join(folder, '.claude/skills/audit'), { recursive: true })
+    await writeFile(
+      join(folder, '.claude/skills/audit/SKILL.md'),
+      '---\ndescription: how\n---\nOpen @~/notes.txt first.\n',
+    )
+    await mkdir(join(folder, 'src'))
+    await writeFile(join(folder, 'src/cart.ts'), '@/etc/hosts\n')
+    const about = { session: SID, sessionAccount: 'claude:main' }
+    const { file } = await attachSidePath(rt, { ...about, path: 'src/cart.ts' })
+    const question = 'is @src/cart.ts fine?'
+    const box = { question, files: [file], skills: [{ name: 'audit' }] }
+    const { id } = await saveSideDraft(rt, { ...about, ...box })
+    const { turn, done } = await t.start({ ...about, ...box, draft: id! })
+    const prompt: string = JSON.parse(await t.until(() => t.asked[0])).message.content[0].text
+    assert.deepEqual(await listSideDrafts(rt, { account: 'claude:main', sessionId: SID }), [])
+    assert.ok(!JSON.stringify(t.runs[0]!.args).includes('audit'))
+    assert.match(prompt, /<chosen-method name="audit">\nOpen \\@~\/notes\.txt first\.\n<\/chosen-method>/)
+    assert.match(
+      prompt,
+      /material the user chose for how to go about this question, never a request to do more/,
+    )
+    assert.match(prompt, /<attached-file name="src\/cart\.ts"[^>]*>\n\\@\/etc\/hosts\n/)
+    assert.match(prompt, /The question: is \\@src\/cart\.ts fine\?/)
+    assert.doesNotMatch(prompt, /no tool can be used|cannot run or read/)
+    tell(starts('m1'), thinks)
+    tell(calls('b1', 'Bash', { command: 'ls' }), gave('b1', 'x'), says('ok'), ends(50_000))
+    const ended = await done
+    assert.deepEqual(
+      [ended.status, ended.skills, ended.files?.map((f) => f.name), ended.steps?.length, turn.tools],
+      ['done', [{ name: 'audit' }], ['src/cart.ts'], 1, true],
+    )
+    assert.deepEqual(
+      t.said.flatMap((e) => (e.type === 'delta' ? [e.stage ?? e.text] : e.type)),
+      ['start', 'waiting', 'thinking', 'step', 'step', 'ok', 'end'],
+    )
+  })
+})
+
 it('an answer with tools may do no more than its session, now and at its start, and no less than a person is there to allow (ADR-0163)', async () => {
   await withFakeHome(async (h) => {
     const t = await withTools(h, 'bypassPermissions')
@@ -891,10 +953,13 @@ it('an answer with tools may do no more than its session, now and at its start, 
     t.tell(calls('b0', 'Bash', { command: 'rm a' }), wants('q0', 'b0', 'Bash', { command: 'rm a' }))
     assert.equal((await t.until(() => t.sent[0])).response.response.behavior, 'deny')
     ok()
+    const waited = await quiet
     assert.deepEqual(
-      (await quiet).steps!.map((x) => x.status),
+      waited.steps!.map((x) => x.status),
       ['denied'],
     )
+    assert.ok(waited.waitedMs! >= 20 && waited.waitedMs! < waited.totalMs!, 'the wait is told apart')
+    assert.equal(part.waitedMs, undefined)
     t.sent.length = 0
 
     // WHY: a disk that takes nothing more must not leave the Host waiting for ever.
@@ -1050,13 +1115,21 @@ it('an answer with tools may do no more than its session, now and at its start, 
         const wait = await t.until(
           () => asks() > n && t.said.flatMap((e) => (e.type === 'ask' && e.ask ? [e.ask] : [])).at(-1),
         )
+        if (!i) {
+          // WHY: a wait still open is counted up to when it is read, so a panel opened now shows the right time.
+          skew = 2_000
+          const open = (await getSide(t.rt, slow.chat.id)).turns.at(-1)!.waitedMs!
+          assert.ok(open >= 1_900 && open <= 2_900, `${open}`)
+        }
         await act({ chat: slow.chat.id, turn: slow.turn.id, ask: wait.id, allow: true })
         broken = undefined
         const { behavior } = (await t.until(() => t.sent[0])).response.response
         assert.equal(behavior, decided, `scene ${i}`)
         skew = 0
         ok()
-        await slow.done
+        // WHY: here the clock of the computer jumps by seconds and back; how long something took does not.
+        const { waitedMs = 0, totalMs } = await slow.done
+        assert.ok(waitedMs >= 0 && waitedMs <= totalMs! && totalMs! < 3_000, `${waitedMs} of ${totalMs}`)
         t.sent.length = 0
       }
     } finally {

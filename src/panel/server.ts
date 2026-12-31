@@ -1,4 +1,3 @@
-// Standalone Panel server for `sideby ui`: loopback only, reuses a running Panel, shifts past busy ports.
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { realpathSync } from 'node:fs'
@@ -13,19 +12,13 @@ export const DEFAULT_PANEL_PORT = 17420
 const PORT_ATTEMPTS = 20
 const LOOPBACK = '127.0.0.1'
 
-/**
- * Whose Panel this is: a hash of the system user and HOME, so `sideby ui` reuses only its own user's Panel. Another
- * user of the same Mac may run one on the same port; reusing it would show that user's accounts and start none of
- * ours. A hash, so the health answer names no path. It only tells Panels apart; it is not authentication. The real
- * path, so one HOME reached through a symlink gives one owner.
- */
+// WHY: another user of this machine may run a Panel on this port; reusing it would show their accounts.
+// A hash, so /api/health names no path; it tells Panels apart and is not authentication.
 export function panelOwner(home: string = process.env.HOME || homedir()): string {
   let dir = resolve(home)
   try {
     dir = realpathSync(dir)
-  } catch {
-    // keep the resolved path when HOME does not exist
-  }
+  } catch {}
   return createHash('sha256')
     .update(`sideby-panel\0${process.getuid?.() ?? ''}\0${dir}`)
     .digest('hex')
@@ -38,12 +31,7 @@ export interface PanelServerOptions {
   open?: boolean
   log?: (s: string) => void
   version?: string
-  /**
-   * Random id of a detached Panel. `/api/health` then also returns it with the server's pid, so `sideby ui
-   * --stop` can tell this Panel from a reused pid or from another Panel before it sends a signal.
-   */
   instance?: string
-  /** panelOwner() of the HOME this Panel serves; defaults to this process's HOME. */
   owner?: string
 }
 
@@ -73,13 +61,10 @@ function listen(server: Server, port: number): Promise<'ok' | 'busy'> {
 export interface PanelIdentity {
   instance?: string
   pid?: number
-  /** buildId() of the code serving it; absent from Panels older than this field. */
   build?: string
-  /** panelOwner() of the user it serves; absent from Panels older than this field. */
   owner?: string
 }
 
-/** What the sideby Panel on this port says about itself, or undefined when none answers. */
 export async function panelIdentity(port: number): Promise<PanelIdentity | undefined> {
   try {
     const res = await fetch(`http://${LOOPBACK}:${port}/api/health`, { signal: AbortSignal.timeout(1500) })
@@ -103,16 +88,11 @@ export async function panelIdentity(port: number): Promise<PanelIdentity | undef
   }
 }
 
-/**
- * True when a sideby Panel of this user answers on this port. One that names another owner belongs to another user
- * and counts as a busy port; one too old to name an owner is taken as ours, as before.
- */
 export async function isSidebyPanel(port: number, owner: string = panelOwner()): Promise<boolean> {
   const id = await panelIdentity(port)
   return id !== undefined && (id.owner === undefined || id.owner === owner)
 }
 
-/** Opens `url` in the default browser; returns false (and never throws) when that is not possible. */
 export function openBrowser(url: string): Promise<boolean> {
   const [cmd, args] =
     process.platform === 'darwin'
@@ -136,14 +116,12 @@ export async function startPanelServer(opts: PanelServerOptions): Promise<PanelS
   const log = opts.log ?? ((s: string) => console.log(s))
   const first = opts.port ?? DEFAULT_PANEL_PORT
   const owner = opts.owner ?? panelOwner()
-  // /api/health always names app and version (ADR-0006), also when the caller did not pass one.
   const version = opts.version ?? packageVersion()
   const announce = async (url: string, reused: boolean) => {
     log(reused ? `sideby panel is already running at ${url}` : `sideby panel: ${url}`)
     if (opts.open && !(await openBrowser(url))) log(`open ${url} in your browser`)
   }
 
-  // WHY: precompute the static /api/health payload once and defer createPanelHandler until listen() succeeds on a free port.
   const healthBody = JSON.stringify({
     app: 'sideby',
     version,

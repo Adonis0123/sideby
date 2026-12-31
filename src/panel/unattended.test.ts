@@ -1,6 +1,3 @@
-// The Unattended page's routes (spec §3.37 "面板"): the status in the Panel state, turning it on and off with the
-// request that undoes it, the Schedule written whole, Pending Decisions with the way back to their Session, and the
-// Panel's usual checks. Live Sessions come from a fake, so no test reads real processes.
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { createServer, request as httpRequest, type Server } from 'node:http'
@@ -115,7 +112,6 @@ describe('the Unattended page (spec §3.37)', () => {
         assert.ok(until >= before + 4 * 3600_000 - 1000 && until <= Date.now() + 4 * 3600_000 + 1000)
         assert.deepEqual(on.undo, { route: '/api/unattended/off', body: {} })
         assert.equal((await p.state()).unattended!.on, true)
-        // A clock time is the next time it is that time, as the page shows it ("tomorrow 07:30" once it has passed).
         const clock = (await p.post('/api/unattended/on', { until: '07:30' }))
           .body as unknown as PanelUnattendedChange
         const at = new Date(Date.parse(clock.status.until!))
@@ -125,7 +121,6 @@ describe('the Unattended page (spec §3.37)', () => {
         assert.equal(off.status.on, false)
         assert.equal(off.undo?.route, '/api/unattended/on')
         assert.match(String(off.undo?.body.until), /^\d{4}-\d{2}-\d{2}T/)
-        // What the CLI refuses, the page is refused too, with the CLI's reason.
         const noSlot = await p.post('/api/unattended/on', { slotEnd: true })
         assert.equal(noSlot.status, 400)
         assert.equal(noSlot.body.code, 'bad-time')
@@ -212,7 +207,6 @@ describe('the Unattended page (spec §3.37)', () => {
         )
         assert.equal((await p.post('/api/unattended/schedule', { schedule: 'weeknights' })).status, 400)
         assert.deepEqual((await config(h)).unattended.schedule, [slot])
-        // The page's undo writes `previous` back.
         const undo = await p.post('/api/unattended/schedule', { schedule: [] })
         assert.deepEqual(undo.body.previous, [slot])
         assert.deepEqual((await config(h)).unattended.schedule, [])
@@ -238,7 +232,6 @@ describe('the Unattended page (spec §3.37)', () => {
           assert.equal(bad.status, 400, String(minutes))
         }
         assert.equal((await config(h)).unattended.answerWait, false)
-        // The page's undo sends `before` back.
         assert.equal((await p.post('/api/unattended/wait', { minutes: 30 })).body.before, null)
       } finally {
         await close(p.server)
@@ -285,17 +278,14 @@ describe('the Unattended page (spec §3.37)', () => {
         assert.equal(page.pending.length, 4)
         assert.equal(page.status.pending, 4)
         assert.deepEqual([...page.status.pendingIds].sort(), page.pending.map((x) => x.id).sort())
-        // Running: where it runs; no command needed.
         assert.deepEqual(by(a.id).live, { label: 'dm · night run · 7a1c0d2e', accountLabel: 'dm' })
         assert.equal(by(a.id).cwd, "~/code/it's")
-        // Ended: the command that resumes it, from its folder, quoted for the shell.
         assert.equal(by(b.id).live, undefined)
         assert.equal(
           by(b.id).resume,
           `cd '${cwd.replace("'", "'\\''")}' && sideby run demo:main -- ${by(b.id).resume!.split(' -- ')[1]}`,
         )
         assert.ok(by(b.id).resume!.endsWith(ENDED))
-        // An id that is not plain text gets no command; one without an Account has nothing to resume.
         assert.equal(by(c.id).resume, undefined)
         assert.equal(by(d.id).resume, undefined)
         assert.equal(by(d.id).accountLabel, undefined)
@@ -305,7 +295,6 @@ describe('the Unattended page (spec §3.37)', () => {
         assert.deepEqual(after.pending.map((x) => x.id).sort(), [a.id, c.id, d.id].sort())
         assert.equal((await p.state()).unattended!.pending, 3)
         assert.deepEqual([...(await p.state()).unattended!.pendingIds].sort(), [a.id, c.id, d.id].sort())
-        // The toast's undo opens it again.
         assert.deepEqual((await p.post('/api/unattended/pending', { id: b.id, done: false })).body, {
           ids: [b.id],
         })
@@ -344,7 +333,6 @@ describe('the Unattended page (spec §3.37)', () => {
           [by(a.id).project, by(a.id).projectName, by(a.id).state],
           ['~/code/app', 'app', 'open'],
         )
-        // sideby reads no session records of this Family, and says so.
         assert.equal(by(a.id).replyCheck, 'unsupported')
         assert.deepEqual([by(c.id).project, by(c.id).projectName], ['', ''])
         assert.deepEqual(
@@ -361,7 +349,6 @@ describe('the Unattended page (spec §3.37)', () => {
           ((await p.post('/api/unattended/pending', body)).body as { ids: string[] }).ids.sort()
         assert.deepEqual(await ids({ ids: [a.id, b.id] }), [a.id, b.id].sort())
         assert.equal((await p.state()).unattended!.pending, 1)
-        // The done list holds them, so one marked by mistake can be reopened; Projects count only open ones.
         const marked = (await p.post('/api/unattended')).body as unknown as PanelUnattended
         assert.deepEqual(marked.done.map((x) => x.id).sort(), [a.id, b.id].sort())
         assert.ok(marked.done.every((x) => x.state === 'done' && x.projectName === 'app'))
@@ -369,9 +356,7 @@ describe('the Unattended page (spec §3.37)', () => {
           marked.projects.map((x) => x.project),
           [''],
         )
-        // A list marks only what is still open, and answers with those.
         assert.deepEqual((await p.post('/api/unattended/pending', { ids: [a.id] })).body, { ids: [] })
-        // The toast's undo opens both again, in one request; again, nothing more opens.
         assert.deepEqual(await ids({ ids: [a.id, b.id], done: false }), [a.id, b.id].sort())
         assert.deepEqual(await ids({ ids: [a.id, b.id], done: false }), [])
         const back = (await p.post('/api/unattended')).body as unknown as PanelUnattended

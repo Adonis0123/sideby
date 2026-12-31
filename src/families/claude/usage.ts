@@ -1,6 +1,3 @@
-// Usage for a Claude Code Account, counted from its own session logs (`<dir>/projects/**/*.jsonl`).
-// One assistant message can be logged on several lines; the last line per `message.id` wins. Each file's parse is
-// remembered until the file changes (core/file-memo.ts), so a refresh reads only the logs that grew.
 import { readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
@@ -57,11 +54,10 @@ export async function listJsonl(dir: string, out: string[] = []): Promise<string
     for (const e of entries) if (e.isFile() && e.name.endsWith('.jsonl')) out.push(join(dir, e.name))
     return out
   }
-  // WHY: walk subdirs concurrently but reassemble in original depth-first entry order for last-line-wins parity.
+  // WHY: reassembled in depth-first entry order, because the last line of a message wins.
   const nested = await mapLimit(subDirs, 64, (sub) => listJsonl(sub, []))
   let dirIdx = 0
   for (const e of entries) {
-    // Dirent types do not follow symlinks, so a linked directory can never loop the walk.
     if (e.isDirectory()) {
       for (const p of nested[dirIdx++]!) out.push(p)
     } else if (e.isFile() && e.name.endsWith('.jsonl')) {
@@ -327,7 +323,6 @@ async function parseFile(file: string): Promise<PackedUsage> {
         output: count(usage.output_tokens),
         cacheRead: count(usage.cache_read_input_tokens),
         cacheWrite: count(usage.cache_creation_input_tokens),
-        // Claude Code logs a placeholder model for some local rows; it is not a model anyone chose.
         ...(typeof row.message?.model === 'string' && row.message.model && row.message.model !== '<synthetic>'
           ? { model: row.message.model }
           : {}),
@@ -348,7 +343,6 @@ export async function claudeFileUsageTimestamps(file: string): Promise<Float64Ar
   return decodeUsage(await parseFile(file)).ts
 }
 
-/** Parsed session logs per Account directory; a file is parsed again only after it changed. */
 export const claudeUsageMemo = new FileMemo<PackedUsage>({ name: 'claude-usage', version: 3, shard: true })
 
 export async function readClaudeUsage(account: Account, ctx: ReadContext): Promise<UsageResult> {
@@ -363,7 +357,6 @@ export async function readClaudeUsage(account: Account, ctx: ReadContext): Promi
   const since = now - USAGE_DAYS * DAY_MS
   const memo = claudeUsageMemo.pass(account.dir)
 
-  // WHY: stat session logs concurrently while preserving file order for deterministic last-line-wins deduplication.
   const recent = (
     await mapLimit(files, 64, async (file) => {
       const st = await stat(file).catch(() => null)
@@ -371,7 +364,6 @@ export async function readClaudeUsage(account: Account, ctx: ReadContext): Promi
     })
   ).filter((x): x is { file: string; st: import('node:fs').Stats } => x !== null)
 
-  // WHY: parse cache misses concurrently while preserving `recent` order for deterministic cross-file dedupe.
   const parsedFiles = await mapLimit(recent, 8, ({ file, st }) =>
     memo.get(
       file,
@@ -398,7 +390,6 @@ export async function readClaudeUsage(account: Account, ctx: ReadContext): Promi
       detail: `session logs in the last ${USAGE_DAYS} days could not be parsed as JSON lines`,
     }
 
-  // WHY: identify cross-file overwritten keys in one pass so accumulation skips them without Map.delete or Entry allocations.
   let overwritten: Set<number> | null = null
   if (decoded.length > 1) {
     const seen = new Map<string, number>()

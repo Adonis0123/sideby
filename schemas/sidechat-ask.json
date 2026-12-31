@@ -141,6 +141,26 @@
                     },
                     "description": "Text files of which this answer saw only the beginning."
                   },
+                  "skills": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "name"
+                      ],
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "cut": {
+                          "type": "boolean",
+                          "const": true,
+                          "description": "Only the beginning of its text was used."
+                        }
+                      }
+                    },
+                    "description": "The skill the user chose for this question."
+                  },
                   "askedAt": {
                     "type": "string"
                   },
@@ -186,6 +206,10 @@
                   },
                   "totalMs": {
                     "type": "integer"
+                  },
+                  "waitedMs": {
+                    "type": "integer",
+                    "description": "How much of `totalMs` it waited for the user to allow or to say something."
                   },
                   "excerpt": {
                     "type": "object",
@@ -486,6 +510,11 @@
                           }
                         },
                         "description": "With `cannot-answer`: what would answer now, after it changed."
+                      },
+                      "broke": {
+                        "type": "boolean",
+                        "const": true,
+                        "description": "With `whole-failed`: sideby ended the run because a tool was not refused."
                       }
                     }
                   }
@@ -620,6 +649,26 @@
               },
               "description": "Text files of which this answer saw only the beginning."
             },
+            "skills": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "name"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "cut": {
+                    "type": "boolean",
+                    "const": true,
+                    "description": "Only the beginning of its text was used."
+                  }
+                }
+              },
+              "description": "The skill the user chose for this question."
+            },
             "askedAt": {
               "type": "string"
             },
@@ -665,6 +714,10 @@
             },
             "totalMs": {
               "type": "integer"
+            },
+            "waitedMs": {
+              "type": "integer",
+              "description": "How much of `totalMs` it waited for the user to allow or to say something."
             },
             "excerpt": {
               "type": "object",
@@ -965,6 +1018,11 @@
                     }
                   },
                   "description": "With `cannot-answer`: what would answer now, after it changed."
+                },
+                "broke": {
+                  "type": "boolean",
+                  "const": true,
+                  "description": "With `whole-failed`: sideby ended the run because a tool was not refused."
                 }
               }
             }
@@ -1028,6 +1086,23 @@
         },
         "text": {
           "type": "string"
+        },
+        "stage": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "starting"
+            },
+            {
+              "type": "string",
+              "const": "waiting"
+            },
+            {
+              "type": "string",
+              "const": "thinking"
+            }
+          ],
+          "description": "No text yet, and `text` is empty: `waiting` the tool runs, `thinking` its model thinks, `starting` it is started again for the last part of the conversation."
         }
       }
     },
@@ -1215,6 +1290,26 @@
               },
               "description": "Text files of which this answer saw only the beginning."
             },
+            "skills": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "name"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "cut": {
+                    "type": "boolean",
+                    "const": true,
+                    "description": "Only the beginning of its text was used."
+                  }
+                }
+              },
+              "description": "The skill the user chose for this question."
+            },
             "askedAt": {
               "type": "string"
             },
@@ -1260,6 +1355,10 @@
             },
             "totalMs": {
               "type": "integer"
+            },
+            "waitedMs": {
+              "type": "integer",
+              "description": "How much of `totalMs` it waited for the user to allow or to say something."
             },
             "excerpt": {
               "type": "object",
@@ -1560,6 +1659,11 @@
                     }
                   },
                   "description": "With `cannot-answer`: what would answer now, after it changed."
+                },
+                "broke": {
+                  "type": "boolean",
+                  "const": true,
+                  "description": "With `whole-failed`: sideby ended the run because a tool was not refused."
                 }
               }
             }

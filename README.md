@@ -89,7 +89,7 @@ On macOS, the same quota sits in the menu bar (`sideby menubar on`): click or pr
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Adonis0123/sideby/main/docs/assets/menubar-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Adonis0123/sideby/main/docs/assets/menubar.png">
-  <img alt="sideby macOS menu bar dropdown: a status card, each tool with 5-hour and weekly quota bars, reset times, and the suggested account marked" src="https://raw.githubusercontent.com/Adonis0123/sideby/main/docs/assets/menubar.png" width="468">
+  <img alt="sideby macOS menu bar dropdown: a status card, each tool with 5-hour and weekly quota bars, reset times, and the suggested account marked" src="https://raw.githubusercontent.com/Adonis0123/sideby/main/docs/assets/menubar.png" width="531">
 </picture>
 
 <details>
@@ -137,7 +137,7 @@ cc-switch's docs describe that switch: it writes the live settings file ([README
 | Keep sessions working while you are away without stopping on questions, and review Pending Decisions when you are back | **Unattended** in the panel, or `sideby unattended on` | [Unattended Mode](docs/guide/usage.md#unattended-mode) |
 | See each account's model and effort, and set them per account | `sideby model <account>` (or click the model in the panel) | [Model and effort](docs/guide/usage.md#model-and-effort) |
 | Choose whether Claude sessions connect to claude.ai by themselves (Remote Control), for every account at once | `sideby remote-control off` or `on` (or the panel's Settings) | [Remote Control](docs/guide/usage.md#remote-control) |
-| Find the skill for what you are doing and put it where you type with one click | the **Skills** tab of the [Orca plugin](mods/orca/README.md); in the panel, **Skills** copies it; or `sideby skills list` | [Skills and workflows](docs/guide/skills.md) |
+| Find the skill for what you are doing and put it where you type in a terminal with one click, or copy it for an Orca Chat | the **Skills** tab of the [Orca plugin](mods/orca/README.md); in the panel, **Skills** copies it; or `sideby skills list` | [Skills and workflows](docs/guide/skills.md) |
 | Keep a skill for yourself, so the AI does not pick it | the eye at the end of its row in Orca or in the panel's **Skills**; or `sideby skills manual <name>` | [Only when you call it](docs/guide/skills.md#only-when-you-call-it) |
 | Show some skills only in matching folders, or keep a repository's skills on demand | **Settings › Skill scopes** in the panel, or `sideby skills` (`sideby skills apply` for Antigravity CLI) | [Commands](docs/guide/commands.md) |
 | Pin the accounts you use most, put tools and accounts in your own order, and hide the ones you never use | `sideby pin claude:work`, `sideby order`, `sideby hide grok` (or the panel's Settings) | [Your own order](docs/guide/usage.md#your-own-order) |

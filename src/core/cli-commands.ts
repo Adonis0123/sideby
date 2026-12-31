@@ -1,7 +1,3 @@
-// The Command List (spec §3.38, ADR-0061): every `sideby` command a person or their AI runs, grouped by task, with a
-// one-line description in English and Chinese, an example and, where the Panel has a place for it, the Search Catalog
-// entry that takes the user there. `sideby --help` is generated from it, `sideby commands` lists it and the Panel
-// embeds it, so the three never drift apart. Internal entries sideby runs itself (hooks, `update-check`) are not in it.
 import { catalogNorm, type Words } from './search-catalog.ts'
 
 export type CommandGroupId =
@@ -22,24 +18,16 @@ export interface CommandGroup {
 }
 
 export interface CliCommand {
-  /** Stable: `sideby commands --json` and the Panel name it. */
   id: string
   group: CommandGroupId
-  /** The command line as `sideby --help` shows it. */
   usage: string
-  /** What `sideby --help` prints next to it, in English; it may name more options than `summary`. */
   help: string
-  /** One line for the Command List. */
   summary: Words
-  /** A line that runs as it is, with the demo names (`claude:work`, `cc008`). */
   example?: string
-  /** Its place in the "Common" group, 1 first. */
   common?: number
-  /** The Search Catalog id of its place in the Panel, for "Open in Panel". */
   feature?: string
 }
 
-/** Task groups, in the order `sideby --help`, `sideby commands` and the Panel show them. */
 export const COMMAND_GROUPS: readonly CommandGroup[] = [
   { id: 'accounts', title: { en: 'Accounts', zh: '账号' } },
   { id: 'start', title: { en: 'Start and open', zh: '启动与打开' } },
@@ -809,6 +797,17 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     example: 'sideby orca tag 61230c3d --yes',
   },
   {
+    id: 'orca.rebind',
+    group: 'sessions',
+    usage: 'sideby orca rebind <chat-id> <auto|account> [--yes]',
+    help: 'open an Orca Antigravity Chat with another account from its next start, when its own is off, gone or signed out',
+    summary: {
+      en: 'Open an Orca Antigravity Chat with another account',
+      zh: '换个账号打开 Orca 的 Antigravity Chat',
+    },
+    example: 'sideby orca rebind 61230c3d auto --yes',
+  },
+  {
     id: 'progress',
     group: 'sessions',
     usage: 'sideby progress [on|off]',
@@ -1138,20 +1137,14 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
   },
 ]
 
-/** The common commands, in the order the "Common" group shows them. */
 export function commonCommands(list: readonly CliCommand[] = CLI_COMMANDS): CliCommand[] {
   return list.filter((c) => c.common).sort((a, b) => (a.common ?? 0) - (b.common ?? 0))
 }
 
-/** The commands `main.ts` dispatches for a usage line: `run`; `pin` and `unpin` for `pin|unpin`; `list` for `sideby`. */
 export function commandWords(usage: string): string[] {
   return (usage.split(' ')[1] ?? 'list').split('|')
 }
 
-/**
- * Commands matching `query`, in catalog order. Every word of the query must appear in the usage, the example, the
- * description in either language or the group's title; an empty query matches everything. Runs in the Panel too.
- */
 export function filterCommands<
   T extends { usage: string; group: string; summary: { en: string; zh: string }; example?: string },
 >(
@@ -1188,7 +1181,6 @@ function wrapHelp(text: string): string[] {
   return lines
 }
 
-/** One command as `sideby --help` prints it: the usage, then its description from column 38, wrapped. */
 function helpEntry(c: CliCommand): string {
   const head = `  ${c.usage}`
   const pad = ' '.repeat(HELP_COL)
@@ -1199,7 +1191,6 @@ function helpEntry(c: CliCommand): string {
   return out.join('\n')
 }
 
-/** `sideby --help`: the commands grouped by task, from the Command List, then the options and the notes. */
 export function cliHelp(list: readonly CliCommand[] = CLI_COMMANDS): string {
   const parts = [
     'sideby — run every AI coding account side by side',
@@ -1238,7 +1229,6 @@ For AI agents:
 Updates: once a day sideby asks the npm registry for its newest version and says so after a command.
   Turn it off with NO_UPDATE_NOTIFIER=1 or config "update": { "check": false }; "auto": true installs by itself.`
 
-/** What the Panel embeds: everything but the `--help` text, which only the terminal shows. */
 export function commandListForPage(): {
   groups: readonly CommandGroup[]
   commands: Omit<CliCommand, 'help'>[]

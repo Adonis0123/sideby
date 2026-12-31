@@ -36,15 +36,11 @@ export function thresholdMessage(brief: string, window: WindowReading): string {
   return `sideby: this account's ${windowText(window)}. Finish the current step, update the handoff brief at ${brief} (${TEMPLATE}; ${RULES}), then end your turn. sideby will start the next account from that brief. ${ANSWER_IN_USERS_LANGUAGE}`
 }
 
-/**
- * At the threshold while the session waits on background work (ADR-0056): sideby woke it, so it says who is speaking,
- * and the Brief must carry the background tasks, which stop when sideby ends the session.
- */
+/** WHY: sideby woke this session, so the text says who is speaking (ADR-0056). */
 export function idleThresholdMessage(brief: string, window: WindowReading): string {
   return `sideby: this is sideby Auto Handoff, set up when this session started. While you wait on background work, this account's ${windowText(window)}. Update the handoff brief at ${brief} (${TEMPLATE}; also name each background task still running, what it is doing and where its work lives: they stop when sideby ends this session, so the next account has to pick them up; ${RULES}). Start no new background work, then end your turn. sideby will start the next account from that brief. ${ANSWER_IN_USERS_LANGUAGE}`
 }
 
-/** At the threshold when the session cannot write a Brief: sideby puts one together from its records. */
 export function endTurnMessage(window: WindowReading): string {
   return `sideby: this account's ${windowText(window)}. Finish the current step and end your turn; sideby will start the next account and tell it what you did. ${ANSWER_IN_USERS_LANGUAGE}`
 }
@@ -53,7 +49,6 @@ export function stopMessage(brief: string): string {
   return `sideby: before you stop, update the handoff brief at ${brief} (${TEMPLATE}; ${RULES}), then end your turn. ${ANSWER_IN_USERS_LANGUAGE}`
 }
 
-/** At session start (Claude): this session may hand its task to another account when the user asks. */
 export function sessionStartMessage(ref: string, brief: string, chat = false): string {
   return `sideby: this session runs in ${ref} under sideby with Auto Handoff. If the user wants this task to go on in another account ("continue in cc008", "hand it back to cc008"), do not ask them to start that account: write a handoff brief to ${brief} (${TEMPLATE}; ${RULES}), run \`sideby handoff ready --to <account>\` (an account or short command), tell the user the account it prints, and end your turn. sideby then ends this session and starts that account in this ${chat ? 'chat' : 'terminal'}. ${ANSWER_IN_USERS_LANGUAGE}`
 }
@@ -65,14 +60,12 @@ const WHY = {
   manual: 'the user asked to hand over',
 } as const
 
-/** ADR-0158: the AI tells the user which Account to sign in to; signing in needs a person. */
 export const signInNote = (refs: readonly string[]) =>
   `Tell the user once to sign in again: ${refs.map((r) => `\`sideby login ${r}\``).join(', ')}. It opens a browser, so do not run it yourself.`
 
 /**
- * The next session's first prompt: the Brief's path only, never its text (it would show in a process list).
- * For Hosts without a native launch naming flag (`FamilyHandoff.titleArgs`), `taskTitle` puts a short sanitized task
- * name at the start so the Host's automatic titler names the session after the real task (ADR-0121).
+ * WHY: the Brief's path only, never its text, which would show in a process list. `taskTitle` comes first so that a
+ * Host without a naming flag titles the session after the real task (ADR-0121).
  */
 export function firstPrompt(
   fromRef: string,
@@ -95,7 +88,6 @@ export function waitNotice(ref: string, until: string, pressure?: number): strin
   return `sideby: ${ref} ${now}; its quota is back at ${clock(until)}, so ${then} and goes on by itself instead of moving to another account. To move on now, type: ! sideby handoff ready`
 }
 
-/** A desktop notification through the Host (OSC 9 and OSC 777), the only output `StopFailure` keeps. */
 export function notifySequence(text: string): string {
   const safe = [...text].map((ch) => (ch < ' ' || ch === '\u007f' ? ' ' : ch)).join('')
   return `\u001b]9;${safe}\u0007\u001b]777;notify;sideby;${safe}\u0007`

@@ -1,7 +1,3 @@
-// How Grok Build takes part in a Handoff (spec §3.17). Since its Quota comes from its own CLI (spec §3.26), it starts
-// one at the Handoff Threshold, and still after a turn failed at the limit. Interactive `grok` has no launch option for hooks: `sideby handoff setup grok` adds
-// `hooks/sideby-handoff.json` to the Main Account and Doctor copies it to the others (verified 2026-10-09).
-// The hook inherits Grok's sandbox, so the profile decides whether a run may start or receive.
 import { mkdir, readFile, rm, rmdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { sha256, writeFileAtomic } from '../../core/fs-safe.ts'
@@ -18,7 +14,6 @@ import {
 import { tomlValue } from '../shared/toml.ts'
 import { grokBrief } from './brief.ts'
 
-/** From `grok --help`. */
 export const GROK_ARGS: ArgRules = {
   valued: [
     '--agent',
@@ -55,7 +50,6 @@ export const GROK_ARGS: ArgRules = {
 export const ETC_GROK = '/etc/grok'
 export const HOOK_FILE = 'sideby-handoff.json'
 
-/** The text of Grok's config layers that decide the sandbox, leader and hook policy; missing files are null. */
 export interface GrokLayers {
   etcRequirements: string | null
   homeRequirements: string | null
@@ -68,11 +62,6 @@ const str = (v: string | boolean | undefined) => (typeof v === 'string' ? v : un
 const bool = (v: string | boolean | undefined) => (typeof v === 'boolean' ? v : undefined)
 const first = <T>(...vs: (T | undefined)[]) => vs.find((v) => v !== undefined)
 
-/**
- * The effective sandbox profile, leader setting and managed-hooks pin, in Grok's precedence (spec §3.17):
- * requirements (`/etc` over `$GROK_HOME`, a pin) > command line > environment > `config.toml` > managed config
- * (`$GROK_HOME` over `/etc`) > the default `off`.
- */
 export function grokPolicy(layers: GrokLayers, args: readonly string[], env: Env) {
   const read = (key: [string, string]) => (t: string | null) =>
     t === null ? undefined : tomlValue(t, ...key)
@@ -171,10 +160,6 @@ export function grokEligibility(
 
 const hookCommand = (event: string) => `sideby handoff-hook grok ${event}`
 
-/**
- * The file sideby 0.13 and earlier wrote: no `PostToolUse`, since Grok had no Quota to prepare a Handoff from then.
- * Setup replaces it, teardown removes it (spec §3.26).
- */
 export const GROK_HOOK_FILE_V1 = `${JSON.stringify(
   {
     hooks: {
@@ -186,14 +171,11 @@ export const GROK_HOOK_FILE_V1 = `${JSON.stringify(
   2,
 )}\n`
 
-/** The whole file setup writes; teardown removes it only while it is still exactly this (or `GROK_HOOK_FILE_V1`). */
 export function grokHookFileText(): string {
   const hooks = {
     hooks: {
-      // Quota Pressure after each tool call, to prepare and start a Handoff before the limit (spec §3.26).
       PostToolUse: [{ hooks: [{ type: 'command', command: hookCommand('PostToolUse') }] }],
       Stop: [{ hooks: [{ type: 'command', command: hookCommand('Stop') }] }],
-      // Observation hooks get 5 seconds by default; putting a Brief together may take longer.
       StopFailure: [{ hooks: [{ type: 'command', command: hookCommand('StopFailure'), timeout: 60 }] }],
     },
   }
@@ -257,7 +239,6 @@ export const grokHookSetup: QuotaSetup = {
         message: `${shown} changed since setup; delete it yourself if you no longer want it`,
       }
     await rm(file)
-    // Setup may have made the directory; an empty one goes too, so the Main Account is back as it was.
     await rmdir(join(ctx.home, '.grok', 'hooks')).catch(() => {})
     return {
       ok: true,

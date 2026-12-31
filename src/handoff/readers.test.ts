@@ -1,5 +1,3 @@
-// Per-Host hook readers (spec §3.17): a used-up Quota is told apart from a transient rate limit, and a half-written
-// rollout line does not hide the last good one.
 import assert from 'node:assert/strict'
 import { appendFile } from 'node:fs/promises'
 import { describe, it } from 'node:test'
@@ -9,7 +7,6 @@ import { claudeHookReader } from '../families/claude/handoff-hook.ts'
 import { codexHookReader } from '../families/codex/handoff-hook.ts'
 import { grokHookReader } from '../families/grok/handoff-hook.ts'
 
-/** The fullest window's used percent, as the hook reads it; null when unknown. */
 const top = (w: { usedPercent: number }[] | null) => (w ? Math.max(0, ...w.map((x) => x.usedPercent)) : null)
 
 const NOW = new Date('2026-10-09T12:00:00Z')
@@ -36,7 +33,6 @@ describe('Claude hook reader', () => {
           hit({ error: 'rate_limit', last_assistant_message: "You've hit your weekly limit" }, null),
           true,
         )
-        // A throttle is not a used-up Quota.
         assert.equal(hit({ error: 'rate_limit', error_details: "You've hit your rate limit" }, 35), false)
         assert.equal(hit({ error: 'rate_limit', error_details: 'Rate limit reached' }, 35), false)
       },

@@ -14,13 +14,8 @@ import type { OrcaPluginRefreshResult } from './orca-plugin.ts'
 import { SKILL_INSTALL, SKILL_UPDATE } from './skill-check.ts'
 import type { SkillUpdatePlan, UpdateDeps } from './update.ts'
 
-/**
- * The skill step the new code runs by name. `--skill` updates only the installed skill: it never installs the CLI,
- * even when the registry has moved on since the user confirmed.
- */
 export const SKILL_SYNC = ['sideby', 'update', '--skill', '--yes'] as const
 
-/** Runs the skills tool when the plan says the skill is outdated and sideby may; null when it did nothing. */
 export async function runSkillUpdate(
   m: UpdateDeps,
   plan: SkillUpdatePlan | undefined,
@@ -34,8 +29,7 @@ export async function runSkillUpdate(
     .catch((e: unknown) => ({ code: 1, output: e instanceof Error ? e.message : String(e) }))
   if (r.code !== 0)
     return { ok: false, message: `\`${plan.command}\` failed (exit ${r.code}); run it yourself to see why` }
-  // The skills tool exits 0 when its install record does not list the skill: it changed nothing, and the skill is
-  // as old as before.
+  // WHY: the skills tool exits 0 when its record does not list the skill, though it changed nothing.
   if (/No installed skills found/i.test(r.output))
     return {
       ok: false,
@@ -46,30 +40,13 @@ export async function runSkillUpdate(
 
 export interface AfterInstallOptions {
   home: string
-  /** Frees the install lock. Called once, before anything starts that takes the lock itself. */
   release: () => Promise<void>
-  /** Write an installed desktop app again from the new code (an Update). */
   app?: boolean
-  /**
-   * Points an existing login item at the new code; undefined when there is none. Without it, `sideby autostart
-   * --refresh` of the new code does that where a login item is installed.
-   */
   autostart?: () => Promise<boolean | undefined>
-  /**
-   * The installed sideby skill: `plan` when the caller has looked at it (an Update), `by-name` when only the new code
-   * can tell (a switch back to npm). Absent: nothing to bring along.
-   */
   skill?: { plan: SkillUpdatePlan | undefined } | 'by-name'
-  /**
-   * `background` (the Panel): the new code updates the skill on its own after the answer. Its fetch can take minutes,
-   * and a Portal that moves to the new code, or the Panel restarting from it, ends the request it runs in.
-   */
   skillSync?: 'wait' | 'background'
-  /** The port of the background Panel to start again, or null when none runs. */
   panelPort?: () => Promise<number | null>
-  /** WHY: refresh an installed Orca `local.sideby-sessions` plugin alongside installs unless explicitly skipped (ADR-0119). */
   orcaPlugin?: boolean
-  /** WHY: expected sideby package directory and target version so source-path drift and stale versions are caught (ADR-0119). */
   packageDir?: string
   targetVersion?: string
   onOutput?: (text: string) => void
@@ -78,20 +55,15 @@ export interface AfterInstallOptions {
 export interface AfterInstallResult {
   restartedPanel: boolean
   refreshedApp: boolean
-  /** Absent when there is no login item. */
   refreshedAutostart?: boolean
-  /** WHY: distinguishes updated, up-to-date, source-moved, approval-required, and failed; absent when not installed (ADR-0119). */
   orcaPluginStatus?: Exclude<OrcaPluginRefreshResult['status'], 'not-installed'>
   orcaPluginUpdated?: boolean
   orcaPluginMessage?: string
   orcaPluginApprovalCommand?: string
   orcaPluginApprovalDetails?: string
-  /** `plan`, waited for: the skill was updated (true) or that failed (false); absent when it was not tried. */
   skillUpdated?: boolean
   skillMessage?: string
-  /** `by-name`, waited for: `sideby update --skill --yes` of the new code succeeded. */
   skillSynced?: boolean
-  /** `background`: `sideby update --skill --yes` of the new code started on its own. */
   skillSyncStarted?: boolean
 }
 
@@ -106,7 +78,6 @@ async function autostartByName(m: UpdateDeps, home: string, env: Env): Promise<b
   return panel
 }
 
-/** Runs the steps above in their order. Never throws, and a failed step never fails the install before it. */
 export async function afterInstall(
   m: UpdateDeps,
   env: Env,
@@ -119,8 +90,6 @@ export async function afterInstall(
     await o.release().catch(() => {})
   }
   try {
-    // By name, from the new code: the app records its own Node and entry and carries the icon of the version that
-    // wrote it. Only where one is installed.
     const refreshedApp =
       !!o.app &&
       (await m.appInstalled(o.home, env).catch(() => false)) &&
@@ -167,7 +136,6 @@ export async function afterInstall(
     const plan = o.skill && o.skill !== 'by-name' ? o.skill.plan : undefined
     const due = o.skill === 'by-name' || (!!plan?.outdated && plan.canRun)
     let skill: Partial<AfterInstallResult> = {}
-    // In place, under the lock, so a skill update never runs beside another install.
     if (due && !background && plan) {
       const r = await runSkillUpdate(m, plan, env, o.onOutput)
       if (r) skill = { skillUpdated: r.ok, skillMessage: r.message }

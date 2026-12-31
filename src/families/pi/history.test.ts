@@ -1,5 +1,3 @@
-// pi's Session History reader (spec §3.33): the `session` header and `message` records; tool results and thinking stay
-// out; the first prompt is the Session Title.
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { type FakeHome, withFakeHome } from '../../../testing/index.ts'

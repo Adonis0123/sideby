@@ -3,16 +3,12 @@
 import type { PlanFile, RunState, WindowReading } from '../core/handoff-chain.ts'
 import type { QuotaWindow } from '../types.ts'
 
-/** Finished turns kept per window. */
 export const TURNS_KEPT = 5
-/** How many of the largest recent turn the window must still have room for. */
 export const HEADROOM = 1.5
-/** Never later than this: at 100 the limit is already hit. */
 export const LEVEL_MAX = 99
 
 type Levels = Pick<PlanFile, 'prepareAt' | 'threshold' | 'adaptive'>
 
-/** The used percent at which `label` hands over in this run. */
 export function handOverLevel(label: string, plan: Levels, state: RunState): number {
   const used = state.turnUse?.[label]
   if (plan.adaptive !== true || !used?.length) return plan.threshold
@@ -26,7 +22,6 @@ export const reading = (w: QuotaWindow): WindowReading => ({
   resetsAt: w.resetsAt,
 })
 
-/** The window that reached its level, the one furthest past it when several have; undefined when none has. */
 export function crossedWindow(
   windows: readonly QuotaWindow[],
   plan: Levels,
@@ -40,23 +35,17 @@ export function crossedWindow(
   return best && reading(best.w)
 }
 
-/** The fullest window, to name in a message when none is past its level (the preparing step, a limit hit). */
 export function fullestWindow(windows: readonly QuotaWindow[]): WindowReading | undefined {
   let top: QuotaWindow | undefined
   for (const w of windows) if (!top || w.usedPercent > top.usedPercent) top = w
   return top && reading(top)
 }
 
-/**
- * Two readings belong to one window when their reset times are within 10 minutes: Codex derives the time from a
- * relative `resets_in_seconds`, so it moves a little between readings.
- */
 function sameWindow(a: string, b: string): boolean {
   const d = Math.abs(Date.parse(a) - Date.parse(b))
   return Number.isFinite(d) && d < 10 * 60_000
 }
 
-/** The readings a run starts measuring from, when no `Stop` has set them yet. */
 export function firstMark(state: RunState, windows: readonly QuotaWindow[]): RunState | undefined {
   if (state.turnMark || windows.length === 0) return undefined
   return {
@@ -67,10 +56,6 @@ export function firstMark(state: RunState, windows: readonly QuotaWindow[]): Run
   }
 }
 
-/**
- * At a `Stop`: each window's growth since the last one joins its recent turns (growth across a reset, or none at
- * all, is not a turn's use), and today's readings become the next turn's starting point.
- */
 export function recordTurn(state: RunState, windows: readonly QuotaWindow[]): RunState {
   const turnUse: Record<string, number[]> = { ...state.turnUse }
   const turnMark: NonNullable<RunState['turnMark']> = {}

@@ -1,5 +1,4 @@
-// ADR-0136, spec §3.62: which skills a user calls after a session's first prompt, ranked, and which of them one session
-// can use. Names, counts and times only, kept in memory while the process runs.
+// ADR-0136: names, counts and times only, kept in memory while the process runs.
 import { skillHostOf } from '../families/skill-hosts.ts'
 import type { Runtime } from '../runtime.ts'
 import type { FollowUps } from './history.ts'
@@ -7,7 +6,6 @@ import { liveKey } from './live-sessions.ts'
 import { mapLimit } from './live-sessions-procs.ts'
 import type { ListedSkill, SkillMoment } from './skill-list.ts'
 
-/** ADR-0136: a call loses half its weight each time its session has been quiet for this many days. */
 export const HALF_LIFE_DAYS = 30
 export const MAX_CHIPS = 3
 
@@ -15,11 +13,9 @@ export interface RankedSkill {
   name: string
   count: number
   last: number
-  /** ADR-0136: `callWeight` of each call, summed. */
   score: number
 }
 
-/** ADR-0136: 0.5 ^ (days since the call's session was last active / HALF_LIFE_DAYS). */
 export const callWeight = (at: number, now: number): number =>
   0.5 ** (Math.max(0, now - at) / 86_400_000 / HALF_LIFE_DAYS)
 
@@ -50,12 +46,10 @@ export interface SkillChip {
   call: string
   hint?: string
   count: number
-  /** ADR-0136: how many skills rank above it, the same for a tie; skills never called come after all others. */
   rank: number
   moments?: SkillMoment[]
 }
 
-/** ADR-0136: the skills one Family can call, by the ranking: the first MAX_CHIPS, and as many tied to each moment. */
 export function chipsFor(
   skills: readonly ListedSkill[],
   family: string,
@@ -92,16 +86,14 @@ export function chipsFor(
     }))
 }
 
-/** ADR-0136: whether sideby can tell, on this Family's screen, that nothing is typed; without that it is sent nothing. */
+/** ADR-0136: without a readable input box sideby cannot tell that nothing is typed there, so it sends nothing. */
 export const takesSkills = (family: string): boolean => skillHostOf(family)?.box !== undefined
 
 export interface SkillChips {
   known: boolean
-  /** By `liveKey(account, dir)`. */
   chips: Record<string, SkillChip[]>
 }
 
-/** ADR-0136: the chips for sessions of these Accounts in these folders; each skill folder read once per place. */
 export async function skillChips(
   rt: Runtime,
   places: readonly { account: string; dir: string }[],

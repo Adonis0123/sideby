@@ -29,7 +29,6 @@ const ctx = (h: FakeHome): ReadContext => ({
 
 const json = async (p: string) => JSON.parse(await readFile(p, 'utf8'))
 
-/** main has no key and 001 links to it; 002 holds; 003 refuses; 004 has no settings.json. */
 async function setUp(h: FakeHome) {
   await h.write('.claude/settings.json', `{\n    "env": { "X": "${MARKER}" }\n}\n`)
   await mkdir(h.path('.claude-001'), { recursive: true })
@@ -91,7 +90,6 @@ describe('sideby messages inbound', () => {
         env: { X: MARKER },
         crossSessionInbound: 'accept',
       })
-      // The file keeps its own indentation, and the link still points where it did.
       assert.match(await readFile(h.path('.claude/settings.json'), 'utf8'), /^\{\n {4}"env"/)
       assert.equal(await readlink(h.path('.claude-001/settings.json')), h.path('.claude/settings.json'))
       assert.deepEqual(await json(h.path('.claude-002/settings.json')), {
@@ -106,7 +104,6 @@ describe('sideby messages inbound', () => {
       )
       assert.equal((await acceptInbound(all, ctx(h))).results.length, 0)
 
-      // Someone changes 002 afterwards: undo leaves it alone and puts back only the main file.
       await writeFile(h.path('.claude-002/settings.json'), '{"crossSessionInbound":"hold"}')
       const u = await undoInbound(all, ctx(h))
       assert.deepEqual(
@@ -176,7 +173,6 @@ describe('values sideby leaves alone', () => {
       )
       assert.deepEqual(diffSnapshots(before, await snapshot(h.home)), [])
 
-      // "hold" goes back to "hold"; a key that was not there goes away again.
       await h.write('.claude-hold/settings.json', '{"crossSessionInbound":"hold","x":1}')
       await h.write('.claude-none/settings.json', '{"x":1}')
       const two = [acct(h, 'hold'), acct(h, 'none')]

@@ -51,11 +51,9 @@ export interface FoldPass {
   looks: Look[]
 }
 
-/** ADR-0144: a file or folder of the duplicate as a pass saw it, and the file in the Main Account that stands for it. */
 interface Look {
   path: string
   mark: string
-  /** With a mark, a file of the Main Account's own; without, the same file under a second name. */
   target?: { path: string; mark?: string }
 }
 
@@ -112,7 +110,6 @@ const code = (err: unknown) => (err as NodeJS.ErrnoException).code
 const linkStop = (path: string) =>
   new FoldStop('link', path, `${path} is a link or something sideby does not expect there`)
 
-/** ADR-0144: a file or stage file of a Project's memory: its Project and its name in the memory folder. */
 export function memoryFile(rel: string): { project: string; name: string } | null {
   const [root, project, folder, ...rest] = rel.split('/')
   return root === 'projects' && rest.length && (folder === 'memory' || folder === FOLD_STAGE)
@@ -137,12 +134,9 @@ function besideTranscript(account: string, rel: string): string | undefined {
 export async function foldPass(input: FoldPassInput, out = noPass()): Promise<FoldPass> {
   const { src: srcRoot, dst: dstRoot, apply } = input
   const account = input.account.replace(/[^A-Za-z0-9._-]/g, '-')
-  /** What each memory note of the Project being read is called in the Main Account, by the folder it came from. */
   const notes = new Map<string, Map<string, string>>()
   const folderOf = (rel: string) => rel.split('/')[2]!
-  /** What an index will hold, when this pass only looks. */
   const planned = new Map<string, string>()
-  /** Which file will have a name of the Main Account, when this pass only looks. */
   const reserved = new Map<string, string>()
 
   const settled = (list: string[] | null, rel: string, to: string): void => {
@@ -155,7 +149,6 @@ export async function foldPass(input: FoldPassInput, out = noPass()): Promise<Fo
     notes.set(folderOf(rel), of.set(was.name, is.name))
   }
 
-  /** What stands at a path of the Main Account, looking through no link on the way; null when nothing does. */
   const inMain = async (rel: string) => {
     let at = dstRoot
     for (const part of dirname(rel).split('/')) {
@@ -183,7 +176,6 @@ export async function foldPass(input: FoldPassInput, out = noPass()): Promise<Fo
     }
   }
 
-  /** A link to the very place it has in the Main Account: already shared, nothing to bring over. */
   const shared = async (rel: string, to: string): Promise<boolean> => {
     const real = await realpathOrNull(join(srcRoot, rel))
     const own = await realpathOrNull(srcRoot)

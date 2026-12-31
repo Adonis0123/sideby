@@ -1,11 +1,8 @@
-// JSON Schemas for every `--json` output. Additive changes keep schemaVersion 1; removals, renames or
-// meaning changes bump it (spec §3.9). `pnpm schemas` writes these to schemas/*.json.
 import { type TSchema, Type } from 'typebox'
 import { ConfigSchema, HandoffSettingsSchema, UnattendedSlotSchema } from '../core/config.ts'
 
 const Str = Type.String()
 const MODE = Type.Union([Type.Literal('name-only'), Type.Literal('user-invocable-only'), Type.Literal('off')])
-/** ADR-0120: one repo-file Host's files in one repository; `root` only in `sideby skills --json`. */
 const RepoFilesPlanJson = (withRoot: boolean) =>
   Type.Object({
     ...(withRoot ? { root: Type.String({ description: 'The `repoSkills` entry, as written.' }) } : {}),
@@ -37,7 +34,6 @@ const RepoFilesPlanJson = (withRoot: boolean) =>
       { description: 'The main checkout first, then each linked worktree.' },
     ),
   })
-/** Why sideby cannot do something itself (spec §3.23); `reason` keeps the English text. */
 const ReasonCode = Type.Union(
   ['local-build', 'npx', 'volta', 'not-writable', 'project', 'source', 'skill-in-git'].map((k) =>
     Type.Literal(k),
@@ -53,8 +49,6 @@ const NetworkProbeStatus = Type.Union([
   Type.Literal('error'),
 ])
 
-/** One Pending Decision of Unattended Mode (spec §3.37). */
-/** ADR-0135: in the hint file as written; in `skills list` only with names that were found. */
 const SkillSteps = {
   nodes: Type.Array(
     Type.Object({
@@ -68,7 +62,6 @@ const SkillBranch = Type.Object({
   branch: Str,
   steps: Type.Array(Type.Object({ step: Type.Number(), ...SkillSteps })),
 })
-/** ADR-0141: as a file may write it; sideby numbers the steps itself where it does not. */
 const SkillBranchFile = Type.Object({
   branch: Type.Optional(Str),
   steps: Type.Array(Type.Object({ step: Type.Optional(Type.Number()), ...SkillSteps })),
@@ -148,7 +141,6 @@ const UrgentCategory = Type.Union(
   },
 )
 
-/** One Pending Decision as `sideby unattended pending` lists it: with its Project, state and reply (ADR-0078). */
 const PendingRow = Type.Intersect([
   PendingDecision,
   Type.Object({
@@ -182,7 +174,6 @@ const PendingRow = Type.Intersect([
   }),
 ])
 
-/** One Project's counts in `sideby unattended pending` (ADR-0078). */
 const PendingProject = Type.Object({
   project: Type.String({ description: 'The Project, as in each row; "" for those without a folder.' }),
   projectName: Type.String({ description: 'Its short name; "" for those without a folder.' }),
@@ -191,7 +182,6 @@ const PendingProject = Type.Object({
   done: Type.Integer({ description: 'Done ones (only with --all).' }),
 })
 
-/** The menu bar shortcut (`sideby menubar hotkey`, spec §3.31). */
 const hotkeyProps = {
   keys: Type.String({
     description: 'As config `menubar.hotkey` holds it, or the default: `opt+x`, `off`.',
@@ -211,7 +201,6 @@ const hotkeyProps = {
   ),
 }
 const MenubarHotkeyView = Type.Object(hotkeyProps)
-/** `sideby menubar sort` (spec §3.31): how each tool lists its accounts in the menu. */
 const sortProps = {
   sort: Type.String({
     enum: ['order', 'room'],
@@ -221,7 +210,6 @@ const sortProps = {
   isDefault: Type.Boolean({ description: 'True for `order`, the default.' }),
 }
 
-/** `sideby autostart` and `sideby menubar` (ADR-0029, ADR-0034, ADR-0055): the login item sideby writes. */
 const loginItem = (current: string) =>
   Type.Object({
     schemaVersion: Version,
@@ -709,10 +697,6 @@ const AppProfile = Type.Object(
   },
 )
 
-/**
- * On any `--json` output when there is something to mention once the task is done (spec §3.23): a newer sideby in the
- * cached Update Check, or an installed sideby skill for another version. Off with SIDEBY_NO_UPDATE_NOTIFIER.
- */
 const Notice = Type.Object(
   {
     update: Type.Optional(
@@ -949,6 +933,11 @@ const MenubarRow = Type.Object({
       description: 'This refresh asked the Host for this account and the answer failed.',
     }),
   ),
+  checkFailed: Type.Optional(
+    Type.Literal(true, {
+      description: 'The last check of this account failed; `tip` says why and what to do.',
+    }),
+  ),
   note: Type.String({
     description: 'A no-quota explanation, or an old-reading warning beside the bars.',
   }),
@@ -1130,7 +1119,6 @@ const HistoryCategories = Type.Object(
   { description: 'Set when a plugin sorts Projects into Project Categories (ADR-0044).' },
 )
 
-/** One Grok account's speed status line (spec §3.52, ADR-0109). */
 const SpeedAccount = Type.Object({
   account: Type.String(),
   file: Type.String({ description: "The account's config.toml, with ~ for the home folder." }),
@@ -1237,6 +1225,15 @@ const SideTurnJson = Type.Object({
   cut: Type.Optional(
     Type.Array(Str, { description: 'Text files of which this answer saw only the beginning.' }),
   ),
+  skills: Type.Optional(
+    Type.Array(
+      Type.Object({
+        name: Str,
+        cut: Type.Optional(Type.Literal(true, { description: 'Only the beginning of its text was used.' })),
+      }),
+      { description: 'The skill the user chose for this question.' },
+    ),
+  ),
   askedAt: Str,
   account: Type.String({ description: 'The Account that answers.' }),
   accountLabel: Str,
@@ -1249,6 +1246,11 @@ const SideTurnJson = Type.Object({
   }),
   firstTextMs: Type.Optional(Type.Integer()),
   totalMs: Type.Optional(Type.Integer()),
+  waitedMs: Type.Optional(
+    Type.Integer({
+      description: 'How much of `totalMs` it waited for the user to allow or to say something.',
+    }),
+  ),
   excerpt: Type.Optional(
     Type.Object(
       {
@@ -1309,6 +1311,11 @@ const SideTurnJson = Type.Object({
           },
           { description: 'With `cannot-answer`: what would answer now, after it changed.' },
         ),
+      ),
+      broke: Type.Optional(
+        Type.Literal(true, {
+          description: 'With `whole-failed`: sideby ended the run because a tool was not refused.',
+        }),
       ),
     }),
   ),
@@ -2085,7 +2092,6 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
       requested: Type.Literal(true),
       next: Type.Optional(Str),
       brief: Type.Optional(Str),
-      /** The session was waiting for its quota, so the handoff starts now instead of after a turn (ADR-0018). */
       now: Type.Optional(Type.Literal(true)),
     },
     { title: 'sideby handoff ready --json' },
@@ -2843,6 +2849,15 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
         turn: Str,
         at: Type.Integer({ description: 'The answer is what it was up to here, then `text`.' }),
         text: Str,
+        stage: Type.Optional(
+          Type.Union(
+            ['starting', 'waiting', 'thinking'].map((s) => Type.Literal(s)),
+            {
+              description:
+                'No text yet, and `text` is empty: `waiting` the tool runs, `thinking` its model thinks, `starting` it is started again for the last part of the conversation.',
+            },
+          ),
+        ),
       }),
       Type.Object({
         schemaVersion: Version,
@@ -5068,7 +5083,6 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
     meaning: Type.Optional(Str),
     takes: Type.Optional(Str),
   }),
-  // `sideby theme` (spec §3.34, ADR-0050).
   theme: Type.Object({
     schemaVersion: Version,
     folder: Type.String({ description: 'Where Theme Files go, with ~ for the home folder.' }),
@@ -5600,6 +5614,17 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
       detail: Type.Optional(Str),
     },
     { title: 'sideby history open --json' },
+  ),
+  'orca-rebind': Type.Object(
+    {
+      schemaVersion: Version,
+      previous: Type.Optional(Str),
+      account: Str,
+      accountLabel: Str,
+      changed: Type.Boolean(),
+      applied: Type.Boolean(),
+    },
+    { title: 'sideby orca rebind --json' },
   ),
   'orca-tag': Type.Object(
     {

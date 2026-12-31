@@ -16,7 +16,6 @@ import type { LiveSessionDeps, ProcessInfo } from './live-sessions-procs.ts'
 import { ORCA_SESSION_PREFIX } from './orca-chat.ts'
 import { chainIdsMatching, type HandoffChain, laterHops, readHandoffChains } from './session-handoffs.ts'
 
-/** How the candidates are offered when a target names several Sessions. */
 export interface SessionNext {
   verb: string
   command: (id: string) => string
@@ -24,7 +23,6 @@ export interface SessionNext {
 
 const COPY: SessionNext = { verb: 'copy', command: (id) => `sideby sessions copy ${id}` }
 
-/** The Session picked, and the original id when an Auto Handoff chain led from it to this Session (ADR-0057). */
 export interface PickedSession {
   session: LiveSession
   handedOverFrom?: string
@@ -32,11 +30,9 @@ export interface PickedSession {
 
 export interface Handoffs {
   chains: readonly HandoffChain[]
-  /** The Account label of a session id that no longer runs, when the Host still has its record. */
   accountOf?: (sessionId: string) => string | undefined
 }
 
-/** The one session id of a Handoff chain `target` names, when it names exactly one and a later hop exists. */
 function handedOverId(
   target: string,
   chains: readonly HandoffChain[],
@@ -54,10 +50,6 @@ function handedOverId(
   return id && laterHops(chains, id).length ? id : undefined
 }
 
-/**
- * Follows a session id an Auto Handoff chain passed on: the newest later hop that is a Live Session. Undefined when
- * the id is in no chain or is its last hop; a UserError naming the last hop when no later hop still runs.
- */
 function followHandoff(
   target: string,
   sessions: readonly LiveSession[],
@@ -79,17 +71,11 @@ function followHandoff(
   )
 }
 
-/**
- * The one Session `target` names: a session id (or its first 8 or more characters), else an Account whose single
- * Live Session it is. Several Sessions, or none, are a UserError that says what to run next.
- */
 export function pickSession(
   target: string,
   sessions: readonly LiveSession[],
   account: { ref: string; label: string } | undefined,
-  /** How the candidates are offered; `sessions copy` when left out. */
   next: SessionNext = COPY,
-  /** The Handoff chains, and the Account label of a session id whose record the Host still has. */
   handoffs: Handoffs = { chains: [] },
 ): PickedSession {
   // WHY: ADR-0088 dual-ID addressing accepts ONLY exact `orca_session_id:<id>`, never bare Orca UUIDs.
@@ -139,12 +125,7 @@ export function pickSession(
   })
 }
 
-/**
- * Lists the Live Sessions and picks the one `target` names, reading `target` as an Account (ref or alias) when it is
- * one, and following a Handoff chain when it is a session id that no longer runs (ADR-0057). `onListed` sees the
- * listing before the pick, so its problems can be shown also when the pick fails; the listing is returned too, for
- * callers that look for the sending Session in it. Its Sessions carry `handedOverFrom` where a chain led to them.
- */
+// WHY: `onListed` sees the listing before the pick, so its problems are shown also when the pick fails.
 export async function selectSession(
   rt: Runtime,
   target: string,
@@ -173,13 +154,10 @@ export async function selectSession(
   if (!target.startsWith(ORCA_SESSION_PREFIX)) {
     try {
       account = { ref: (await rt.resolve(target)).ref, label: target }
-    } catch {
-      // not an Account: a session id
-    }
+    } catch {}
   }
   const handoffs: Handoffs = { chains }
   if (!account && !target.startsWith(ORCA_SESSION_PREFIX)) {
-    // Only when the pick would end at a chain whose later hops all ended: which Account still has the last one.
     const last = endedLastHop(target, listed.sessions, chains)
     if (last) {
       const label = await recordAccount(rt, last)
@@ -200,7 +178,6 @@ export async function selectSession(
   }
 }
 
-/** The last hop of the chain `target` names, when neither `target` nor any later hop is a Live Session. */
 function endedLastHop(
   target: string,
   sessions: readonly LiveSession[],
@@ -215,7 +192,6 @@ function endedLastHop(
   return later[0]
 }
 
-/** The label of the Account whose Host last wrote (else last started) session `id`; undefined when none did. */
 async function recordAccount(rt: Runtime, id: string): Promise<string | undefined> {
   const accounts = await rt.accounts()
   let best: { ref: string; at: number } | undefined

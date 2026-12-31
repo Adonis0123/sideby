@@ -1,7 +1,4 @@
-// WHY: Antigravity CLI's Session History (spec §3.33, ADR-0082, ADR-0088): lists top-level titled conversations
-// from `conversation_summaries.db` (read-only) and reads user/assistant messages and tool output from
-// `brain/<id>/.system_generated/logs/transcript.jsonl` when present as a regular file, never opening binary
-// `conversations/<id>.db`.
+// WHY: ADR-0082, ADR-0088. The binary `conversations/<id>.db` is never opened.
 import { createHash } from 'node:crypto'
 import { lstat } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
@@ -34,7 +31,6 @@ interface Row {
 const COLUMNS = 'conversation_id, title, step_count, last_modified_time, workspace_uris'
 const TOP_LEVEL = "parent_conversation_id = '' AND nesting_depth = 0 AND title <> ''"
 
-/** The rows `list` read last per Account, so `parse` does not open the database once per Session. */
 const lastRowsByAccount = new Map<string, Map<string, Row>>()
 const LAST_ROWS_MAX_ACCOUNTS = 64
 
@@ -45,7 +41,6 @@ const keepAgyDialog = (b: Buffer): boolean =>
   b.indexOf(AGY_USER_BUF) !== -1 || b.indexOf(AGY_PLANNER_BUF) !== -1
 const keepAgyTool = (b: Buffer): boolean => b.indexOf(AGY_GENERIC_BUF) !== -1
 
-/** Rows of agy's summary database, opened read-only; empty when the file is not there. */
 async function readRows(dir: string, where: string, args: string[] = []): Promise<Row[]> {
   const file = join(dir, DB)
   try {
@@ -58,9 +53,8 @@ async function readRows(dir: string, where: string, args: string[] = []): Promis
   }
   const sqlite = await loadSqlite()
   if (!sqlite) return []
-  // A read-only open of a WAL database creates its `-wal` and `-shm` files when they are missing, which would write
-  // into agy's folder. While agy has them (it is running), they are read as agy left them, to see its newest rows;
-  // otherwise the file is opened as `immutable`, which creates nothing (tried with Node 22.23 on 2026-11-23).
+  // WHY: a read-only open of a WAL database creates missing `-wal` and `-shm` files in agy's folder;
+  // `immutable` creates nothing, but misses agy's newest rows, so it is used only while those files are absent.
   const live = (
     await Promise.all(
       ['-wal', '-shm'].map((x) =>
@@ -86,7 +80,6 @@ async function readRows(dir: string, where: string, args: string[] = []): Promis
   }
 }
 
-/** The key a Session is indexed by: its record file, which is never opened. */
 const recordPath = (dir: string, id: string) => join(dir, 'conversations', `${id}.db`)
 
 const USER_REQ_RE = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/
@@ -117,7 +110,6 @@ export function userPromptFrom(content: unknown): string {
   return typedText(inner)
 }
 
-/** The first local folder of the conversation's workspaces. */
 function firstFolder(uris: string): string | undefined {
   try {
     const list: unknown = JSON.parse(uris)
@@ -138,10 +130,6 @@ export interface AgySummaryRow {
   updatedAt?: string
 }
 
-/**
- * WHY: ADR-0088 Live Session candidate resolution batches all open conversation ids into one read-only
- * `conversation_summaries.db` query under ADR-0082's WAL/immutable rule, keeping untitled top-level sessions.
- */
 export async function readAgySummaries(
   dir: string,
   ids: readonly string[],

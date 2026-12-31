@@ -1,7 +1,5 @@
-// WHY: ADR-0109, ADR-0110, spec §3.52. Grok Build reads `[ui.status_line]` only from each Account's own config.toml,
-// so the output speed reaches Grok through that file after the user confirms it: one block appended where there is
-// no status line, or the user's own `command` line run inside sideby's where there is one. No other byte changes, and
-// teardown takes back exactly what setup wrote while it is still there as written.
+// ADR-0109, ADR-0110: Grok Build reads `[ui.status_line]` only from each Account's own config.toml. Setup changes no
+// other byte, and teardown takes back exactly what setup wrote, only while it is still there as written.
 import { readFile, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Env } from '../types.ts'
@@ -13,7 +11,6 @@ import { tomlKeyAt, tomlKeyLine, tomlLineString, tomlTableUse } from './toml-mer
 
 export const SPEED_LINE_COMMAND = 'sideby speed-line grok'
 
-/** `plain`: after a blank line, or alone in an empty file; `newline`: setup also ended the file's last line; `created`. */
 export type SpeedBlockKind = 'plain' | 'newline' | 'created'
 
 const NOTE: Record<SpeedBlockKind, string> = {
@@ -22,10 +19,7 @@ const NOTE: Record<SpeedBlockKind, string> = {
   created: ' sideby created this file.',
 }
 
-/**
- * ADR-0109: the exact text setup appends; teardown finds it byte for byte. Its comment line also says what else setup
- * did (the newline it added, or that it made the file), so teardown gives every byte back without any record.
- */
+/** ADR-0109: teardown finds this text byte for byte, so changing it strands every block already written. */
 export function speedBlock(kind: SpeedBlockKind): string {
   return `# Added by \`sideby speed setup grok\`: output speed in this status line. Undo with \`sideby speed teardown grok\`.${NOTE[kind]}
 [ui.status_line]
@@ -37,13 +31,8 @@ command = "${SPEED_LINE_COMMAND}"
 export const SPEED_BLOCK = speedBlock('plain')
 const KINDS: SpeedBlockKind[] = ['plain', 'newline', 'created']
 
-/**
- * ADR-0110: `builtin` Grok draws the row itself; `off` it is turned off (or has no `type = "command"`); `inline` it is
- * written as `status_line = { … }`; `multiline` its command spans lines; `empty` its command is blank.
- */
 export type SpeedTakenReason = 'builtin' | 'off' | 'inline' | 'multiline' | 'empty'
 
-/** `on`: the speed is there; `off`: setup would add it; `taken`: the Account's own status line cannot carry it. */
 export type SpeedAccountStatus = 'on' | 'off' | 'taken' | 'blocked'
 
 export interface SpeedAccountPlan {
@@ -51,13 +40,9 @@ export interface SpeedAccountPlan {
   file: string
   status: SpeedAccountStatus
   message: string
-  /** `add`: sideby's own status line block; `wrap`: the user's own status line command, run inside sideby's. */
   kind?: 'add' | 'wrap'
-  /** `wrap`: the user's own status line command, which keeps running. */
   command?: string
-  /** `taken`: why the Account's own status line cannot carry the speed. */
   reason?: SpeedTakenReason
-  /** The lines setup adds or teardown removes; of the user's own lines, only the status line command it wraps. */
   diff?: string
 }
 
@@ -70,7 +55,6 @@ export interface SpeedPlan {
 
 export interface SpeedResult extends SpeedPlan {
   changed: boolean
-  /** The Accounts this call changed: what an undo passes back to reverse only them. */
   accountsChanged: string[]
 }
 
@@ -89,7 +73,6 @@ const lines = (text: string, mark: string) =>
 
 const count = (text: string, part: string) => text.split(part).length - 1
 
-/** Which of setup's blocks the text holds, once; `twice` when more than one is there. */
 function findBlock(text: string): { kind: SpeedBlockKind; at: number } | 'twice' | null {
   const found = KINDS.flatMap((kind) => Array(count(text, speedBlock(kind))).fill(kind) as SpeedBlockKind[])
   if (found.length > 1) return 'twice'
@@ -97,10 +80,7 @@ function findBlock(text: string): { kind: SpeedBlockKind; at: number } | 'twice'
   return kind ? { kind, at: text.indexOf(speedBlock(kind)) } : null
 }
 
-/**
- * ADR-0110: the comment line setup puts above the `command` line it wraps. The new line carries the user's own line
- * and command as base64 JSON, so teardown puts the line back byte for byte without any record.
- */
+/** ADR-0110: found byte for byte too; the line under it holds the user's own line, the only copy teardown has. */
 export const WRAP_NOTE =
   '# Added by `sideby speed setup grok`: your status line command runs inside the next line, which adds the output speed under it. Undo with `sideby speed teardown grok`.'
 
@@ -109,7 +89,6 @@ interface WrapOriginal {
   command: string
 }
 
-/** The two lines setup writes in place of the user's `command` line, joined by the file's own line break. */
 export function wrapLines(orig: WrapOriginal, eol: string): string | null {
   const k = tomlKeyLine(orig.line)
   if (!k) return null
@@ -128,7 +107,6 @@ function decodeWrap(b64: string | undefined): WrapOriginal | null {
   }
 }
 
-/** Where the line starting at `start` ends, without its line break, and that break. */
 function lineFrom(text: string, start: number): { end: number; eol: string } {
   const nl = text.indexOf('\n', start)
   if (nl < 0) return { end: text.length, eol: '' }
@@ -136,7 +114,6 @@ function lineFrom(text: string, start: number): { end: number; eol: string } {
   return { end, eol: text.slice(end, nl + 1) }
 }
 
-/** The wrap setup wrote, once and as written; `changed` (with the user's line when it can be read) otherwise. */
 function findWrap(
   text: string,
 ): { start: number; end: number; orig: WrapOriginal } | { changed: WrapOriginal | null } | 'twice' | null {
@@ -157,10 +134,6 @@ function findWrap(
 const wrapChanged = (file: string, orig: WrapOriginal | null) =>
   `the status line sideby changed in ${file} was edited since, so sideby leaves it${orig ? `; to undo it by hand, replace sideby's comment line and the line under it with your own: ${orig.line}` : ''}`
 
-/**
- * ADR-0110: what setup does with an Account whose `config.toml` already defines `ui.status_line`: wrap its one-line
- * `command`, leave it (`taken`, with why), or nothing to do because the command already is the speed line.
- */
 function wrapPlan(
   text: string,
   file: string,
@@ -238,7 +211,6 @@ interface AccountWork {
   plan: SpeedAccountPlan
   path: string
   before?: string | null
-  /** Setup: the new text. Teardown: the text without the block, or null to delete a file setup created. */
   after?: string | null
 }
 
@@ -392,7 +364,6 @@ async function teardownAccount(a: SpeedGrokAccount, home: string): Promise<Accou
 const many = (ps: readonly SpeedAccountPlan[]) =>
   ps.length === 1 ? ps[0]!.file : `${ps.length} Grok accounts`
 
-/** Plan, apply and teardown of the Grok status line block across the Grok Accounts, or only the ones named (spec §3.52). */
 export function speedGrokSetup(opts: {
   home: string
   env: Env
@@ -400,7 +371,6 @@ export function speedGrokSetup(opts: {
 }) {
   const summary =
     "Adds the output speed of every finished turn to each Grok Account's status line: a status line of its own in config.toml where there is none, or under the output of the status line command the account already has, which keeps running. Nothing else in the files changes; teardown puts them back."
-  // `only`: account refs, so an undo reverses just the Accounts the step it undoes changed.
   const pick = async (only?: readonly string[]) => {
     const all = await opts.accounts()
     if (!only?.length) return all
@@ -461,7 +431,6 @@ export function speedGrokSetup(opts: {
           }
     return { plan, work: ws }
   }
-  /** Writes each Account marked `from`; a file that changed since it was read is left alone and named. */
   const write = async (ws: AccountWork[], from: SpeedAccountStatus, to: SpeedAccountStatus, said: string) => {
     const changed: string[] = []
     const failed: string[] = []
@@ -519,7 +488,6 @@ export function speedGrokSetup(opts: {
     async plan(only?: readonly string[]): Promise<SpeedPlan> {
       return (await plan(only)).plan
     },
-    /** Writes the block into every Account the plan marks `off`; the others stay as they are. */
     async apply(only?: readonly string[]): Promise<SpeedResult> {
       const p = await plan(only)
       if (p.plan.status !== 'ready') return { ...p.plan, changed: false, accountsChanged: [] }

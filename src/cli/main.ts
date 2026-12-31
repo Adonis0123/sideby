@@ -1,18 +1,14 @@
 #!/usr/bin/env node
-// Entry point. Keeps imports lazy so `statusline-tap` (run on every status line refresh) and `handoff-hook` (run on
-// every tool call while Auto Handoff is on) start fast.
 import { realpathSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const MIN_NODE = [22, 18]
 
-/** `sideby --help`, generated from the Command List (spec §3.38) so it never drifts from the Panel and `sideby commands`. */
 async function generalHelp(): Promise<string> {
   const { cliHelp } = await import('../core/cli-commands.ts')
   return cliHelp()
 }
 
-/** `sideby <command> --help` for the commands agents use to set up and repair accounts (spec §3.16). */
 const COMMAND_HELP: Record<string, string> = {
   ask: 'sideby ask [<text>] [--task free|fix|quota|account|host|plugin|terminal|handoff|theme|menubar|hotkey|network] [--account <ref>] [--terminal <id>] [--surface chat|terminal] [--attach <file>]... [--print] [--json]\nsideby ask --run <id> [--state-dir <dir>]\nsideby ask --spec - [--print] --json\nsideby ask --choices --json\nsideby ask --permissions [checked|account] [--yes] [--json]\nOpen a task in your terminal (or Orca Chat for agy accounts when Orca is selected). --surface chat|terminal overrides config orca.surface for this run. --spec reads a Task Spec (one JSON object, at most 1 MB) from stdin, as a Portal sends it; --choices lists the accounts and terminals a task can use. --attach adds an image (PNG, JPEG, GIF, WebP; up to 20 MB) or a video (MP4, MOV, WebM; up to 200 MB), at most 5. --print prints only the prompt. If opening fails, paste the command into a terminal.',
   terminal:
@@ -300,8 +296,8 @@ Examples:
 Exit: 0 delivered, not confirmed, or kept for pasting; 1 no such running session, several to choose from, or a screenshot sideby
 refuses; 2 malformed command line.`,
   sidechat: `sideby sidechat ask <session> "<question>"|- [--account <a>] [--model <m>] [--effort <e>]
-                           [--read whole|part] [--quote "<text>"]... [--file <path>]... [--follow]
-                           [--session-account <a>] [--tools] [--json]
+                           [--read whole|part] [--quote "<text>"]... [--file <path>]... [--skill <name>]
+                           [--follow] [--session-account <a>] [--tools] [--json]
        sideby sidechat ask --chat <chat> "<question>"|-
        sideby sidechat list [--session <session>] | show <chat> | stop <chat> [--turn <id>]
        sideby sidechat reply <chat> [--yes | --no]
@@ -338,18 +334,23 @@ from the last part of it. The choice is remembered; \`accounts --session <sessio
 --quote gives text the question is about, beside it; up to 4, each of at most 1,000 characters.
 --file attaches a picture (PNG, JPEG, GIF, WebP, up to 4 MB) or a text file (up to 200 KB), up to 4; a follow-up still
 sees them. Antigravity CLI takes no pictures. sideby keeps a copy with the side chat and deletes it with it.
+--skill answers this one question in the way a skill of the session's own tool describes, by its name
+(\`sideby skills list --account <a> --dir <folder>\` lists them). Only the text of its SKILL.md goes in, up to 40,000
+characters: nothing of it runs, and the answer says which step it could not do. A follow-up starts without it.
 keep saves a conclusion of a side chat for a session to read: the answers you name with --turn (the last one without
 it), or your own text. A side chat has one. To replace or delete it, or the side chat with it, add the --rev the
 preview gives: when it changed since, nothing is done. sideby sends it nowhere: tell the session to run
 \`sideby sidechat take <chat>\`. take gives the text once, then says when it was taken; --again gives it once more.
 Without a chat, take finds what was kept from side chats about the session that runs it.
 An API account always uses the model in its own settings, so it takes no --model and --effort.
-With --json, ask prints one JSON object per line: start, delta (\`at\` is where its text begins in the answer), step, end.
+With --json, ask prints one JSON object per line: start, delta (\`at\` is where its text begins in the answer; with a
+\`stage\`, waiting or thinking, there is no text yet), step, end.
 
 Examples:
   sideby sidechat ask 61230c3d "what is it doing now, in plain words?"
   sideby sidechat ask 61230c3d "why did it change the config?" --account codex:team
   sideby sidechat ask 61230c3d "is this error from its change?" --file screenshot.png
+  sideby sidechat ask 61230c3d "is the plan sound?" --skill review-plan
   sideby sidechat use --session-account claude:work --account claude:work --model haiku
   sideby sidechat ask 61230c3d "what do the other sessions of this project do?" --tools
   sideby sidechat keep 5ade0c4a00000001 --yes
@@ -414,7 +415,7 @@ Examples:
 Exit: 0 shown, done or nothing to change; 10 a change was shown and waits for --yes; 1 refused (not macOS, sideby
 in the npx cache or a temporary folder, a file that is not sideby's) or failed; 2 malformed command line.`,
   menubar: `sideby menubar [on|off] [--yes] [--json]
-sideby menubar snapshot [--refresh | --ask <account> | --cached [--refreshing-since <ISO> | --unattended-only]] [--lang en|zh] [--json]
+sideby menubar snapshot [--refresh | [--looking] [--ask <account>] | --cached [--refreshing-since <ISO> | --unattended-only]] [--lang en|zh] [--json]
 sideby menubar start <account> [--json]
 sideby menubar reset <account> [--json]
 sideby menubar hotkey [<keys>|off|default] [--json]
@@ -859,6 +860,7 @@ Exit: 0 shown, unchanged or written; 1 unknown family; 10 change shown and waits
        sideby orca fill-chat [off] [--yes] [--json]
        sideby orca surface [chat|terminal] [--yes] [--json]
        sideby orca tag <chat-id> [--yes] [--json]
+       sideby orca rebind <chat-id> <auto|account> [--yes] [--json]
        sideby orca chats --ids-stdin [--json]
        sideby orca open <account|family> --name <worktree> [--title <text>] [--branch <name>] [--repo <folder>] [--brief <file>] [--dry-run] [--json]
        sideby orca open <account|family> --here [--repo <folder>] [--dry-run] [--json]
@@ -878,6 +880,9 @@ Manage Antigravity CLI (agy) account routing and labels for Orca Chats, and open
   fill-chat [off]     No longer used: in an Orca Chat a click on a skill copies it. Shows the old setting, or clears it.
   surface [chat|terminal] Show or set whether Orca opens agy AI Tasks and history in Chat or Terminal mode.
   tag <chat-id>       Add or update the [agy00x] prefix in an Orca Chat title via \`orca chat rename\`.
+  rebind <chat-id> <auto|account>
+                      Open an Antigravity Chat with another account from its next start, when its own is off, gone
+                      or signed out. The new account starts a fresh conversation.
   chats --ids-stdin   Batch resolve Orca Chat bindings from stdin JSON \`{"ids":[...]}\` (up to 100 ids).
   open <account|family> --name <worktree>
                       Create an Orca worktree of this repository (or --repo) and start the account, or the family's
@@ -899,10 +904,6 @@ Manage Antigravity CLI (agy) account routing and labels for Orca Chats, and open
 Exit: 0 done; 10 change preview waits for --yes; 1 error or blocked; 2 malformed arguments.`,
 }
 
-/**
- * True below Node 22.18. npm's `engines` field only warns (`EBADENGINE`); this is the check that exits.
- * `version` defaults to the running Node so tests can pass a string.
- */
 export function nodeTooOld(version = process.versions.node): boolean {
   const [maj = 0, min = 0] = version.split('.').map(Number)
   return maj < MIN_NODE[0]! || (maj === MIN_NODE[0] && min < MIN_NODE[1]!)
@@ -918,7 +919,7 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
   try: { flags: ['json', 'yes'], valued: ['model'] },
   autostart: { flags: ['json', 'yes', 'refresh'] },
   menubar: {
-    flags: ['json', 'yes', 'refresh', 'cached', 'unattended-only'],
+    flags: ['json', 'yes', 'refresh', 'cached', 'looking', 'unattended-only'],
     valued: ['lang', 'hotkey', 'hotkey-label', 'icon', 'refreshing-since', 'ask'],
   },
   config: { flags: ['json', 'yes'] },
@@ -1012,6 +1013,7 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
       'family',
       'quote',
       'file',
+      'skill',
       'read',
       'rev',
     ],
@@ -1029,7 +1031,6 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
   'update-check': { flags: [] },
 }
 
-/** Every value of a repeatable option (`--attach a --attach=b`), in order. */
 function repeatedValues(args: readonly string[], name: string): string[] {
   const out: string[] = []
   for (let i = 0; i < args.length; i++) {
@@ -1040,7 +1041,6 @@ function repeatedValues(args: readonly string[], name: string): string[] {
   return out
 }
 
-/** Commands that never print an Update Notice: their output is read by a shell or an agent, or they are internal. */
 function noticeAllowed(cmd: string, parsed: import('./args.ts').ParsedArgs): boolean {
   if (
     (cmd === 'shell-init' && parsed.positionals[0] !== 'setup') ||
@@ -1075,14 +1075,8 @@ function skillVersionFromFrontmatter(text: string): string | null {
   return (meta && /^[ \t]+version:[ \t]*['"]?([^'"\s]+)/m.exec(meta)?.[1]) || null
 }
 
-/**
- * Before a `--json` command (spec §3.23): the `_notice` its output carries, from the cached Update Check and the
- * installed sideby skills, so an agent that reads JSON learns of a newer version too. Starts the next check detached
- * when the last one is a day old, as afterCommand does on a terminal. Never fails the command.
- */
 async function jsonNoticeFor(): Promise<object | null> {
   try {
-    // WHY: skip importing update/config/typebox/network-portal when env or local build already disables update checks.
     if (envUpdateChecksOff(process.env)) return null
     const { compareVersions, localBuild, packageVersion, parseVersion } = await import('../core/version.ts')
     if (localBuild() !== null) return null
@@ -1096,7 +1090,7 @@ async function jsonNoticeFor(): Promise<object | null> {
       join(paths.home, '.agents', 'skills', 'sideby', 'SKILL.md'),
       join(paths.home, '.claude', 'skills', 'sideby', 'SKILL.md'),
     ]
-    // WHY: read config, update cache, and the two fixed skill files directly in parallel without loading typebox or network-portal/egress.
+    // WHY: read directly, since the config module would load typebox and network-portal before every `--json` command.
     const [configRaw, cacheRaw, skillReads] = await Promise.all([
       readFile(paths.configFile, 'utf8').catch(() => ''),
       readFile(join(paths.stateDir, 'update.json'), 'utf8').catch(() => ''),
@@ -1206,10 +1200,6 @@ async function jsonNoticeFor(): Promise<object | null> {
   }
 }
 
-/**
- * After a command (spec §3.23): print the Update Notice and the result of an Auto Update, each at most once, and
- * start the next Update Check detached when the last one is a day old. Only on a terminal; never fails the command.
- */
 async function afterCommand(err: (s: string) => void): Promise<void> {
   if (!process.stderr.isTTY || envUpdateChecksOff(process.env)) return
   try {
@@ -1251,9 +1241,7 @@ async function afterCommand(err: (s: string) => void): Promise<void> {
       child.on('error', () => {})
       child.unref()
     }
-  } catch {
-    // an Update Notice is never worth failing a command
-  }
+  } catch {}
 }
 
 export async function main(
@@ -1267,13 +1255,12 @@ export async function main(
     err: lines.err ?? ((s: string) => console.error(s)),
   }
   const [first, ...rest] = argv
-  // Claude Code runs this on every status-line refresh. It must still launch the original command when Node is
-  // older than 22.18, so the check below does not apply here (spec §3.1).
+  // WHY: Hosts run the entries down to the Node check on every refresh or tool call: each imports only its
+  // own module, and an old Node must not turn a hook into a version error or lose the status line.
   if (first === 'statusline-tap') {
     const { runStatuslineTap } = await import('../quota/statusline-tap.ts')
     return runStatuslineTap(rest, process.env, process.stdin, process.stdout)
   }
-  // WHY: Antigravity CLI runs these on every statusLine/title refresh (ADR-0088); same fast path as statusline-tap.
   if (first === 'agy-statusline' || first === 'agy-title') {
     const { runAgyHelper } = await import('../agy/statusline.ts')
     return runAgyHelper(
@@ -1285,30 +1272,24 @@ export async function main(
       process.stderr,
     )
   }
-  // The handoff hook runs on every tool call while Auto Handoff is on; like the tap it comes before the Node check,
-  // so a Host never gets a version error from its own hook (spec §3.17).
   if (first === 'handoff-hook') {
     const { runHandoffHook } = await import('../handoff/hook.ts')
     return runHandoffHook(rest, process.env, process.stdin, process.stdout, process.stderr)
   }
-  // Network Guard's hook runs before every prompt and tool call it guards (spec §3.35); same fast path.
   if (first === 'network-hook') {
     const { runNetworkHook } = await import('../network/hook.ts')
     return runNetworkHook(rest, process.env, process.stderr, {
       input: process.stdin.isTTY ? '' : process.stdin,
     })
   }
-  // Unattended Mode's hook runs before every tool call it matches and at every turn end (spec §3.37); same fast path.
   if (first === 'unattended-hook') {
     const { runUnattendedHook } = await import('../unattended/hook.ts')
     return runUnattendedHook(rest, process.env, process.stdin, { out: process.stdout, err: process.stderr })
   }
-  // ADR-0109: Grok runs the speed line on every status line refresh, several times a second during a turn; same fast path.
   if (first === 'speed-line') {
     const { runSpeedLine } = await import('../speed/grok-line.ts')
     return runSpeedLine(rest, process.env, process.stdin, process.stdout)
   }
-  // Progress Reminders' hook runs after every turn and on every prompt in the background (spec §3.42); same fast path.
   if (first === 'progress-hook') {
     const { runProgressHook } = await import('../progress/hook.ts')
     return runProgressHook(rest, process.env, process.stdin.isTTY ? '' : process.stdin, {
@@ -1338,14 +1319,12 @@ export async function main(
   const args = first === undefined || first.startsWith('--') ? argv : rest
   const spec = COMMANDS[cmd]
   const { parseArgs, UsageError } = await import('./args.ts')
-  // Only sideby's own options count: arguments after `--` belong to the host.
   const own = args.includes('--') ? args.slice(0, args.indexOf('--')) : args
   const wantsJson = Boolean(spec?.flags.includes('json')) && own.includes('--json')
   let notice: object | null = null
   let ended: { emitted: Promise<void> } | undefined
   try {
     if (!spec) throw new UsageError(`unknown command "${cmd}"; run \`sideby --help\``)
-    // `run`, `resume`, and `agy-shim` pass everything after `--` (or all host args) through to the host.
     let parsed: import('./args.ts').ParsedArgs
     if (cmd === 'run' || cmd === 'resume' || cmd === 'agy-shim') {
       const sep = args.indexOf('--')
@@ -1366,7 +1345,6 @@ export async function main(
       try {
         parsed = parseArgs(args, [...spec.flags, 'help'], spec.valued ?? [])
       } catch (err) {
-        // `alias add` takes Host arguments too; the usual mistake is leaving out the `--` before them.
         if (cmd === 'alias' && err instanceof UsageError && err.message.startsWith('unknown option'))
           throw new UsageError(
             `${err.message}; put Host arguments after \`--\`, for example: sideby alias add pi-kimi pi:main -- --model kimi-coding/k3`,
@@ -1406,18 +1384,12 @@ export async function main(
       io.out(JSON.stringify(snap, null, 2))
       return 0
     }
-    // parseArgs keeps the last value of an option; `ask --attach` may be given several times.
     if (cmd === 'ask') (parsed as import('./commands.ts').AskArgs).attach = repeatedValues(own, 'attach')
     if (cmd === 'send') (parsed as import('./commands.ts').SendArgs).images = repeatedValues(own, 'image')
-    // Offline diagnosis has no command-wide notification side effects: no ended checkpoint, update request/cache,
-    // or after-command work. Other commands keep the usual behavior.
     const offlineDiagnose = (cmd === 'network' && parsed.positionals[0] === 'diagnose') || cmd === 'agy-shim'
-    // A stretch of Unattended Mode that ended is noticed when a command starts (spec §3.37); its plugin event runs
-    // alongside the command and is waited for before exiting.
     const checkEnded =
       !offlineDiagnose && cmd !== 'update-check' && !(cmd === 'ui' && parsed.flags.has('serve-detached'))
     const loadNotice = !offlineDiagnose && wantsJson && noticeAllowed(cmd, parsed)
-    // WHY: overlap unattended-ended check, commands module load, and JSON update notice instead of serializing them before dispatch.
     const [endedRes, cmds, noticeRes] = await Promise.all([
       checkEnded
         ? import('../core/unattended-ended.ts').then((m) => m.noticeUnattendedEnded(process.env))
@@ -1589,7 +1561,6 @@ async function dispatch(
   return 2
 }
 
-// Run when executed directly, also through symlinks (npm's bin shim, a user alias like `sb`).
 function isEntry(): boolean {
   const arg = process.argv[1]
   if (!arg) return false
@@ -1602,9 +1573,6 @@ function isEntry(): boolean {
     return false
   }
 }
-// Node warns once on stderr when anything loads `node:sqlite`, which it still marks experimental. Session History uses
-// it, and a plugin may read a Host's SQLite file at load time, so the warning would follow every command.
-// The CLI drops that one warning; every other warning still reaches stderr.
 function hideSqliteWarning(): void {
   const emit = process.emitWarning
   process.emitWarning = ((warning: string | Error, ...rest: unknown[]) => {

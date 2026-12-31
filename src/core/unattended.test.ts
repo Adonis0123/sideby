@@ -1,6 +1,3 @@
-// Unattended Mode in the sessions sideby starts (spec §3.37): the hook goes in through Claude's one `--settings`
-// (shared with Network Guard and Auto Handoff) and Codex's `-c hooks.*`, nothing is written into a Host directory;
-// and the core API the CLI and the Panel use.
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { describe, it } from 'node:test'
@@ -94,7 +91,6 @@ describe('Launch', () => {
         'StopFailure',
         'UserPromptSubmit',
       ])
-      // `async`: the prompt never waits for it, and nothing it prints reaches the session.
       assert.equal(hooks.UserPromptSubmit.length, 1)
       assert.equal(hooks.UserPromptSubmit[0].matcher, undefined)
       assert.match(
@@ -104,12 +100,10 @@ describe('Launch', () => {
       assert.equal(hooks.UserPromptSubmit[0].hooks[0].async, true)
       assert.equal(hooks.UserPromptSubmit[0].hooks[0].asyncRewake, undefined)
       assert.equal(hooks.UserPromptSubmit[0].hooks[0].timeout, 30)
-      // Which prompts sideby put on the command line is known only where the Host starts: until then, none counts.
       assert.equal(p.env.SIDEBY_LAUNCH_PROMPTS, '?')
       assert.equal(hostEnv(p).SIDEBY_LAUNCH_PROMPTS, launchPromptMarks(p.args))
       assert.equal(launchPrompt('hi', hostEnv(p)), true)
       assert.equal(launchPrompt('something typed', hostEnv(p)), false)
-      // In the background: its exit 2 wakes the session (Turn Retry). No matcher: every failure ends an earlier wait.
       assert.equal(hooks.StopFailure.length, 1)
       assert.equal(hooks.StopFailure[0].matcher, undefined)
       assert.match(
@@ -136,7 +130,6 @@ describe('Launch', () => {
       )
       // Answer Wait (ADR-0077): it may wait while its prompt is on screen, past Claude Code's 10-minute default.
       assert.equal(hooks.PermissionRequest[0].hooks[0].timeout, 12 * 60 * 60)
-      // Stop takes no matcher: the turn's own entry, then Answer Wait's in the background (its exit 2 wakes the session).
       assert.equal(hooks.Stop.length, 2)
       assert.equal(hooks.Stop[0].matcher, undefined)
       assert.match(hooks.Stop[0].hooks[0].command, /^'.+' '.+main\.ts' unattended-hook claude Stop$/)
@@ -158,7 +151,6 @@ describe('Launch', () => {
       assert.equal(p.env.SIDEBY_UNATTENDED, undefined)
       assert.deepEqual(diffSnapshots(before, await snapshot(h.path('.claude-001'))), [])
       assert.deepEqual(diffSnapshots(main, await snapshot(h.path('.claude'))), [])
-      // `login` is no session: nothing added.
       assert.equal((await rt.prepareLaunch('claude:001', [], 'login')).args.includes('--settings'), false)
     })
   })
@@ -178,7 +170,6 @@ describe('Launch', () => {
         'StopFailure',
         'UserPromptSubmit',
       ])
-      // Network Guard's two entries, then Unattended Mode's.
       assert.equal(hooks.UserPromptSubmit.length, 2)
       assert.match(hooks.UserPromptSubmit[1].hooks[0].command, /unattended-hook claude UserPromptSubmit$/)
       const commands = hooks.PreToolUse.map((g: { hooks: { command: string }[] }) => g.hooks[0]!.command)
@@ -210,7 +201,6 @@ describe('Launch', () => {
       assert.equal(all.PreToolUse.length, 3, 'with Auto Handoff')
       assert.equal(all.PermissionRequest.length, 1, 'with Auto Handoff')
       assert.equal(all.PreToolUse[0].hooks[0].command, 'h', 'with Auto Handoff')
-      // Auto Handoff's Stop hook first, then Unattended Mode's two (the turn's, then Answer Wait's).
       assert.equal(all.Stop.length, 3, 'with Auto Handoff')
       assert.match(all.Stop[1].hooks[0].command, /unattended-hook claude Stop$/)
       assert.match(all.Stop[2].hooks[0].command, /unattended-hook claude StopWait$/)
@@ -270,7 +260,6 @@ describe('Launch', () => {
 })
 
 describe('status and changes', () => {
-  // 2026-10-26 is a Monday, in this computer's own time zone.
   const at = (day: number, hour: number, minute = 0) => new Date(2026, 9, day, hour, minute)
   const families = ['claude', 'codex', 'grok']
 
@@ -286,7 +275,6 @@ describe('status and changes', () => {
       assert.equal(off.undo, `sideby unattended on --until ${at(26, 14).toISOString()}`)
       assert.equal(await readUnattendedOverride(paths.stateDir), undefined)
       assert.equal((await turnUnattendedOff({ paths, families, now: at(26, 13) })).changed, false)
-      // In a Slot: a pause until it ends; the next one comes on as usual.
       const pause = await turnUnattendedOff({ paths, families, now: at(27, 1) })
       assert.equal(pause.status.reason, 'paused')
       assert.equal(pause.status.until, at(27, 8).toISOString())
@@ -321,18 +309,15 @@ describe('status and changes', () => {
       assert.equal(off.status.manual?.until, undefined)
       assert.equal(off.undo, 'sideby unattended on')
       assert.equal((await readUnattendedOverride(paths.stateDir))?.until, undefined)
-      // Still paused a month later.
       const later = await turnUnattendedOff({ paths, families, now: new Date(2026, 10, 26, 12) })
       assert.equal(later.changed, false)
       assert.equal(later.status.reason, 'paused')
-      // `on` ends the pause; after it, the Schedule goes on with no end.
       const on = await turnUnattendedOn({ paths, families, until: at(26, 14).getTime(), now: at(26, 13) })
       assert.equal(on.status.reason, 'manual')
       assert.equal(on.status.until, undefined)
       assert.equal(on.undo, 'sideby unattended off')
       const after = await turnUnattendedOff({ paths, families, now: at(26, 15) })
       assert.equal(after.status.reason, 'paused')
-      // Once the Schedule has a gap, the open pause ends with the stretch it was made in.
       await h.write(
         '.config/sideby/config.json',
         JSON.stringify({ unattended: { schedule: [{ ...always, days: ['mon'] }] } }),

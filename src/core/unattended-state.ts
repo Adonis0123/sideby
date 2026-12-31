@@ -11,7 +11,6 @@ import { takeFileLock } from './lock.ts'
 export const DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const
 export type Day = (typeof DAYS)[number]
 
-/** One entry of the Schedule: local days, start and end (`HH:MM`); an end before the start runs past midnight. */
 export interface UnattendedSlot {
   name?: string
   days: Day[]
@@ -19,14 +18,8 @@ export interface UnattendedSlot {
   end: string
 }
 
-/**
- * The manual state: on until `until`, or paused (during a Slot) until `until`. A pause without `until` was made while
- * the Schedule covers every hour: it lasts until the user turns it on again, or until the Schedule changes so that the
- * stretch it was made in ends. `at` is when the user chose it.
- */
 export interface UnattendedOverride {
   mode: 'on' | 'pause'
-  /** Always set for `on`. */
   until?: string
   at: string
 }
@@ -35,43 +28,26 @@ export type UnattendedReason = 'slot' | 'manual' | 'session' | 'paused' | 'off'
 
 export interface UnattendedState {
   on: boolean
-  /** slot: a Slot turned it on; manual: the user did; session: only this session (`--unattended`); paused: off until the Slot ends. */
   reason: UnattendedReason
-  /**
-   * When it turns off (on), or comes back (paused). Absent for a session alone, and when the Schedule covers every hour:
-   * then it is on with no end, or paused until the user turns it on.
-   */
   until?: string
-  /** The Slot it is in: its name, or its days and times when it has none. */
   slot?: string
-  /** That Slot's number in the Schedule, from 1 (as `sideby unattended` numbers them). */
   slotNumber?: number
-  /** The next time a Slot turns it on by itself, and which Slot (its label and number). */
   next?: { at: string; slot: string; slotNumber?: number }
 }
 
-/** A stretch of time it is on, in milliseconds since epoch. */
 export interface Stretch {
   start: number
   end: number
   reason: 'slot' | 'manual'
   slot?: string
-  /** The Slot's number in the Schedule, from 1. */
   slotNumber?: number
 }
 
-/** Set in the environment of a session started with `--unattended`: on for that session, whatever the Schedule says. */
 export const UNATTENDED_ENV = 'SIDEBY_UNATTENDED'
-/** The longest the user can turn it on by hand. */
 export const MAX_MANUAL_MS = 72 * 60 * 60 * 1000
-/** Default pause duration outside Schedule Slots (ADR-0094). */
 export const DEFAULT_PAUSE_MS = 60 * 60 * 1000
 
 const DAY_MS = 24 * 60 * 60 * 1000
-/**
- * How far around a moment the Schedule is laid out. A weekly Schedule with any gap has one in every 7 days (8 with a
- * clock change), so a stretch that fills this whole window never ends: the Schedule covers every hour.
- */
 const BACK_MS = 8 * DAY_MS
 const AHEAD_MS = 9 * DAY_MS
 const TIME = /^([01]\d|2[0-3]):([0-5]\d)$/
@@ -80,7 +56,6 @@ const NAME_MAX = 60
 export const unattendedDir = (stateDir: string): string => join(stateDir, 'unattended')
 const overrideFile = (stateDir: string) => join(unattendedDir(stateDir), 'override.json')
 
-/** `8:05` or `08:05` as `08:05`; undefined for anything else. */
 export function parseClock(text: string): string | undefined {
   const m = /^(\d{1,2}):(\d{2})$/.exec(text.trim())
   if (!m) return undefined
@@ -88,10 +63,6 @@ export function parseClock(text: string): string | undefined {
   return TIME.test(value) ? value : undefined
 }
 
-/**
- * Days as the CLI takes them: `mon-fri`, `sat,sun`, `fri-mon` (a range may wrap past Sunday), `weekdays`, `weekends`,
- * `daily`. In week order; undefined when a part is not a day.
- */
 export function parseDays(text: string): Day[] | undefined {
   const words: Record<string, readonly Day[]> = {
     weekdays: DAYS.slice(0, 5),
@@ -126,17 +97,14 @@ export function parseDays(text: string): Day[] | undefined {
 }
 
 const LONG_DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']
-/** `mon`, `mond` and `monday` are Monday; `mo` and `monx` are not a day. */
 function dayOf(s: string): Day | undefined {
   const i = s.length >= 3 ? LONG_DAYS.findIndex((d) => d.startsWith(s)) : -1
   return i < 0 ? undefined : DAYS[i]
 }
 
-/** `mon-fri`, `sat,sun`, `fri-mon`: the shortest way to write the days, in week order (a run may wrap past Sunday). */
 export function daysText(days: readonly Day[]): string {
   const on = DAYS.map((d) => days.includes(d))
   if (on.every(Boolean)) return 'daily'
-  // Start right after a day that is off, so a run past Sunday (fri-mon) stays one run.
   const first = on.indexOf(false)
   const runs: Day[][] = []
   for (let k = 1; k <= 7; k++) {
@@ -152,12 +120,10 @@ export function daysText(days: readonly Day[]): string {
     .join(',')
 }
 
-/** What a Slot is called on screen: its name, or its days and times. */
 export function slotLabel(slot: UnattendedSlot): string {
   return slot.name || `${daysText(slot.days)} ${slot.start}-${slot.end}`
 }
 
-/** A Slot checked by hand, the way `unattended-hook` reads the config: anything malformed is left out. */
 export function parseSlot(value: unknown): UnattendedSlot | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
   const v = value as Record<string, unknown>
@@ -165,19 +131,16 @@ export function parseSlot(value: unknown): UnattendedSlot | undefined {
     return undefined
   if (!Array.isArray(v.days)) return undefined
   const days = DAYS.filter((d) => (v.days as unknown[]).includes(d))
-  // Every entry a day, none twice.
   if (!days.length || days.length !== v.days.length) return undefined
   const name = typeof v.name === 'string' && v.name.trim() ? v.name.trim().slice(0, NAME_MAX) : undefined
   return { ...(name ? { name } : {}), days, start: v.start, end: v.end }
 }
 
-/** The Schedule from config's `unattended.schedule`; a malformed Slot is left out, a malformed list is empty. */
 export function parseSchedule(value: unknown): UnattendedSlot[] {
   if (!Array.isArray(value)) return []
   return value.map(parseSlot).filter((s): s is UnattendedSlot => s !== undefined)
 }
 
-/** The manual state from its file's content; undefined when it is not one. */
 export function parseOverride(value: unknown): UnattendedOverride | undefined {
   if (!value || typeof value !== 'object') return undefined
   const v = value as Record<string, unknown>
@@ -194,10 +157,6 @@ export function parseOverride(value: unknown): UnattendedOverride | undefined {
 
 const clockMinutes = (hhmm: string) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3))
 
-/**
- * Every time a Slot is on that overlaps `[from, to)`, in local time: a Slot whose end is before its start runs past
- * midnight and belongs to its start day; one whose end equals its start lasts the whole day (24 hours).
- */
 export function slotOccurrences(schedule: readonly UnattendedSlot[], from: number, to: number): Stretch[] {
   const out: Stretch[] = []
   if (!schedule.length || to <= from) return out
@@ -220,7 +179,6 @@ export function slotOccurrences(schedule: readonly UnattendedSlot[], from: numbe
   return out
 }
 
-/** Joins stretches that overlap or touch; each keeps how its first part began. */
 export function mergeStretches(list: readonly Stretch[]): Stretch[] {
   const out: Stretch[] = []
   for (const s of [...list].sort((a, b) => a.start - b.start || b.end - a.end)) {
@@ -245,17 +203,12 @@ function withoutPause(
   })
 }
 
-/** The manual "on" as a stretch, at most 72 hours long whatever the file says. */
 export function manualStretch(o: UnattendedOverride | undefined): Stretch | undefined {
   if (o?.mode !== 'on' || !o.until) return undefined
   const start = Date.parse(o.at)
   return { start, end: Math.min(Date.parse(o.until), start + MAX_MANUAL_MS), reason: 'manual' }
 }
 
-/**
- * The Schedule's stretch running at `at` (joined Slots count as one), and whether it never ends: it fills the whole
- * window laid out around `at`, so the Schedule covers every hour.
- */
 export function scheduleStretchAt(
   schedule: readonly UnattendedSlot[],
   at: number,
@@ -265,7 +218,6 @@ export function scheduleStretchAt(
   return stretch ? { stretch, endless: stretch.start <= from && stretch.end >= to } : undefined
 }
 
-/** The pause as a span; an open pause (no `until`) ends with the Schedule's stretch it was made in, which may be never. */
 function pauseSpan(
   o: UnattendedOverride | undefined,
   schedule: readonly UnattendedSlot[],
@@ -277,10 +229,6 @@ function pauseSpan(
   return { start, end: !s ? start : s.endless ? Number.POSITIVE_INFINITY : s.stretch.end }
 }
 
-/**
- * When it was or will be on for the whole computer within `[from, to)`: the Slots and the manual "on" joined (the
- * later end wins), the pause taken out. A stretch that runs past the window is cut at its edge.
- */
 export function unattendedTimeline(
   schedule: readonly UnattendedSlot[],
   override: UnattendedOverride | undefined,
@@ -294,10 +242,6 @@ export function unattendedTimeline(
   )
 }
 
-/**
- * When `on --slot-end` ends: the end of the Slot it is in now, else of the next one (joined Slots count as one).
- * Undefined when there is no Slot, or when the Schedule covers every hour and so never ends.
- */
 export function slotEnd(schedule: readonly UnattendedSlot[], now: Date): number | undefined {
   const t = now.getTime()
   const [from, to] = [t - BACK_MS, t + AHEAD_MS]
@@ -305,12 +249,10 @@ export function slotEnd(schedule: readonly UnattendedSlot[], now: Date): number 
   return !s || (s.start <= from && s.end >= to) ? undefined : s.end
 }
 
-/** Whether it is on now, why, until when, and when a Slot turns it on next. */
 export function unattendedState(input: {
   schedule: readonly UnattendedSlot[]
   override?: UnattendedOverride | undefined
   now: Date
-  /** The session was started with `--unattended` (`SIDEBY_UNATTENDED=1`). */
   session?: boolean
 }): UnattendedState {
   const t = input.now.getTime()
@@ -338,7 +280,6 @@ export function unattendedState(input: {
   if (current) {
     const manual = manualStretch(override)
     const byHand = manual !== undefined && manual.start <= t && t < manual.end
-    // A stretch that reaches the end of the window is the Schedule covering every hour: it has no end.
     return {
       on: true,
       reason: byHand ? 'manual' : 'slot',
@@ -363,7 +304,6 @@ function iso(ms: number): string {
   return new Date(ms).toISOString()
 }
 
-/** Reads a small JSON file that must be a plain file (opened without following a link); undefined otherwise. */
 export async function readSmallJson(file: string, max = 1024 * 1024): Promise<unknown> {
   const text = await readSmallFile(file, max)
   if (text === undefined) return undefined
@@ -374,22 +314,14 @@ export async function readSmallJson(file: string, max = 1024 * 1024): Promise<un
   }
 }
 
-/**
- * Answer Wait (spec §3.37 item 7, ADR-0077): how many minutes a question or a confirmation shown in a Claude session
- * waits for a person before, with Unattended Mode on, the session goes on without an answer. Config
- * `unattended.answerWait`: whole minutes, or `false` for never.
- */
 export const ANSWER_WAIT_DEFAULT = 10
 export const ANSWER_WAIT_MIN = 1
 export const ANSWER_WAIT_MAX = 120
-/** The waits the Panel offers; any other one the CLI set is shown beside them. */
 export const ANSWER_WAIT_CHOICES: readonly number[] = [5, 10, 15, 30, 60]
 
-/** Whether `v` is a wait the config takes: whole minutes from 1 to 120. */
 export const validAnswerWait = (v: unknown): v is number =>
   typeof v === 'number' && Number.isInteger(v) && v >= ANSWER_WAIT_MIN && v <= ANSWER_WAIT_MAX
 
-/** The wait the config's `unattended.answerWait` value means: minutes, or null for never. Anything else is the default. */
 export function parseAnswerWait(value: unknown): number | null {
   if (value === false) return null
   return validAnswerWait(value) ? value : ANSWER_WAIT_DEFAULT
@@ -441,7 +373,6 @@ export function effectiveUnattended(input: {
   askWhileHere: boolean
   whenAway: boolean
   presence: DesktopPresence
-  /** The session was started with `--unattended` (`SIDEBY_UNATTENDED=1`). */
   session?: boolean
 }): UnattendedEffective {
   const { policy, askWhileHere, whenAway, presence } = input
@@ -557,10 +488,6 @@ export async function readUnattendedPolicyConfig(configFile: string): Promise<Un
   }
 }
 
-/**
- * What the config file says about Unattended Mode, read by hand (no schema): whether it has the section, its Schedule
- * and its Answer Wait (minutes, or null for never).
- */
 export async function readUnattendedConfig(
   configFile: string,
 ): Promise<{ configured: boolean; schedule: UnattendedSlot[]; answerWait: number | null }> {
@@ -568,27 +495,17 @@ export async function readUnattendedConfig(
   return { configured: c.configured, schedule: c.schedule, answerWait: c.answerWait }
 }
 
-/**
- * The manual state as the file holds it, expired or not; undefined when there is none, it is not one, or
- * `<state>/unattended` is not a real folder of the user that nobody else can write to.
- */
 export async function readUnattendedOverride(stateDir: string): Promise<UnattendedOverride | undefined> {
   const dir = await ownedFolder(stateDir, ['unattended'], { create: false }).catch(() => null)
   return dir ? parseOverride(await readSmallJson(overrideFile(stateDir), 4096)) : undefined
 }
 
-/**
- * `<state>/unattended`, made (mode 700) when missing and narrowed to 700 when others can read it. Throws
- * `UnsafeFolderError` (its message says what to do) when it is a link, someone else's, or writable by others: nothing
- * of Unattended Mode is written through such a folder.
- */
 export async function ensureUnattendedDir(stateDir: string): Promise<string> {
   return (await ownedFolder(stateDir, ['unattended'], { create: true, private: true }))!
 }
 
 const OVERRIDE_LOCK = { staleMs: 15_000, beatMs: 5_000, wait: { timeoutMs: 5_000, pollMs: 25 } }
 
-/** Serializes read-modify-write transitions on `override.json` (`ADR-0094`). */
 export async function withUnattendedOverrideLock<T>(stateDir: string, fn: () => Promise<T>): Promise<T> {
   const dir = await ensureUnattendedDir(stateDir)
   const release = await takeFileLock(join(dir, 'override.lock'), OVERRIDE_LOCK)
@@ -600,7 +517,7 @@ export async function withUnattendedOverrideLock<T>(stateDir: string, fn: () => 
   }
 }
 
-/** Writes the manual state without acquiring `override.lock` (`ADR-0094`: caller already holds lock). */
+/** WHY: the caller must already hold `override.lock`. */
 export async function writeUnattendedOverrideUnlocked(
   stateDir: string,
   override: UnattendedOverride,
@@ -609,24 +526,21 @@ export async function writeUnattendedOverrideUnlocked(
   await writeFileAtomic(overrideFile(stateDir), `${JSON.stringify(override)}\n`, 0o600)
 }
 
-/** Removes the manual state without acquiring `override.lock` (`ADR-0094`: caller already holds lock). */
+/** WHY: the caller must already hold `override.lock`. */
 export async function clearUnattendedOverrideUnlocked(stateDir: string): Promise<void> {
   if (!(await ownedFolder(stateDir, ['unattended'], { create: false }))) return
   await rm(overrideFile(stateDir), { force: true })
 }
 
-/** Writes the manual state (mode 600, atomically, serialized via `override.lock`). */
 export async function writeUnattendedOverride(stateDir: string, override: UnattendedOverride): Promise<void> {
   await withUnattendedOverrideLock(stateDir, () => writeUnattendedOverrideUnlocked(stateDir, override))
 }
 
-/** Removes the manual state (serialized via `override.lock`). */
 export async function clearUnattendedOverride(stateDir: string): Promise<void> {
   await ensureUnattendedDir(stateDir)
   await withUnattendedOverrideLock(stateDir, () => clearUnattendedOverrideUnlocked(stateDir))
 }
 
-/** A time as the user reads it: `08:00` today, `tomorrow 08:00`, else `Mon 08:00` (or in Chinese). */
 export function clockText(at: number, now: number, zh = false): string {
   const d = new Date(at)
   const hhmm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`

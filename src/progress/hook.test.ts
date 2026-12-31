@@ -46,7 +46,6 @@ const stopInput = (o: { promptId?: string; tasks?: unknown[]; active?: boolean }
   background_tasks: o.tasks ?? TASKS,
   session_crons: [],
 })
-/** How Claude Code 2.1.325 hands a background `Stop` hook's exit 2 to the session (seen on 2026-11-16). */
 const wrap = (stderr: string) =>
   `<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>\n<system-reminder>\nStop hook blocking error from command "Stop": ${stderr}\n\n</system-reminder>`
 
@@ -54,7 +53,6 @@ async function on(h: FakeHome, every = 10, extra: object = {}) {
   await h.write('.config/sideby/config.json', JSON.stringify({ progress: { every }, ...extra }))
 }
 
-/** A clock that moves only when the hook sleeps; `onSleep` runs after each move, with the minutes passed so far. */
 function fake(
   opts: {
     onSleep?: (minutes: number) => Promise<void>
@@ -114,7 +112,6 @@ describe('progress hook: Stop', () => {
           assert.match(text, /every 10 minutes/)
           assert.match(text, /sideby progress off/)
           assert.doesNotMatch(text, /SECRET-ARG|sleep 45/)
-          // Claude Code wraps it as a host-made prompt, which sideby recognises as a reminder and nothing else.
           assert.equal(hostMade(wrap(text)), true)
           assert.equal(progressWakeUp(wrap(text)), true)
           assert.equal(
@@ -125,7 +122,6 @@ describe('progress hook: Stop', () => {
           assert.equal(progressWakeUp(wrap('sideby: this is sideby Auto Handoff …')), false)
           const { stateDir } = resolvePaths(h.env)
           assert.ok((await readWatch(stateDir, SID))?.wokeAt)
-          // Only sideby's own state folder changed, and it holds no command, description, reply or id.
           const changed = diffSnapshots(before, await snapshot(h.home))
           const own = '.local/state/sideby/progress/sessions/'
           assert.ok(
@@ -159,7 +155,6 @@ describe('progress hook: Stop', () => {
   it('ends without a word when a later Stop takes over, or the work is all done', async () => {
     await withFakeHome(async (h) => {
       await on(h, 10)
-      // The next turn ends with work still running: its watch replaces this one, which ends without a word.
       let next: Promise<unknown> | undefined
       const { stateDir } = resolvePaths(h.env)
       const f = fake({
@@ -179,7 +174,6 @@ describe('progress hook: Stop', () => {
     })
     await withFakeHome(async (h) => {
       await on(h, 10)
-      // The work finished: Claude Code's notification starts a turn whose Stop lists nothing.
       const g = fake({
         onSleep: async (m) => {
           if (m === 2)
@@ -211,7 +205,6 @@ describe('progress hook: Stop', () => {
         })
         await withFakeHome(async (h) => {
           await on(h, 10)
-          // The prompt of the turn that just ended, noted late (an instant turn), is not a new turn.
           const f = fake({
             onSleep: async (m) => {
               if (m === 1) await notePrompt(h, 'start the build', 'p-typed')
@@ -221,7 +214,6 @@ describe('progress hook: Stop', () => {
         })
         await withFakeHome(async (h) => {
           await on(h, 10)
-          // The next prompt (queued while this turn ran) was noted before this Stop's watch even started.
           await notePrompt(h, 'start the build', 'p-typed')
           await notePrompt(h, 'and now the docs', 'p-queued')
           const f = fake()
@@ -250,7 +242,6 @@ describe('progress hook: Stop', () => {
         })
         await withFakeHome(async (h) => {
           await on(h, 10)
-          // The prompt of the turn that just ended, noted at that moment, is not a new one: the reminder goes.
           const f = {
             ...fake(),
             beforeLock: async () => {
@@ -271,7 +262,6 @@ describe('progress hook: Stop', () => {
         let next: Promise<{ exit: number }> | undefined
         const f = {
           ...fake({ id: 'w1' }),
-          // Between this watch's last check and its wake-up mark, the next turn's Stop replaces the record.
           beforeWake: async () => {
             next = watchWhileWaiting(
               stopInput({ promptId: 'p-2' }),
@@ -283,7 +273,6 @@ describe('progress hook: Stop', () => {
         }
         assert.equal((await watchWhileWaiting(stopInput(), h.env, f)).exit, 2)
         assert.equal((await next!).exit, 2)
-        // The later Stop's record was never put back to the earlier watch's.
         assert.equal((await readWatch(stateDir, SID))?.id, 'w2')
         assert.deepEqual(
           (await readdir(join(stateDir, 'progress', 'sessions'))).filter((n) => n.endsWith('.lock')),
@@ -301,7 +290,6 @@ describe('progress hook: Stop', () => {
           const g = fake({ id: 'w2' })
           const f = {
             ...fake({ id: 'w1' }),
-            // While this watch holds the lock to mark itself woken (and stalls), the next Stop gives up waiting for it.
             beforeWake: async () => {
               later = await watchWhileWaiting(stopInput({ promptId: 'p-2' }), h.env, {
                 ...g,
@@ -310,7 +298,6 @@ describe('progress hook: Stop', () => {
             },
           }
           assert.equal((await watchWhileWaiting(stopInput(), h.env, f)).exit, 2)
-          // It did not act as the session's watch, so nothing it wrote was lost: the record is the earlier watch's.
           assert.deepEqual(later, { exit: 0 })
           assert.equal(g.sleeps, 0)
           const record = await readWatch(stateDir, SID)
@@ -337,8 +324,6 @@ describe('progress hook: Stop', () => {
               { err: { write: () => true } },
               { now: () => new Date(t) },
             )
-          // The first turn's Stop, then the next prompt, then that turn's Stop. The first Stop's hook started first but
-          // got its input only after the second Stop's watch was written (a slow start, a held lock).
           await note('start the build', 'p-1', at - 1000)
           let open = () => {}
           const gate = new Promise<void>((r) => {
@@ -445,14 +430,12 @@ describe('progress hook: Stop', () => {
           { err: { write: () => true } },
           { now: () => new Date(t) },
         )
-      // The second prompt's hook finishes first; the first one's, started earlier, finishes after it.
       await note('and now the docs', 'p-2', at + 1000)
       await note('start the build', 'p-1', at)
       assert.equal((await readPromptRecord(stateDir, SID))?.prompt, hashOf('p-2'))
       const f = fake()
       const late = { ...f, now: () => new Date(f.now!().getTime() + 2000) }
       assert.equal((await watchWhileWaiting(stopInput({ promptId: 'p-2' }), h.env, late)).exit, 2)
-      // The same prompt noted again (a notification that joined its turn) still replaces it.
       await note('<task-notification>\n<task-id>t1</task-id>', 'p-2', at + 3000)
       assert.equal((await readPromptRecord(stateDir, SID))?.at, new Date(at + 3000).toISOString())
     })
@@ -471,7 +454,6 @@ describe('progress hook: Stop', () => {
         assert.equal(await writePromptRecord(stateDir, s, prompt, now), true)
       }
       for (const n of await readdir(dir)) await utimes(join(dir, n), twoDaysAgo, twoDaysAgo)
-      // Between the clean-up's look at a record and its removal, the session `busy` writes both of its records anew.
       let rewritten = false
       await writePromptRecord(stateDir, 'other', prompt, now, {
         beforeRemove: async (name) => {
@@ -552,7 +534,6 @@ describe('progress hook: Stop', () => {
           const { stateDir } = resolvePaths(h.env)
           const f = fake({
             onSleep: async (m) => {
-              // Unattended Mode is turned off 15 minutes in.
               if (m === 15)
                 await writeUnattendedOverride(stateDir, { mode: 'pause', at: new Date().toISOString() })
             },
@@ -563,13 +544,11 @@ describe('progress hook: Stop', () => {
             at: new Date().toISOString(),
           })
           const r = await watchWhileWaiting(stopInput(), h.env, f)
-          // Skipped at 10 (unattended), the wait started again: the next reminder is at 20.
           assert.equal(r.exit, 2)
           assert.equal(f.minutes, 20)
         })
         await withFakeHome(async (h) => {
           await on(h, 10)
-          // A session started with --unattended stays quiet the whole time.
           let n = 0
           const f = fake({ onSleep: async () => void n++ })
           const env = { ...h.env, SIDEBY_UNATTENDED: '1' }
@@ -581,7 +560,6 @@ describe('progress hook: Stop', () => {
         })
         await withFakeHome(async (h) => {
           await on(h, 10)
-          // An Attended Session (someone typed in it within 30 minutes) is not unattended: it is reminded.
           const { stateDir } = resolvePaths(h.env)
           await markAttended(stateDir, { sessionId: SID, family: 'claude' }, new Date())
           const env = { ...h.env, SIDEBY_UNATTENDED: '1' }
@@ -602,7 +580,6 @@ describe('progress hook: Stop', () => {
         }
         const f = fake({
           onSleep: async (m) => {
-            // IdleWatch marked the threshold and woke the session.
             if (m === 6)
               await writeJsonFile(join(dir, FILES.run('r1')), { thresholdSentAt: new Date().toISOString() })
           },

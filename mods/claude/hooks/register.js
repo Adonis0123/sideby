@@ -1,18 +1,10 @@
-// sideby's Claude Code mod (spec §3.32 step 3, ADR-0039). `sideby run` loads it with `--plugin-dir` on Claude Code
-// 2.1.287 or later. It only shows things and reads `sideby sessions --json`: a band above the prompt with this
-// session's Session Label and the turn's output speed, a toast when a sideby Message arrives, and a `/sessions` pane
-// of every running session with buttons that copy one for another AI. It changes no prompt, response, tool call or
-// file: the speed comes from watching the model's responses pass through unchanged, keeping only token counts and
-// times.
+// ADR-0039: this mod only shows things. It changes no prompt, response, tool call or file; responses pass through
+// unchanged and only token counts and times are kept.
 
 const PANE = 'sideby-sessions'
-/** The first line `sideby send` gives every Message it delivers (spec §3.32 step 2). */
 const MESSAGE_LINE = /^sideby message (\S+) from (.+)$/
-/** How often the band looks for the session's title, which Claude Code sets after the first turns. */
 const LABEL_EVERY_MS = 30_000
-/** Once the label stopped changing, only a rename is left to notice, so the band looks far less often. */
 const LABEL_SETTLED_MS = 5 * 60_000
-/** How many looks in a row must bring the same label before it counts as settled. */
 const LABEL_SAME_LOOKS = 2
 const PANE_EVERY_MS = 5_000
 /** WHY: a reply this short streams in one burst, so its time says nothing about the model's speed. */
@@ -63,23 +55,17 @@ const DOT = { 'needs-you': '!', busy: '●', idle: '○', unknown: '·' }
 
 let text = TEXT.en
 let home = ''
-/** This Launch's Account (`SIDEBY_ACCOUNT`); unset when Claude Code was not started by sideby. */
 let account
 let label
-/** The label sideby gave on the last look, and how many looks in a row brought it. A title can stand in for the one
- * Claude Code gives after the first turns (the folder name), so a label counts as settled only once it stops changing. */
 let lastLook
 let sameLooks = 0
 let lastLabelLook = 0
 let list = { loaded: false, sessions: [] }
 let reading = false
 let tick
-/** Output tokens per second of the main loop's latest timed turn, rounded; what the band shows. */
 let speed
-/** The turn being timed: its output tokens and the milliseconds its responses took to stream, summed over its steps. */
 let timing = { turnId: undefined, tokens: 0, ms: 0 }
 
-/** Runs `sideby <args> --json` and returns its answer; throws with sideby's own message when it fails. */
 async function sideby($, args) {
   let ran
   try {
@@ -97,7 +83,6 @@ async function sideby($, args) {
   return out
 }
 
-/** Grows the band from `cc002 · 61230c3d` into the full Session Label once Claude Code has titled the session. */
 async function lookLabel($, force = false) {
   if (!account) return
   const now = await $.clock.now()
@@ -116,12 +101,9 @@ async function lookLabel($, force = false) {
       label = row.label
       $.ui.invalidate('ui.render')
     }
-  } catch {
-    // The short label stays; the next turn tries again.
-  }
+  } catch {}
 }
 
-/** How long, within `from`..`to`, tools the API ran itself were running; overlapping calls count once. */
 function serverMs(uses, from, to) {
   const spans = uses
     .map((t) => [Math.max(t.startedAt, from), Math.min(t.endedAt ?? to, to)])
@@ -137,7 +119,6 @@ function serverMs(uses, from, to) {
   return sum
 }
 
-/** Adds one main-loop response to its turn's sums and redraws the band when the shown speed changes. */
 function timed($, turnId, tokens, ms) {
   if (!(Number.isFinite(tokens) && tokens >= 0 && Number.isFinite(ms) && ms > 0)) return
   if (timing.turnId !== turnId) timing = { turnId, tokens: 0, ms: 0 }
@@ -154,7 +135,6 @@ async function paneIsOpen($) {
   return (await $.ui.panes()).some((pane) => pane.id === PANE)
 }
 
-/** Reads every Live Session for the pane, and redraws only when the answer changed. */
 async function readSessions($) {
   if (reading) return
   reading = true
@@ -175,7 +155,6 @@ async function readSessions($) {
   }
 }
 
-/** Keeps the pane fresh while it is open, and stops once it is closed. */
 function watchPane($) {
   if (tick) return
   tick = $.clock.every(PANE_EVERY_MS, () => {
@@ -215,7 +194,6 @@ export function register(on) {
       void lookLabel($, true)
     }
     await $.command.register({ name: 'sessions', description: text.command })
-    // A reload keeps an open pane but starts the module over: pick its refresh up again.
     if (await paneIsOpen($)) {
       void readSessions($)
       watchPane($)
@@ -228,8 +206,6 @@ export function register(on) {
     return next(e)
   })
 
-  // Only watches: every delivery goes on unchanged, also when the toast fails. `sideby send` arrives through the
-  // session's message socket, which Claude Code marks as a peer's message; a relay quoting the line raises nothing.
   on('session.receive', async ($, e, next) => {
     const first = e.origin?.kind === 'peer' ? MESSAGE_LINE.exec(e.text.split('\n', 1)[0] ?? '') : null
     if (first) {
@@ -239,10 +215,6 @@ export function register(on) {
     return next(e)
   }).catch((_$, e, next) => next(e))
 
-  // The time runs from the response's first piece to its end, less the time tools the API ran itself (the advisor)
-  // took, so neither waiting for the first token nor a server tool counts. The output tokens include thinking the
-  // screen may hide. Subagents' steps are left out: the band is this session's. The clock is read without holding a
-  // piece back, and nothing after the stream can fail it: the response always passes on as it came.
   try {
     on('turn.step', async function* ($, e, next) {
       const stream = next(e)
@@ -267,9 +239,7 @@ export function register(on) {
         try {
           const [from, to] = await Promise.all([first, stop.at])
           timed($, e.turnId, stop.tokens, to - from - serverMs(result?.serverToolUses ?? [], from, to))
-        } catch {
-          // The band keeps the last speed.
-        }
+        } catch {}
       }
       return result
     })

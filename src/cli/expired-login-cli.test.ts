@@ -25,7 +25,6 @@ function checkSchema(name: string, text: string) {
 
 const SECRET_TEXT = 'Login reached its time limit · Please run /login'
 
-/** Two signed-in Claude accounts; `main`'s newest transcript ends on an expired login. */
 async function seed(h: FakeHome) {
   for (const d of ['.claude', '.claude-work']) await h.write(`${d}/settings.json`, '{}\n')
   const login = JSON.stringify({ oauthAccount: { emailAddress: 'me@example.com' } })
@@ -52,7 +51,6 @@ async function seed(h: FakeHome) {
       }),
     ].join('\n')}\n`,
   )
-  // No `claude -p /usage` from tests.
   await h.write('.config/sideby/config.json', JSON.stringify({ quota: { check: { claude: false } } }))
 }
 
@@ -73,7 +71,6 @@ describe('Expired Login in the CLI', () => {
       assert.equal(main.loginProblem?.kind, 'expired')
       assert.equal(main.loginProblem?.since, '2026-11-08T10:00:00.000Z')
       assert.equal(accounts.find((a) => a.ref === 'claude:work')!.loginProblem, undefined)
-      // sideby's own words only, never the Host's text.
       assert.equal(r.out.includes('time limit'), false)
       const human = await sideby(h, ['list'])
       assert.match(human.out, /expired/)

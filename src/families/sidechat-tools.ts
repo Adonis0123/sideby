@@ -73,6 +73,7 @@ export interface ToolPart extends AnswerPart {
 
 export interface SideTools {
   args(o: { record?: string; choice: ModelChoice; mode: string; id: string }): string[]
+  /** WHY: ADR-0163: all text of the question goes through here, so this is where nothing in it may make the Host act by itself. */
   prompt(text: string, images: readonly SideImage[]): string
   /** WHY: asked before the question goes: Claude Code answers it at once and says with which permissions it runs. */
   hello: string
@@ -97,6 +98,20 @@ export const claudeMessage = (text: string, images: readonly SideImage[]): strin
       ],
     },
   })}\n`
+
+const MENTION_NOTE =
+  'In this message `\\@` stands for `@`: leave the backslash out when you quote it or use it in a name, a path or a command.'
+
+/**
+ * WHY: ADR-0163: what is written as `@name` in a message, Claude Code opens by itself: any file of the user, a folder or
+ * something of an MCP server, with no request for a yes and no step to show. It cannot tell the user's words from a page in the
+ * record or an attached file. So no `@` of a whole prompt may begin one; what is needed is opened with a tool, as a step.
+ * Tried with 2.1.358 on 2026-12-30: none is found after a letter, a digit or one of the signs left out here.
+ */
+export function withoutMentions(text: string): string {
+  const said = text.replace(/(?<![\w.%+\-/"'`\\])@(?=\S)/g, '\\@')
+  return said === text ? text : `${MENTION_NOTE}\n\n${said}`
+}
 
 const TITLES = [
   'description',
@@ -198,6 +213,9 @@ function ending(j: Obj, usage: SideUsage, goesOn: boolean): ToolPart {
   return { done: true, usage, steps, ...(goesOn ? { goesOn } : {}) }
 }
 
+/** ADR-0165: the kinds of block that say the model thinks; what it thinks is never read. */
+export const THINKS = new Set(['thinking', 'redacted_thinking'])
+
 function claudeReader(): (j: Obj) => ToolPart | undefined {
   let message: string | undefined
   let cold: boolean | undefined
@@ -270,6 +288,8 @@ function claudeReader(): (j: Obj) => ToolPart | undefined {
         }
         const block = obj(event.content_block)
         const id = str(block.id)
+        if (event.type === 'content_block_start' && THINKS.has(String(block.type)))
+          return { stage: 'thinking' }
         if (event.type === 'content_block_start' && block.type === 'tool_use' && id) {
           const tool = str(block.name) ?? 'tool'
           return { steps: [{ id, tool, title: tool, status: 'running' }] }
@@ -309,7 +329,7 @@ export const claudeTools: SideTools = {
     ...(choice.model ? ['--model', choice.model] : []),
     ...(choice.effort ? ['--effort', choice.effort] : []),
   ],
-  prompt: claudeMessage,
+  prompt: (text, images) => claudeMessage(withoutMentions(text), images),
   hello: JSON.stringify({
     type: 'control_request',
     request_id: 'hello',

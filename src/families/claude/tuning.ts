@@ -1,6 +1,3 @@
-// Context tuning for a Claude Code Account (spec §3.18): replays its recent session logs against candidate
-// Compaction Thresholds. Read-only and local. The one Host config value read is `autoCompactWindow` from the
-// Account's `settings.json`; no other key of that file is returned, logged or cached.
 import { open, readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
@@ -54,27 +51,19 @@ function classifyClaudeHead(head: Buffer): 'skip' | 'user' | 'keep' {
 }
 
 export const isKnownClaudeModel = (id: string) => id.startsWith('claude-')
-/** Context window of a model, from the table or the records: a context that grew past 200K is a 1M window. */
 const windowOf = (maxCtx: number) => (maxCtx > 200_000 ? 1_000_000 : 200_000)
 
-/**
- * Models with a native 1M window, which compact at about 967K when nothing is set: the Fable models, Sonnet 5 and
- * later, Haiku 5.5 and Opus 4.7 and later (https://code.claude.com/docs/en/model-config).
- */
 const NATIVE_1M = /^claude-(fable|sonnet-[5-9]|haiku-[5-9]|opus-(4-[7-9]|[5-9]))/
 const NATIVE_DEFAULT_THRESHOLD = 967_000
 
 const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0)
 
-/** `[key, ts, session, model, ctx, out, write5m, write1h]` */
 type TurnRow = [string, number, string, string, number, number, number, number]
-/** `[ts, session, model, trigger, pre, post, silentMs]`; `silentMs` is how long the session was quiet before it (-1 unknown). */
 type CompactionRow = [number, string, string, string, number, number, number]
 type CompactCompaction = [number, number, number, 0 | 1 | 2, number, number, number]
 
 const TRIGGERS: readonly Compaction['trigger'][] = ['auto', 'manual', 'unknown']
 
-/** WHY: compact per-file summary (interned session/model strings, front-coded ids, delta varint turns) cuts cache size and parse time. */
 type PackedTuning =
   | [hasLines: 0 | 1, hasParsed: 0 | 1]
   | [
@@ -295,9 +284,7 @@ async function parseFile(file: string, since: number): Promise<PackedTuning> {
   const byKey = new Map<string, TurnRow>()
   const compactions: CompactionRow[] = []
   const lastModel = new Map<string, string>()
-  // Compactions logged before the first assistant row of their session in this file: they take that row's model.
   const orphans = new Map<string, CompactionRow[]>()
-  // When each session last spoke, to tell a compaction that came after a long silence from one a size triggered.
   const lastSpoke = new Map<string, number>()
   const lastSpokeLine = new Map<string, number>()
   const pendingSpoke: PendingSpokeLine[] = []
@@ -350,7 +337,6 @@ async function parseFile(file: string, since: number): Promise<PackedTuning> {
         if (pendingSpoke.length > 0 && pendingSpoke[pendingSpoke.length - 1]!.lineNo > minSpokeLine) {
           pendingComps.push({ lineNo, entry, minSpokeLine, spokeEndIdx: pendingSpoke.length })
         }
-        // The compaction itself is activity: a second one right after it did not follow a silence of its own.
         lastSpoke.set(session, ts)
         lastSpokeLine.set(session, lineNo)
         if (!entry[2]) orphans.set(session, [...(orphans.get(session) ?? []), entry])
@@ -397,7 +383,6 @@ async function parseFile(file: string, since: number): Promise<PackedTuning> {
       const cacheWrite = num(usage.cache_creation_input_tokens)
       const w1h = Math.min(num(cc?.ephemeral_1h_input_tokens), cacheWrite)
       const ctx = num(usage.input_tokens) + num(usage.cache_read_input_tokens) + cacheWrite
-      // Re-insert so the last line of a message wins, as in the usage reader.
       if (key) byKey.delete(mapKey)
       byKey.set(mapKey, [key, ts, session, model, ctx, num(usage.output_tokens), cacheWrite - w1h, w1h])
     },
@@ -414,7 +399,6 @@ async function parseFile(file: string, since: number): Promise<PackedTuning> {
   )
   let failed = res.failed
 
-  // WHY: resolve each compaction's silent gap by parsing backwards from the immediately preceding deferred line only.
   if (pendingComps.length > 0 && pendingSpoke.length > 0) {
     const parsedSpoke = new Map<number, { session: string; ts: number } | null>()
     let fh: import('node:fs/promises').FileHandle | undefined
@@ -437,9 +421,7 @@ async function parseFile(file: string, since: number): Promise<PackedTuning> {
                 if (Number.isFinite(uts))
                   info = { session: typeof row.sessionId === 'string' ? row.sessionId : file, ts: uts }
               }
-            } catch {
-              // WHY: malformed deferred line is ignored just as in the forward scan.
-            }
+            } catch {}
             parsedSpoke.set(u.lineNo, info)
           }
           if (info && info.session === targetSession) {
@@ -460,10 +442,8 @@ async function parseFile(file: string, since: number): Promise<PackedTuning> {
   return packed
 }
 
-/** Per-file summaries per Account directory; a file is parsed again only after it changed. */
 export const claudeTuningMemo = new FileMemo<PackedTuning>({ name: 'claude-tuning', version: 4, shard: true })
 
-/** The Account's configured Compaction Threshold, or null for the Host default. Reads exactly one key. */
 export async function readAutoCompactWindow(dir: string): Promise<number | null> {
   try {
     const file = join(dir, 'settings.json')
@@ -492,7 +472,7 @@ export async function readClaudeTuning(account: Account, ctx: ReadContext): Prom
   const since = now - USAGE_DAYS * DAY_MS
   const memo = claudeTuningMemo.pass(account.dir)
 
-  // WHY: stat session logs concurrently while preserving file order for deterministic last-line-wins deduplication.
+  // WHY: keep the file order: across files the last line of a message wins.
   const recent = (
     await mapLimit(files, 64, async (file) => {
       const st = await stat(file).catch(() => null)
@@ -500,7 +480,6 @@ export async function readClaudeTuning(account: Account, ctx: ReadContext): Prom
     })
   ).filter((x): x is { file: string; st: import('node:fs').Stats } => x !== null)
 
-  // WHY: parse cache misses concurrently while preserving `recent` order for deterministic cross-file dedupe.
   const parsedFiles = await mapLimit(recent, 8, ({ file, st }) =>
     memo.get(
       file,
@@ -521,7 +500,6 @@ export async function readClaudeTuning(account: Account, ctx: ReadContext): Prom
     if (d.hasLines) anyLines = true
     if (d.hasParsed) anyParsed = true
     if (d.count > 0) decoded.push(d)
-    // A resumed session can repeat its history in a new file; one compaction counts once.
     for (const c of d.compactions) {
       const ck = `${c[1]}:${c[0]}:${c[4]}`
       if (!compactionKeys.has(ck)) {
@@ -539,7 +517,6 @@ export async function readClaudeTuning(account: Account, ctx: ReadContext): Prom
     }
   }
 
-  // WHY: mark cross-file overwritten turns in one pass so grouping skips them without Map.delete churn.
   let overwritten: Set<number> | null = null
   if (decoded.length > 1) {
     const seen = new Map<string, number>()
@@ -559,13 +536,10 @@ export async function readClaudeTuning(account: Account, ctx: ReadContext): Prom
     }
   }
 
-  // A compaction whose own file never named a model takes the model its session used in another file. The rows
-  // belong to the cache, so a resolved copy is made instead of editing them.
   const needSessionModel = compactions.some((c) => !c[2])
   const sessionModel = needSessionModel ? new Map<string, string>() : null
   const sessionMaxTs = needSessionModel ? new Map<string, number>() : null
 
-  // Group per model, then per session; a session that switched models is replayed once per model.
   const byModel = new Map<string, { sessions: Map<string, Turn[]>; maxCtx: number }>()
   let gid = 0
   for (let f = 0; f < decoded.length; f++) {
@@ -640,7 +614,6 @@ export async function readClaudeTuning(account: Account, ctx: ReadContext): Prom
     const compBucket = compsByModel.get(model)
     const comps = compBucket?.list ?? []
     const native = NATIVE_1M.test(model)
-    // Elsewhere the window comes from the records: a context past 200K means the model runs with 1M.
     const window = native ? 1_000_000 : Math.max(windowOf(bucket.maxCtx), windowOf(compBucket?.maxPre ?? 0))
     records.push({
       model,

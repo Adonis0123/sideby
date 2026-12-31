@@ -114,7 +114,7 @@ export async function accountGeneration(dir: string): Promise<string | undefined
   }
 }
 
-function sameAccountGeneration(stored: string, current: string): boolean {
+export function sameAccountGeneration(stored: string, current: string): boolean {
   if (stored === current) return true
   const s = stored.split(':')
   const c = current.split(':')
@@ -459,6 +459,52 @@ export async function bindOrcaChatIfAbsent(
     return { ok: false, reason: (err as Error).message }
   } finally {
     await release().catch(() => {})
+  }
+}
+
+/** ADR-0166: points a Chat at another Account because the user asked to; nothing else changes a binding. */
+export async function rebindOrcaChat(
+  stateDir: string,
+  orcaSessionId: string,
+  account: Pick<Account, 'ref' | 'family' | 'dir'>,
+  previous: string | undefined,
+  now: Date,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const id = normalizeOrcaSessionId(orcaSessionId)
+  if (!id || !ACCOUNT_REF.test(account.ref)) return { ok: false, reason: 'invalid Chat binding arguments' }
+  try {
+    const v2Dir = await ownedFolder(stateDir, [DIR, V2_DIR], { create: true, private: true })
+    const locksDir = v2Dir && (await ownedFolder(v2Dir, [LOCKS_DIR], { create: true, private: true }))
+    if (!v2Dir || !locksDir) return { ok: false, reason: 'cannot open binding directory' }
+    const release = await takeFileLock(join(locksDir, `${hashChatId(id)}.lock`), {
+      ...LOCK,
+      wait: { timeoutMs: WAIT_MS, pollMs: 25 },
+    })
+    if (!release) return { ok: false, reason: 'binding lock timed out' }
+    try {
+      const held = await readShardById(v2Dir, id)
+      if (held.status === 'ok' && held.binding.account !== previous)
+        return { ok: false, reason: `it was given ${held.binding.account} meanwhile` }
+      const gen = await accountGeneration(account.dir)
+      if (!gen) return { ok: false, reason: `the folder of ${account.ref} is gone` }
+      const at = now.toISOString()
+      await writeShard(v2Dir, {
+        version: 2,
+        id,
+        account: account.ref,
+        family: account.family,
+        createdAt: at,
+        updatedAt: at,
+        origin: 'shim',
+        accountGen: gen,
+      })
+      await mirrorLegacyBinding(stateDir, id, account.ref, account.family, now)
+      return { ok: true }
+    } finally {
+      await release().catch(() => {})
+    }
+  } catch (err) {
+    return { ok: false, reason: (err as Error).message }
   }
 }
 

@@ -13,50 +13,29 @@ import { ownedFolder, readSmallFile, sha256, writeFileAtomic } from './fs-safe.t
 import { ANSWER_IN_USERS_LANGUAGE } from './leaf-util.ts'
 import { takeFileLock } from './lock.ts'
 
-/** How many times in a row one session's failed turn is started again before it is left for the user. */
 export const RETRY_LIMIT = 3
-/** The wait before the first retry; each next one waits twice as long (1, 2 and 4 minutes). */
 export const RETRY_FIRST_MS = 60_000
-/** A streak older than this starts again from one (a failure the next night is not the fourth of last night's). */
 export const RETRY_FRESH_MS = 6 * 60 * 60_000
 
-/** The `timeout` of the hook entry: the longest wait (4 minutes) with room to spare. */
 export const RETRY_HOOK_TIMEOUT_S = 600
 
-/** The wait before retry `n` (1-based). */
 export const retryDelay = (n: number): number => RETRY_FIRST_MS * 2 ** (Math.max(1, n) - 1)
 
-/** The `StopFailure` error types (Claude Code's hook `error` field) that can be a passing failure. */
 export const PASSING_ERRORS: readonly string[] = ['rate_limit', 'overloaded', 'server_error', 'unknown']
 
-/**
- * Claude Code's wording when a Quota, a plan limit, a spend cap or credits are used up (its error reference: "You've
- * hit your session limit", "Fable limit reached", "monthly spend limit", "Credit balance is too low", "Usage credits
- * required"). Waiting minutes does not help those: Auto Handoff or `autoContinueAtUsageLimit` takes them. A plain
- * "Rate limit reached" is a throttle, not a used-up Quota.
- */
 const USED_UP =
   /hit your|usage limit|out of (?:extra )?usage|spend limit|spending limit|credit balance|usage credits|(?<!rate )limit reached/i
 
-/** What an `unknown` error must say to count as passing: a timeout or overload status, or a dropped connection. */
 const PASSING_TEXT =
   /\b(?:408|429|5\d\d)\b|timed? ?out|timeout|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|EPIPE|socket hang up|connection (?:refused|reset|error|closed)|network|overloaded|temporarily/i
 
-/**
- * Whether a failed turn's error is a passing one, from the hook input's `error` type and its text
- * (`last_assistant_message`, `error_details`). Checked with Claude Code 2.1.316 against a local server: HTTP 500 and
- * a refused connection come as `server_error`, 429 as `rate_limit`, 408 as `unknown`.
- */
 export function passingFailure(error: string | undefined, text: string): boolean {
   if (!error || !PASSING_ERRORS.includes(error) || USED_UP.test(text)) return false
   return error !== 'unknown' || PASSING_TEXT.test(text)
 }
 
-/** One session's run of failed turns that were started again. */
 export interface RetryStreak {
-  /** How many failures in a row, this one included. */
   count: number
-  /** The wait this failure's hook owns; a later failure or a finished turn replaces or removes it. */
   token: string
   at: string
   wokeAt?: string
@@ -195,7 +174,6 @@ async function pruneRetries(
   }
 }
 
-/** The session's streak, or undefined when there is none or its folder is not safe to read. */
 export async function readRetryStreak(stateDir: string, sessionId: string): Promise<RetryStreak | undefined> {
   const dir = await ownedFolder(stateDir, PARTS, { create: false }).catch(() => null)
   if (!dir) return undefined
@@ -207,10 +185,6 @@ export async function readRetryStreak(stateDir: string, sessionId: string): Prom
     : undefined
 }
 
-/**
- * Counts one more failure for the session and returns the streak with a new token. A streak older than
- * `RETRY_FRESH_MS` starts again from one. Throws when the folder is not safe to use (the caller then retries nothing).
- */
 export async function countFailure(
   stateDir: string,
   sessionId: string,
@@ -252,7 +226,6 @@ export async function countFailure(
   return done?.value ?? { status: 'superseded' }
 }
 
-/** Ends the session's streak: its turn finished, or it was left for the user. */
 export async function clearRetryStreak(
   stateDir: string,
   sessionId: string,
@@ -322,13 +295,11 @@ const clip = (s: string, max: number) => {
   return one.length <= max ? one : `${one.slice(0, max - 1)}…`
 }
 
-/** What the model reads when its session is woken to go on after a passing failure. */
 export function retryMessage(error: string, text: string, count: number): string {
   const why = clip(`${error}${text ? `: ${text}` : ''}`, 200)
   return `sideby's Unattended Mode: your last turn failed for a passing reason (${why}), and nobody is here to start it again, so sideby did (retry ${count} of ${RETRY_LIMIT}). Check what is already done, do not redo it, and continue the task where it stopped. ${ANSWER_IN_USERS_LANGUAGE}`
 }
 
-/** What the user reads in the morning when the retries ran out: kept as a Pending Decision. */
 export function retryGaveUpText(error: string, text: string): string {
   const why = clip(`${error}${text ? `: ${text}` : ''}`, 300)
   const waits = Array.from({ length: RETRY_LIMIT }, (_, i) => retryDelay(i + 1) / 60_000).join(', ')

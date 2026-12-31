@@ -1,5 +1,3 @@
-// Delivering a Message to a Codex session through `codex queue` (spec §3.32 step 4). `runCodex` is replaced, so no
-// test starts Codex or looks at the machine's real processes or sessions.
 import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
 import { describe, it } from 'node:test'
@@ -19,7 +17,6 @@ const proc = (pid: number, command: string): ProcessInfo => ({ pid, ppid: 1, sta
 const rollout = (id: string, cwd: string) =>
   `${JSON.stringify({ timestamp: '2026-10-20T06:11:32.141Z', type: 'session_meta', payload: { id, timestamp: '2026-10-20T06:11:32.141Z', cwd } })}\n`
 
-/** codex:team runs session T and holds its rollout open; `open: false` leaves only a guess. */
 async function machine(h: FakeHome, open = true): Promise<LiveSessionDeps> {
   await h.write('.codex/config.toml', 'model = "m"\n')
   await h.write('.codex/auth.json', `{"token":"${SECRET}"}`)
@@ -72,7 +69,6 @@ describe('sideby send to a Codex session', () => {
       assert.match(r.pasteText, new RegExp(`sideby message ${r.id}`))
       assert.ok(!args.join(' ').includes(TEXT))
       assert.equal(env.CODEX_HOME, h.path('.codex-team'))
-      // A Hijack Variable does not reach the queue process.
       assert.equal(env.OPENAI_API_KEY, undefined)
       assert.match(await fsp.readFile(r.file, 'utf8'), new RegExp(TEXT))
     })
@@ -144,7 +140,6 @@ describe('sideby send to a Codex session', () => {
     await withFakeHome(async (h) => {
       const procs = await machine(h)
       const real = await createRuntime({ env: h.env })
-      // The Account is there while the session is picked, and gone by the time it is delivered.
       let asked = 0
       const rt = { ...real, accounts: async () => (asked++ ? [] : real.accounts()) }
       const { calls, deps } = recorder(0)
@@ -156,7 +151,6 @@ describe('sideby send to a Codex session', () => {
     await withFakeHome(async (h) => {
       const procs = await machine(h)
       const rt = await createRuntime({ env: h.env })
-      // The session is found, then its process ends before the line is queued.
       let looked = 0
       const ending = { ...procs, processes: async () => (looked++ ? [] : procs.processes()) }
       const { calls, deps } = recorder(0)
@@ -177,11 +171,9 @@ describe('sideby send to a Codex session', () => {
       assert.match(r.note!, /could not confirm that .* got it: `codex queue` did not finish within 20 s\./)
       assert.match(r.note!, /check the session before you send it again$/)
       assert.doesNotMatch(r.note!, /paste|has ended/i)
-      // The line is kept for later, and the receipt is saved as unknown.
       assert.match(r.pasteText, new RegExp(`sideby message ${r.id}`))
       const kept = JSON.parse(await fsp.readFile(r.file.replace(/\.md$/, '.json'), 'utf8'))
       assert.equal(kept.status, 'unknown')
-      // The session ended while Codex was asked: still unknown, and the note says so.
       let gone = false
       const ending = { ...procs, processes: async () => (gone ? [] : procs.processes()) }
       const ended = await sendMessage(
@@ -214,7 +206,6 @@ describe('sideby send to a Codex session', () => {
             procs,
             selfPid: 999_999,
             runCodex: async () => {
-              // Queued, perhaps; then the folder turns read-only, so the final receipt write fails.
               await fsp.chmod(folder, 0o500)
               throw new CodexQueueTimeout('Codex did not answer in time')
             },

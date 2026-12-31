@@ -10,28 +10,20 @@ import type { OrcaDeps } from '../panel/orca.ts'
 import { UserError } from './errors.ts'
 import { ownedFolder, readSmallFile, writeFileAtomic } from './fs-safe.ts'
 
-/** ADR-0111: a worktree name Orca and a tab title take as is. */
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 
 export interface OrcaOpenInput {
-  /** A folder of the repository: its own folder, a subfolder, or one of its Orca worktrees. */
   repo: string
   name: string
-  /** The one line typed into the new terminal; built and checked by the caller. */
   command: string
-  /** The worktree's display name in Orca, which the tab title then shows (ADR-0105); the name when absent. */
   title?: string
-  /** The git branch for the worktree; Orca's default (`<user>/<name>`) when absent. */
   branch?: string
   dryRun?: boolean
-  /** sideby's state folder, where each worktree this command made is recorded (ADR-0111 amendment). */
   stateDir: string
-  /** How many such worktrees may exist at once; 0 for no limit. */
   limit: number
   now?: Date
 }
 
-/** One worktree `sideby orca open` made that Orca still lists (ADR-0111 amendment). */
 export interface OpenedWorktree {
   name: string
   worktree: string
@@ -45,14 +37,11 @@ export interface OrcaOpenResult {
   dryRun: boolean
   worktree?: string
   terminal?: string
-  /** Set when Orca confirmed the display name before the session started. */
   title?: string
-  /** The worktrees this command made that Orca still lists, this one included once made, and the limit. */
   opened: { limit: number; worktrees: OpenedWorktree[] }
 }
 
 export interface OrcaOpenDeps {
-  /** Runs the Orca CLI; `worktree create` gets a longer limit than the others. */
   orca: OrcaDeps['run']
   createOrca?: OrcaDeps['run']
   sleep(ms: number): Promise<void>
@@ -78,7 +67,6 @@ async function real(path: string): Promise<string> {
   return realpath(path).catch(() => path)
 }
 
-/** DEFAULT for config `orca.openLimit` (ADR-0111 amendment). */
 export const DEFAULT_OPEN_LIMIT = 3
 const PARTS = ['orca-open'] as const
 const recordFile = (dir: string, worktree: string) =>
@@ -99,7 +87,6 @@ async function readRecords(stateDir: string): Promise<(OpenedWorktree & { file: 
   return out.sort((a, b) => a.at.localeCompare(b.at))
 }
 
-/** ADR-0111: the checks, then the worktree, its first terminal and the one typed line. */
 export async function orcaOpen(deps: OrcaOpenDeps, input: OrcaOpenInput): Promise<OrcaOpenResult> {
   if (!NAME.test(input.name))
     throw new UserError(

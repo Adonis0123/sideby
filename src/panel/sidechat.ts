@@ -1,6 +1,3 @@
-// Side Chats in the Panel (spec §3.64, ADR-0150): the core's functions as routes, and the text of an answer on its way
-// to the page. The page asks `/api/sidechat/wait` with what it holds of every answer it shows; the request is held
-// until there is more, like `/api/changes`, so a Portal has nothing new to do.
 import { randomBytes } from 'node:crypto'
 import { UserError } from '../core/errors.ts'
 import type { LiveSession } from '../core/live-sessions.ts'
@@ -23,7 +20,6 @@ interface Known {
   key: string
   text: string
   ats: number[]
-  /** WHY: How many of the oldest writes `ats` no longer holds; a cursor from before them gets the whole text. */
   dropped: number
   /** ADR-0163: what the answer did, each with the count at its last change. */
   steps: Map<string, { step: SideStep; n: number }>
@@ -32,7 +28,6 @@ interface Known {
   wentAt: number
   ask?: { ask: SideAsk | null; n: number }
   end?: SideTurn
-  /** WHY: Written by this process: its events arrive here, so its files are not read. */
   own: boolean
 }
 
@@ -62,11 +57,9 @@ export interface SideMark {
 
 const sessionKey = (account: string, sessionId: string) => `${account}\n${sessionId}`
 
-/** WHY: What the page shows of an answer, by chat id. Never by "the chat in front": several answer at once. */
 export class SideFeed {
   private readonly known = new Map<string, Known>()
   private readonly wakes = new Set<() => void>()
-  /** WHY: ADR-0150: by chat, how often this process started or removed something in it: what was read before that is older. */
   private readonly revs = new Map<string, number>()
 
   readonly on = (ev: SideEvent): void => {
@@ -74,6 +67,8 @@ export class SideFeed {
       this.moved(ev.chat.id)
       this.begin(ev.chat, true)
     } else {
+      // WHY: ADR-0165: a stage changes nothing of the text, and this page does not show it yet.
+      if (ev.type === 'delta' && ev.stage) return
       const k = this.known.get(ev.chat)
       if (!k || k.turn !== (ev.type === 'end' ? ev.turn.id : ev.turn)) return
       if (ev.type === 'delta') this.write(k, ev.at, ev.text)
@@ -118,7 +113,6 @@ export class SideFeed {
     this.wake()
   }
 
-  /** WHY: ADR-0150: an answer this process writes has events; any other has to be read again. */
   isOwn(chat: string): boolean {
     const k = this.known.get(chat)
     return Boolean(k?.own && !k.end)
@@ -154,7 +148,6 @@ export class SideFeed {
     return out
   }
 
-  /** WHY: ADR-0150: whether `cursor` is a place in what is held; from any other the page would take an older answer for the newest. */
   follows(chat: string, cursor: string): boolean {
     return this.known.get(chat)?.key === cursor.split('.')[0]
   }
@@ -283,7 +276,6 @@ type SideCore = Pick<
 
 export interface SideRoutesOptions {
   runtime: () => Promise<Runtime>
-  /** WHY: Running sessions the Panel listed a moment ago, so a question does not wait for a new listing. */
   live?: () => readonly LiveSession[] | undefined
   core?: () => Promise<SideCore>
   readOnly?: boolean
@@ -295,7 +287,6 @@ export function sideChatRoutes(opts: SideRoutesOptions): {
   close(): void
 } {
   const feed = new SideFeed()
-  // WHY: ADR-0150: one per Panel. Another Panel in this process has its own, so closing one ends only its answers.
   const closed = new AbortController()
   // WHY: When each answer another process writes may be read again. Kept over the requests of a page, which asks anew
   // for every piece, so an answer of this process that keeps moving does not make the others be read more often.
@@ -343,7 +334,6 @@ export function sideChatRoutes(opts: SideRoutesOptions): {
             status: turns.at(-1)?.status,
             ...askingMark({ turns }),
           })),
-          // WHY: The tabs that were open come whole with the list, so the view opens at its final size.
           open: all.filter(
             (chat, i) =>
               (show.length ? show.includes(chat.id) : i === 0) || chat.turns.at(-1)?.status === 'answering',
@@ -356,7 +346,6 @@ export function sideChatRoutes(opts: SideRoutesOptions): {
       async run(body) {
         const [c, rt] = await ready()
         const chat = await c.getSide(rt, need(body, 'chat'))
-        // WHY: ADR-0155: whether a session took the conclusion is asked again and again; the answers are not needed for it.
         return { chat: body.brief === true ? { ...chat, turns: [] } : chat }
       },
     },
@@ -373,7 +362,6 @@ export function sideChatRoutes(opts: SideRoutesOptions): {
             ...(body.effort === '' ? { effort: '' } : {}),
             ...(body.remember === false ? { remember: false } : {}),
             ...(typeof body.rememberRead === 'boolean' ? { rememberRead: body.rememberRead } : {}),
-            // WHY: ADR-0150: as it came: the core refuses what is not a list of texts, nothing is left out here.
             ...(body.quotes == null ? {} : { quotes: body.quotes as string[] }),
             ...(body.follow === true ? { follow: true } : {}),
             ...(body.files == null ? {} : { files: body.files as { id: string; name: string }[] }),
@@ -388,7 +376,6 @@ export function sideChatRoutes(opts: SideRoutesOptions): {
         return { chat: { ...rest, questions: turns.length }, turn }
       },
     },
-    // ADR-0161: a choice is kept when it is made, not when a question is sent.
     '/api/sidechat/choose': {
       queued: false,
       async run(body) {
@@ -465,7 +452,6 @@ export function sideChatRoutes(opts: SideRoutesOptions): {
                 } else mark.next = now
               } catch (err) {
                 if (!(err instanceof UserError)) throw err
-                // WHY: ADR-0150: a read that failed says as little of a newer question as one that worked.
                 if (feed.rev(id) === rev) {
                   pieces.push(
                     err.code === 'no-chat'
@@ -480,7 +466,6 @@ export function sideChatRoutes(opts: SideRoutesOptions): {
             if (!feed.isOwn(id)) {
               const { next: at = now, read = 0 } = due.get(id) ?? {}
               next = Math.min(next, at)
-              // WHY: ADR-0150: what was read before this request may be an answer another one has followed since.
               if (!mine.has(id) && read <= from && !feed.follows(id, cursor)) continue
             }
             const p = feed.piece(id, cursor)
@@ -517,7 +502,6 @@ export function sideChatRoutes(opts: SideRoutesOptions): {
         return c.stopSide(rt, need(body, 'chat'), str(body, 'turn'))
       },
     },
-    // WHY: ADR-0150: a question refused as one too many is only of use with the ones that hold the places.
     '/api/sidechat/running': {
       ...read,
       async run() {

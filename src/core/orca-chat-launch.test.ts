@@ -1,12 +1,12 @@
 // WHY: ADR-0098 tests for prompt-hash Orca Chat intents, agy-shim intent routing, Ask AI & History Open in Orca Chat vs Terminal, CLI `sideby orca surface` / `sideby history open`, and Panel endpoints.
 import assert from 'node:assert/strict'
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, it } from 'node:test'
 import { fakeHost, readHostLog, withFakeHome } from '../../testing/index.ts'
-import { runAgyShim } from '../cli/agy-shim.ts'
+import { runOrcaChat as runAgyShim } from '../cli/agy-chat-test-helpers.ts'
 import { checkSchema, sideby } from '../cli/cli-test-helpers.ts'
 import { cmdAsk } from '../cli/commands.ts'
 import { createPanelHandler } from '../panel/handler.ts'
@@ -15,9 +15,11 @@ import { startAiTask } from './ask.ts'
 import { closeHistory } from './history.ts'
 import { openHistorySession } from './history-open.ts'
 import { readOrcaChatBinding, writeOrcaSetupMeta } from './orca-chat-bindings.ts'
+import { readOrcaChatChoice, writeOrcaChatChoice } from './orca-chat-choice.ts'
 import {
   claimOrcaBlankLaunchIntent,
   claimOrcaChatIntent,
+  keepChoiceForChat,
   launchAgyInOrcaChat,
   launchBlankAgyInOrcaChat,
   ORCA_INTENT_TTL_MS,
@@ -27,6 +29,7 @@ import {
   writeOrcaChatIntent,
 } from './orca-chat-launch.ts'
 import { applyOrcaSetup, orcaShimDir } from './orca-shim.ts'
+import { startChoices } from './orca-start.ts'
 import { parseTaskSpec, taskChoices } from './task-spec.ts'
 
 async function seedAgyHistoryDb(
@@ -97,7 +100,7 @@ async function seedAgyWithShim(
             result: {
               accounts: opts.managedActive ? [{ id: 'orca-1' }] : [],
               activeAccountId: opts.managedActive ? 'orca-1' : null,
-              selectedAccountId: null,
+              selectedAccountId: opts.managedActive ? 'orca-1' : null,
               chatAgySignedOut: false,
               chatUsesAgy: true,
             },
@@ -141,10 +144,14 @@ describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
         aiTask: false,
         now,
       })
-      const shortenedClaim = await claimOrcaChatIntent(stateDir, `${secretPrompt.slice(0, 150)}…`, {
-        shortened: true,
-        now: new Date(now.getTime() + 5_000),
-      })
+      const shortenedClaim = await claimOrcaChatIntent(
+        stateDir,
+        `${secretPrompt.slice(0, 150)}\n[Orca: middle omitted]\nxx`,
+        {
+          shortened: true,
+          now: new Date(now.getTime() + 5_000),
+        },
+      )
       assert.equal(shortenedClaim?.account, 'agy:main')
       assert.equal(shortenedClaim?.aiTask, false)
       await removeOrcaChatIntent(w2.path)
@@ -214,7 +221,6 @@ describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
         },
       })
 
-      // Unrelated manual chat must NOT steal the pending intent (stays on pinned agy:main)
       const manualCode = await runAgyShim(
         ['acp'],
         { err: () => {} },
@@ -232,6 +238,40 @@ describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
       assert.equal(spawned[0]?.account, 'agy:main')
       assert.ok(spawned[0]?.args.includes('--dangerously-skip-permissions'))
 
+      // WHY: a Chat whose prompt Orca cannot tell yet may be the waiting AI Task, so it starts without the flags too.
+      const conv = 'a1111111-2222-4333-8444-555555555555'
+      await h.write(`.gemini/antigravity-cli-002/conversations/${conv}.db`, 'sqlite')
+      const again = { method: 'session/new', params: { cwd: '/tmp' } }
+      let asked = 0
+      for (const [n, orca] of [makeInspect(''), { findBin: async () => null }].entries()) {
+        asked = 0
+        const unsure = await runAgyShim(
+          ['acp'],
+          { err: () => {} },
+          {
+            env: { ...h.env, ORCA_STRUCTURED_SESSION: '1', ORCA_AGENT_SESSION_ID: `chat-unsure-${n}` },
+            now: () => now,
+            inspectOrca: orca,
+            // WHY: refused, sent back to a conversation of agy:002, refused again, then a new one there.
+            requests: [again, { method: 'session/resume', params: { sessionId: conv } }, again],
+            answer: (req) =>
+              req.method.startsWith('session/') && ++asked < 3
+                ? { error: { code: -32602 } }
+                : { result: { sessionId: 'x' } },
+            spawnHost: async (_bin, args, env) => {
+              spawned.push({ args, account: env.SIDEBY_ACCOUNT })
+              return 0
+            },
+          },
+        )
+        assert.equal(unsure, 0)
+        assert.deepEqual(
+          spawned.slice(-2).map((x) => x.account),
+          ['agy:main', 'agy:002'],
+        )
+        for (const x of spawned.slice(-2)) assert.ok(!x.args.includes('--dangerously-skip-permissions'))
+      }
+
       // Matching AI Task chat claims intent, routes to agy:002, and strips --dangerously-skip-permissions (ADR-0031)
       const aiCode = await runAgyShim(
         ['acp'],
@@ -247,10 +287,203 @@ describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
         },
       )
       assert.equal(aiCode, 0)
-      assert.equal(spawned[1]?.account, 'agy:002')
-      assert.ok(spawned[1]?.args.includes('--app_data_dir=antigravity-cli-002'))
-      assert.ok(!spawned[1]?.args.includes('--dangerously-skip-permissions'))
+      assert.equal(spawned.at(-1)?.account, 'agy:002')
+      assert.ok(spawned.at(-1)?.args.includes('--app_data_dir=antigravity-cli-002'))
+      assert.ok(!spawned.at(-1)?.args.includes('--dangerously-skip-permissions'))
       assert.equal(await readOrcaChatBinding(stateDir, 'chat-ai-1', 'agy'), 'agy:002')
+      assert.equal(await readOrcaChatChoice(stateDir, 'chat-ai-1'), null)
+    })
+  })
+
+  it('tries a failed first start again as it was asked, and never gives a task the Account of one that begins alike', async () => {
+    await withFakeHome(async (h) => {
+      await seedAgyWithShim(h, { activeShim: true })
+      await h.write(
+        '.config/sideby/config.json',
+        JSON.stringify({
+          families: { agy: { args: ['--dangerously-skip-permissions'] } },
+          orca: { target: 'agy:main' },
+        }),
+      )
+      const stateDir = h.path('.local/state/sideby')
+      let now = new Date('2026-11-30T10:00:00.000Z')
+      const start = async (chat: string, text: string, o: { refuse?: boolean; signedOut?: boolean } = {}) => {
+        const seen: { account?: string; free: boolean }[] = []
+        const errs: string[] = []
+        const code = await runAgyShim(
+          ['acp'],
+          { err: (s) => errs.push(s) },
+          {
+            env: { ...h.env, ORCA_STRUCTURED_SESSION: '1', ORCA_AGENT_SESSION_ID: chat },
+            now: () => now,
+            choicePollMs: 1,
+            inspectOrca: {
+              findBin: async () => join(h.bin, 'orca'),
+              run: async (_bin, args) => ({
+                exitCode: 0,
+                stdout: JSON.stringify({
+                  ok: true,
+                  result:
+                    args[0] === 'account'
+                      ? { accounts: [], selectedAccountId: null, chatAgySignedOut: Boolean(o.signedOut) }
+                      : {
+                          kind: 'chat',
+                          limited: false,
+                          entries: [
+                            {
+                              kind: 'message',
+                              role: 'user',
+                              text,
+                              ...(text.includes('[Orca:') ? { shortened: true } : {}),
+                            },
+                          ],
+                        },
+                }),
+              }),
+            },
+            ...(o.refuse
+              ? { answer: (q) => (q.method === 'initialize' ? { result: {} } : { error: { code: -32000 } }) }
+              : {}),
+            spawnHost: async (_bin, args, env) => {
+              seen.push({
+                ...(env.SIDEBY_ACCOUNT ? { account: env.SIDEBY_ACCOUNT } : {}),
+                free: args.includes('--dangerously-skip-permissions'),
+              })
+              return 0
+            },
+          },
+        )
+        return { code, last: seen.at(-1), errs }
+      }
+      const task = { account: 'agy:002', free: false }
+
+      // WHY: the launch intent lives 60 s and is taken by the first start; the Chat may be opened again much later.
+      await writeOrcaChatIntent(stateDir, { account: 'agy:002', prompt: 'do it', aiTask: true, now })
+      assert.deepEqual((await start('chat-again', 'do it', { refuse: true })).last, task)
+      assert.equal(await readOrcaChatBinding(stateDir, 'chat-again', 'agy'), null)
+      now = new Date(now.getTime() + 60 * 60_000)
+      await sideby(h, ['disable', 'agy:002', '--json'])
+      const off = await start('chat-again', 'do it')
+      assert.equal(off.code, 1)
+      assert.match(off.errs.join('\n'), /sideby orca rebind chat-again auto --yes/)
+      await sideby(h, ['enable', 'agy:002', '--json'])
+      assert.deepEqual((await start('chat-again', 'do it')).last, task)
+      assert.equal(await readOrcaChatBinding(stateDir, 'chat-again', 'agy'), 'agy:002')
+
+      const cut = '\n[Orca: middle omitted]\n'
+      const same = 'w'.repeat(200)
+      const [one, two] = [`${same}${'1'.repeat(400)}`, `${same}${'2'.repeat(400)}`]
+      await writeOrcaChatIntent(stateDir, { account: 'agy:main', prompt: one, now })
+      await writeOrcaChatIntent(stateDir, { account: 'agy:002', prompt: two, aiTask: true, now })
+      assert.deepEqual((await start('chat-two', `${two.slice(0, 300)}${cut}22`)).last, task)
+      assert.deepEqual((await start('chat-one', `${one.slice(0, 300)}${cut}11`)).last, {
+        account: 'agy:main',
+        free: true,
+      })
+
+      // WHY: nothing in the words tells these apart: the id Orca gave the launch does, and without it the Chat is careful.
+      await writeOrcaChatIntent(stateDir, { account: 'agy:main', prompt: one, now })
+      await writeOrcaChatIntent(stateDir, { account: 'agy:002', prompt: one, aiTask: true, now })
+      assert.deepEqual((await start('chat-tied', one)).last, { account: 'agy:main', free: false })
+      // WHY: two launches of the same words: taking the other one's intent would leave that Chat without its own.
+      await writeOrcaChatIntent(stateDir, { account: 'agy:002', prompt: 'twice', aiTask: true, now })
+      await writeOrcaChatIntent(stateDir, { account: 'agy:002', prompt: 'twice', aiTask: true, now })
+      for (const chat of ['chat-twice-1', 'chat-twice-2'])
+        assert.deepEqual((await start(chat, 'twice')).last, task)
+
+      // WHY: a prompt that begins with another one's shortened text is not that prompt.
+      const long = `${'v'.repeat(300)}${'m'.repeat(900)}${'z'.repeat(200)}`
+      const shown = `${long.slice(0, 300)}${cut}${long.slice(-200)}`
+      await writeOrcaChatIntent(stateDir, { account: 'agy:002', prompt: long, aiTask: true, now })
+      await writeOrcaChatIntent(stateDir, { account: 'agy:main', prompt: `${shown} and more`, now })
+      await writeOrcaChatIntent(stateDir, { account: 'agy:main', prompt: shown, now })
+      assert.equal((await start('chat-cut', shown)).last?.free, false)
+
+      // WHY: an intent that cannot be moved is not one another Chat took: starting as if nothing was asked frees an AI Task.
+      const stuck = await writeOrcaChatIntent(stateDir, {
+        account: 'agy:002',
+        prompt: 'stuck',
+        aiTask: true,
+        now,
+      })
+      const frozen = claimOrcaChatIntent(stateDir, 'stuck', {
+        now,
+        keep: async () => {
+          await chmod(dirname(stuck.path), 0o500)
+          return true
+        },
+      })
+      await assert.rejects(frozen, /cannot take the launch intent/)
+      await chmod(dirname(stuck.path), 0o700)
+      assert.deepEqual((await start('chat-stuck', 'stuck')).last, task)
+
+      // WHY: the launcher's answer can come after the first start failed and the user picked the same Account again.
+      const early = await writeOrcaChatIntent(stateDir, {
+        account: 'agy:002',
+        prompt: 'early',
+        aiTask: true,
+        now,
+      })
+      await start('chat-early', 'early', { refuse: true })
+      const same2 = await sideby(h, ['orca', 'rebind', 'chat-early', 'agy:002', '--yes', '--json'])
+      assert.equal(same2.code, 0, same2.err)
+      await keepChoiceForChat(stateDir, 'chat-early', early.path, { account: 'agy:002', aiTask: true })
+      assert.deepEqual((await start('chat-early', 'early')).last, task)
+      await keepChoiceForChat(stateDir, 'chat-two', early.path, { account: 'agy:002', aiTask: true })
+      assert.equal(await readOrcaChatChoice(stateDir, 'chat-two'), null)
+
+      // WHY: of two Chats after one intent, only the one that took it keeps its Account.
+      await writeOrcaChatIntent(stateDir, { account: 'agy:002', prompt: 'race', now })
+      const raced = await Promise.all(['chat-race-1', 'chat-race-2'].map((chat) => start(chat, 'race')))
+      assert.deepEqual(raced.map((x) => x.last?.account).sort(), ['agy:002', 'agy:main'])
+
+      // WHY: what cannot be read may be an AI Task, and an Account made again under its name is another one.
+      await writeOrcaChatIntent(stateDir, { account: 'agy:002', prompt: 'later', aiTask: true, now })
+      await start('chat-later', 'later', { refuse: true })
+      const kept = await readOrcaChatChoice(stateDir, 'chat-later')
+      assert.ok(kept && kept !== 'unreadable' && kept.accountGen)
+      assert.equal(
+        await writeOrcaChatChoice(stateDir, 'chat-later', { aiTask: true }, { ifAbsent: true }),
+        false,
+      )
+      await writeOrcaChatChoice(stateDir, 'chat-later', { ...kept, accountGen: '1:1:1' })
+      const remade = await start('chat-later', 'later')
+      assert.deepEqual([remade.code, await readOrcaChatBinding(stateDir, 'chat-later', 'agy')], [1, null])
+      const folder = join(stateDir, 'orca-chat/choices')
+      for (const f of await readdir(folder)) await writeFile(join(folder, f), '{', { mode: 0o600 })
+      const broken = await start('chat-later', 'later')
+      assert.deepEqual([broken.code, broken.last], [1, undefined])
+      const out = await sideby(h, ['orca', 'rebind', 'chat-later', 'agy:002', '--yes', '--json'])
+      assert.equal(out.code, 0, out.err)
+      assert.deepEqual((await start('chat-later', 'later')).last, task)
+      await writeOrcaChatChoice(stateDir, 'chat-named', { account: 'agy:002', aiTask: true })
+      assert.deepEqual((await start('chat-named', one)).last, task)
+
+      // WHY: Orca saw `agy:main` signed out, which sideby cannot tell from its folder.
+      await sideby(h, ['orca', 'target', 'auto', '--yes', '--json'])
+      assert.equal((await start('chat-auto', 'hello')).last?.account, 'agy:main')
+      assert.equal((await start('chat-auto-out', 'hello', { signedOut: true })).last?.account, 'agy:002')
+      for (const signedOut of [false, true]) {
+        const rt = await createRuntime({
+          env: h.env,
+          orcaShim: {
+            findOrcaBin: async () => join(h.bin, 'orca'),
+            runCommand: async () => ({
+              exitCode: 0,
+              stdout: JSON.stringify({
+                ok: true,
+                result: { accounts: [], selectedAccountId: null, chatAgySignedOut: signedOut },
+              }),
+            }),
+          },
+        })
+        const view = await rt.orcaStatus()
+        const picked = view.options.filter((x) => x.autoPicked).map((x) => x.ref)
+        assert.deepEqual(picked, [signedOut ? 'agy:002' : 'agy:main'])
+        const agy = (await startChoices(rt)).families.find((f) => f.family === 'agy')
+        assert.equal(agy?.auto?.ref, signedOut ? 'agy:002' : 'agy:main')
+        assert.equal(agy?.accounts.find((a) => a.ref === 'agy:main')?.state === 'signed-out', signedOut)
+      }
     })
   })
 
@@ -307,7 +540,6 @@ describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
       assert.ok(launchCall.args.includes('chat'))
       assert.ok(calls.some((c) => c.file === '/usr/bin/open' && c.args.includes('com.stablyai.orca')))
 
-      // Terminal override opens via `orca terminal create`
       calls.length = 0
       const termRes = await startAiTask(rt, {
         text: 'check in terminal',
@@ -318,7 +550,6 @@ describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
       assert.equal('surface' in termRes ? termRes.surface : undefined, 'terminal')
       assert.ok(calls.some((c) => c.args[0] === 'terminal' && c.args[1] === 'create'))
 
-      // Fail-closed for non-main agy when shim is inactive
       const noShim = await seedAgyWithShim(h, { activeShim: false })
       const rtNoShim = await createRuntime({
         env: h.env,
@@ -604,7 +835,6 @@ describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
         assert.ok(promptText.includes(sid))
         assert.ok(promptText.includes(h.path(transcriptRel)))
 
-        // Terminal surface creates a `resume` task that `cmdAsk --run` executes with `--conversation <sid>`
         const termOpen = await openHistorySession(rt, { id: sid, surface: 'terminal' })
         assert.equal(termOpen.opened, true)
         assert.equal(termOpen.surface, 'terminal')
@@ -822,7 +1052,7 @@ describe('Orca Chat mode for agy AI Tasks and History (ADR-0098)', () => {
 
       const chats = await rt.orcaResolveChats([])
       checkSchema('orca-chats', JSON.stringify({ schemaVersion: 1, ...chats }))
-      assert.equal(chats.quotaUpdatedAt, obs2)
+      assert.equal(chats.quotaUpdatedAt, obs1, 'the oldest number shown (ADR-0164)')
       const optMain = chats.options.find((o) => o.ref === 'agy:main')
       const opt002 = chats.options.find((o) => o.ref === 'agy:002')
       assert.equal(optMain?.remainingPercent, 15)

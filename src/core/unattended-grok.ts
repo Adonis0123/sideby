@@ -13,7 +13,6 @@ export const GROK_UNATTENDED_FILE = 'sideby-unattended.json'
 
 const command = (event: string) => `sideby unattended-hook grok ${event}`
 
-/** The whole file setup writes: Grok's ask tool refused while Unattended Mode is on, and a turn that ends on a question kept going once. */
 export function grokUnattendedFileText(): string {
   const hooks = {
     hooks: {
@@ -28,7 +27,6 @@ export function grokUnattendedFileText(): string {
 
 export const grokUnattendedFile = (home: string): string => join(home, '.grok', 'hooks', GROK_UNATTENDED_FILE)
 
-/** The file's text, `null` when it is missing, or the error code that kept it from being read. */
 async function readHookFile(path: string): Promise<{ text: string | null } | { error: string }> {
   try {
     return { text: await readFile(path, 'utf8') }
@@ -38,7 +36,6 @@ async function readHookFile(path: string): Promise<{ text: string | null } | { e
   }
 }
 
-/** Plan, apply and teardown for Grok Build's Unattended Mode hook file (spec §3.37, ADR-0104). */
 export function grokUnattendedSetup(opts: {
   home: string
   env: Env
@@ -63,7 +60,6 @@ export function grokUnattendedSetup(opts: {
       opts.env,
       'Grok runs `sideby unattended-hook` when its model asks you something',
     )
-    // Checked also when the file is in place, so `coverage.grok` stays truthful once `sideby` leaves PATH.
     if (have === want)
       return problem
         ? { status: 'blocked', file, diff: '', message: `${shown} is in place, but ${problem}` }
@@ -118,7 +114,6 @@ export function grokUnattendedSetup(opts: {
           changed: false,
         }
       await rm(file)
-      // Setup may have made the folder; an empty one goes too, so the Main Account is back as it was.
       await rmdir(join(opts.home, '.grok', 'hooks')).catch(() => {})
       return {
         ok: true,
@@ -129,7 +124,6 @@ export function grokUnattendedSetup(opts: {
   }
 }
 
-/** Read-only summary for `sideby unattended` and the Panel (ADR-0104). */
 export async function grokUnattendedStatus(opts: { home: string; env: Env }): Promise<AgyUnattendedSummary> {
   const p = await grokUnattendedSetup(opts).plan()
   return { status: p.status, file: tildify(p.file, opts.home), message: p.message }

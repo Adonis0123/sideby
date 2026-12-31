@@ -1,7 +1,3 @@
-// `sideby plugins check` (spec §3.28 "加一个新宿主"): deterministic checks a Family Plugin must pass before anyone else
-// runs it. A plugin the loader would not trust is only read, never run. A trusted one is loaded with the real loader
-// in a child Node process whose HOME and XDG folders point at a throwaway HOME. That keeps the check's own writes out
-// of the user's Accounts; it is not a sandbox: the plugin runs with the user's full permissions, as it would in sideby.
 import { spawn } from 'node:child_process'
 import { createWriteStream } from 'node:fs'
 import { chmod, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
@@ -24,39 +20,25 @@ import {
 import { FAMILY_ID_RE, TODO_MARK } from './scaffold.ts'
 
 export interface PluginProblem {
-  /** Stable machine code such as `shared-item.parent`. */
   code: string
   message: string
-  /** One sentence saying what to change. */
   fix: string
 }
 
 export interface PluginCheckResult {
   ok: boolean
-  /** The plugin's name, when its manifest or export could be read. */
   plugin?: string
-  /** Family ids the plugin registered. */
   families: string[]
   problems: PluginProblem[]
 }
 
-/** Name of the Account the check creates next to the Main Account in its throwaway HOME. */
 const CHECK_ACCOUNT = 'check'
 const SKIP_DIRS = new Set(['node_modules', '.git'])
-/** How long the child process may take to load and check a plugin before its process group is killed. */
 const CHECK_TIMEOUT_MS = 20_000
-/** The most the child may report; more is treated as a broken check. */
 const MAX_REPORT_BYTES = 64 * 1024
 const MAX_SCAN_BYTES = 1_000_000
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
 
-/**
- * Checks the Family Plugin in `dir` (the folder holding `plugin.json`): manifest, trust (owner, modes), that it
- * only `import type`s from sideby, and a leak scan for home paths, personal emails and token-shaped strings. When the
- * loader would trust it, also its FamilyDef fields and a discover / launch / doctor round, run by {@link checkRound} in
- * a child process with a throwaway HOME, killed after `timeoutMs` (20 s). An untrusted plugin is never copied,
- * changed or run. Never throws for a broken plugin: every problem is in `problems`, each with a `fix`.
- */
 export async function checkPlugin(opts: { dir: string; timeoutMs?: number }): Promise<PluginCheckResult> {
   const { dir } = opts
   const problems: PluginProblem[] = []
@@ -91,7 +73,6 @@ export async function checkPlugin(opts: { dir: string; timeoutMs?: number }): Pr
   const trust = await checkTrustedTree(dir)
   problems.push(...(await scanSources(dir)))
   if (trust) {
-    // The loader would refuse it, so the check does not run it either: only the checks above, which read files.
     problems.push({
       code: 'trust',
       message: `the loader would refuse this plugin, so it was not run: ${trust}`,
@@ -122,11 +103,6 @@ interface RoundReport {
   problems: PluginProblem[]
 }
 
-/**
- * Runs {@link checkRound} in a child Node process with `job.env` (the throwaway HOME) as its whole environment, in
- * its own process group so a timeout kills whatever the plugin started. The report comes back on fd 3, capped at
- * {@link MAX_REPORT_BYTES}; the plugin's own stdout and stderr are discarded.
- */
 function runRound(job: RoundJob, timeoutMs = CHECK_TIMEOUT_MS): Promise<RoundReport> {
   const self = import.meta.url
   const code = `const m = await import(${JSON.stringify(self)}); await m.checkRoundMain(process.argv[1])`
@@ -159,9 +135,7 @@ function runRound(job: RoundJob, timeoutMs = CHECK_TIMEOUT_MS): Promise<RoundRep
     const killGroup = () => {
       try {
         if (child.pid) process.kill(-child.pid, 'SIGKILL')
-      } catch {
-        // already gone
-      }
+      } catch {}
     }
     const finish = (r: RoundReport) => {
       outcome ??= r
@@ -209,9 +183,7 @@ function runRound(job: RoundJob, timeoutMs = CHECK_TIMEOUT_MS): Promise<RoundRep
       try {
         const data = JSON.parse(Buffer.concat(chunks).toString('utf8')) as RoundReport
         if (Array.isArray(data.families) && Array.isArray(data.problems)) parsed = data
-      } catch {
-        // no report: the process ended before it wrote one
-      }
+      } catch {}
       finish(
         parsed ??
           failed(
@@ -225,18 +197,14 @@ function runRound(job: RoundJob, timeoutMs = CHECK_TIMEOUT_MS): Promise<RoundRep
   })
 }
 
-/**
- * The child side of {@link runRound}: reads the job, runs {@link checkRound} and writes its report to fd 3, then
- * exits so a timer or handle the plugin left open cannot keep it alive.
- */
 export async function checkRoundMain(arg: string | undefined): Promise<void> {
   const job = JSON.parse(arg ?? '{}') as RoundJob
   const report = await checkRound(job)
   const out = createWriteStream('', { fd: 3 })
+  // WHY: a timer or handle the plugin left open would keep this process alive.
   out.end(JSON.stringify(report), () => process.exit(0))
 }
 
-/** The FakeHome helpers for a throwaway HOME made by the parent process. */
 function fakeHomeAt(home: string, bin: string, env: Env): FakeHome {
   return {
     home,
@@ -258,7 +226,6 @@ function fakeHomeAt(home: string, bin: string, env: Env): FakeHome {
   }
 }
 
-/** Loads the trusted plugin in `job.dir` into a runtime on the throwaway HOME, then its field checks and rounds. */
 async function checkRound(job: RoundJob): Promise<RoundReport> {
   const problems: PluginProblem[] = []
   const h = fakeHomeAt(job.home, job.bin, job.env)
@@ -276,10 +243,6 @@ async function checkRound(job: RoundJob): Promise<RoundReport> {
   return { families: loaded, problems }
 }
 
-/**
- * `checkPlugin` for a Plugin that ships inside sideby: `dir` is its source folder, scanned for leaks. The same field
- * checks and discover / launch / doctor round run; it loads as the only built-in.
- */
 export async function checkBuiltinPlugin(opts: { plugin: Plugin; dir: string }): Promise<PluginCheckResult> {
   const problems: PluginProblem[] = [...(await scanSources(opts.dir))]
   const builtins: BuiltinPlugin[] = [
@@ -295,7 +258,6 @@ export async function checkBuiltinPlugin(opts: { plugin: Plugin; dir: string }):
   return { ok: problems.length === 0, plugin: opts.plugin.name, families, problems }
 }
 
-/** Loads the plugins into a runtime on the fake HOME; the Family ids `source` registered, or null when it failed. */
 async function loadedFamilies(
   h: FakeHome,
   builtins: BuiltinPlugin[],
@@ -305,7 +267,6 @@ async function loadedFamilies(
 ): Promise<string[] | null> {
   const rt = await createRuntime({ env: h.env, builtins })
   const mine = rt.plugins.find((p) => p.source === source)
-  // A dropped logo or website is reported by defProblems as `logo.invalid` or `website.invalid`, with its own fix.
   const errors = rt.pluginErrors.filter(
     (e) =>
       (e.where === source || e.where === mine?.name || !mine) &&
@@ -327,7 +288,6 @@ async function loadedFamilies(
       })
     return null
   }
-  // A Plugin may sort Projects into categories without adding a Family.
   if (mine.families.length === 0 && rt.projectCategoriesFrom !== mine.name)
     problems.push({
       code: 'family.none',
@@ -337,7 +297,6 @@ async function loadedFamilies(
   return mine.families
 }
 
-/** Calls the Plugin's register() with a recording `api`, to see each FamilyDef as written, before the loader cleans it. */
 async function checkDefs(plugin: Plugin, problems: PluginProblem[]): Promise<void> {
   const defs: unknown[] = []
   const api: PluginApi = {
@@ -350,7 +309,6 @@ async function checkDefs(plugin: Plugin, problems: PluginProblem[]): Promise<voi
   try {
     await plugin.register(api)
   } catch {
-    // The loader already reported it.
     return
   }
   for (const def of defs) problems.push(...defProblems(def))
@@ -358,7 +316,6 @@ async function checkDefs(plugin: Plugin, problems: PluginProblem[]): Promise<voi
 
 const isRelativeInside = (p: string) => !isAbsolute(p) && !p.split(/[\\/]/).includes('..')
 
-/** What is missing or wrong in one FamilyDef, as written by the Plugin. */
 export function defProblems(raw: unknown): PluginProblem[] {
   const out: PluginProblem[] = []
   const def = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>
@@ -397,7 +354,6 @@ export function defProblems(raw: unknown): PluginProblem[] {
       'Leave out `mainOnly` when the Host has a variable or flags that move its config directory; set `mainOnly: true` and leave out `selectVar`, `selectArgs`, `selectEnv` and `layout.account` only when it has none (ADR-0047, ADR-0090).',
     )
   else if (mainOnly) {
-    // A Main-only Family has neither field to check.
   } else {
     if (!nonEmpty(def.selectVar)) {
       if (!(def.selectVar === undefined && typeof def.selectArgs === 'function'))
@@ -541,7 +497,6 @@ export function defProblems(raw: unknown): PluginProblem[] {
   return out
 }
 
-/** A discover / launch env / doctor round for one Family in the fake HOME: a Main Account and one other Account. */
 async function round(
   h: FakeHome,
   builtins: BuiltinPlugin[],
@@ -616,18 +571,15 @@ async function round(
   })
 }
 
-/** One source per Shared Item in the Main Account, so doctor has something to compare. */
 async function seed(h: FakeHome, def: FamilyDef, path: string, item: FamilyDef['sharedItems'][number]) {
   if (!isRelativeInside(path) || (item.mainPath !== undefined && !isRelativeInside(item.mainPath))) return
   const rel = item.mainPath ?? join(def.layout.main, path)
   const mode = item.credential ? 0o600 : 0o644
   if (item.mode === 'json-key') await h.write(rel, `${JSON.stringify({ [item.key ?? 'x']: {} })}\n`, mode)
-  // A name with an extension is a file; a bare name (skills, hooks) is a folder.
   else if (/\.[A-Za-z0-9]+$/.test(path)) await h.write(rel, path.endsWith('.json') ? '{}\n' : '\n', mode)
   else await h.mkdir(rel)
 }
 
-/** Every text file under `dir` with its path relative to `dir`, skipping dependencies and VCS data. */
 async function sourceFiles(dir: string): Promise<{ rel: string; text: string }[]> {
   const out: { rel: string; text: string }[] = []
   async function walk(d: string) {
@@ -655,12 +607,11 @@ async function sourceFiles(dir: string): Promise<{ rel: string; text: string }[]
 const isTest = (rel: string) => /\.test\.[cm]?[jt]s$/.test(rel)
 const isCode = (rel: string) => /\.[cm]?[jt]sx?$/.test(rel)
 
-// Built from pieces so this file itself does not look like a home path to scripts/leak-check.sh.
+// WHY: built from pieces so scripts/leak-check.sh does not take this line for a home path.
 const HOME_PATH_RE = new RegExp(
   `/${'Users'}/[A-Za-z0-9._-]+/|/home/[a-z][a-z0-9_-]+/|[A-Za-z]:\\\\Users\\\\[^\\\\]+`,
 )
 const B = '(?:^|[^A-Za-z0-9_-])'
-/** The token shapes scripts/leak-check.sh rejects. */
 const TOKEN_RE = new RegExp(
   [
     `${B}sk-[A-Za-z0-9_-]{20,}`,
@@ -677,20 +628,14 @@ const TOKEN_RE = new RegExp(
   ].join('|'),
 )
 const EMAIL_RE = /([A-Za-z0-9._%+-]+)@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})/g
-/** Domains reserved for examples (RFC 2606) and placeholder senders. */
 const EXAMPLE_DOMAIN_RE = /(?:^|\.)(?:example\.(?:com|org|net)|example|invalid|test|localhost)$/i
-// `import x from 'sideby'`, `import { type X } from 'sideby/testing'`, `export { x } from 'sideby'`: anything but a
-// whole-statement `import type` / `export type` keeps a runtime import of sideby, which a plugin cannot resolve.
 const SIDEBY_FROM_RE = /^\s*(import|export)\s+(?!type\b)[^;]*?\bfrom\s*['"]sideby(?:\/[^'"]*)?['"]/gm
 const SIDEBY_CALL_RE = /\b(?:import|require)\s*\(\s*['"]sideby(?:\/[^'"]*)?['"]\s*\)/g
 const SIDE_EFFECT_RE = /^\s*import\s*['"]sideby(?:\/[^'"]*)?['"]/gm
 
 const lineOf = (text: string, index: number) => text.slice(0, index).split('\n').length
 
-/**
- * The plugin's sources against the rules that need no loading: value imports from sideby, TODOs left from the
- * skeleton, and the leak scan. Messages give the file and line only, never the matched value.
- */
+// WHY: messages give the file and line only: a matched value may be a real token or email.
 export async function scanSources(dir: string): Promise<PluginProblem[]> {
   const out: PluginProblem[] = []
   for (const { rel, text } of await sourceFiles(dir)) {

@@ -49,6 +49,7 @@ const MAX_TRANSCRIPT_CACHE = 256
 const MAX_SEEN_CHAT_ORDER = 512
 const MAX_POLL_BACKOFF_STEPS = 4
 const FRESH_SNAPSHOT_MS = 2_500
+const MAX_NOBODY_TABS = 50
 const MAX_LABEL_LEN = 64
 const VALID_STATUSES = new Set(['needs-you', 'busy', 'idle', 'sleeping', 'unknown'])
 const VALID_QUOTA_STATES = new Set(['ok', 'low', 'limited', 'signed-out', 'disabled', 'unknown'])
@@ -1974,6 +1975,9 @@ const defaultSetOrcaAutoTag = (enabled, signal) =>
 const defaultTagOrcaChat = (orcaSessionId, signal) =>
   runSidebyJsonCommand(['orca', 'tag', String(orcaSessionId), '--yes', '--json'], signal)
 
+const defaultRebindOrcaChat = (orcaSessionId, signal) =>
+  runSidebyJsonCommand(['orca', 'rebind', String(orcaSessionId), 'auto', '--yes', '--json'], signal)
+
 const defaultSearchHistory = (words, signal) =>
   bridgeListHistory({ q: words.join(' '), limit: HISTORY_LIMIT }, signal)
 
@@ -2312,6 +2316,7 @@ let deps = {
   platform: process.platform,
   findSideby: resolveSidebyExec,
   tagOrcaChat: bridgeTagOrcaChat,
+  rebindOrcaChat: defaultRebindOrcaChat,
   launchOrcaChat: bridgeLaunchOrcaChat,
   refreshOrcaQuota: bridgeRefreshOrcaQuota,
   start: bridgeStart,
@@ -2451,6 +2456,7 @@ export function setWorkerDepsForTest(overrides) {
     platform: overrides?.platform ?? process.platform,
     findSideby: overrides?.findSideby ?? (overrides ? async () => null : resolveSidebyExec),
     tagOrcaChat: overrides?.tagOrcaChat ?? bridgeTagOrcaChat,
+    rebindOrcaChat: overrides?.rebindOrcaChat ?? defaultRebindOrcaChat,
     launchOrcaChat: overrides?.launchOrcaChat ?? bridgeLaunchOrcaChat,
     refreshOrcaQuota: overrides?.refreshOrcaQuota ?? bridgeRefreshOrcaQuota,
     start: overrides?.start ?? (overrides ? async () => ({ ok: false, unsupported: true }) : bridgeStart),
@@ -2514,6 +2520,7 @@ export default function activate(orca) {
   let targetBarHidden = false
   let copyTargets = new Map()
   let tagTargets = new Map()
+  let rebindTargets = new Map()
   let openTargets = new Map()
   let revealTargets = new Map()
   const historyTargets = new Map()
@@ -3172,6 +3179,7 @@ export default function activate(orca) {
     for (const id of hostAgentStateDupes) hostAgentStateById.delete(id)
     const nextCopyTargets = new Map()
     const nextTagTargets = new Map()
+    const nextRebindTargets = new Map()
     const nextOpenTargets = new Map()
     const nextRevealTargets = new Map()
     const nextOpenAccounts = new Map()
@@ -3268,6 +3276,16 @@ export default function activate(orca) {
       }
     }
 
+    const signedOut = new Set(
+      (Array.isArray(chatsInfo?.options) ? chatsInfo.options : [])
+        .filter((o) => o?.state === 'signed-out' && o.ref)
+        .map((o) => o.ref),
+    )
+    const spare = (Array.isArray(chatsInfo?.options) ? chatsInfo.options : []).some(
+      (o) => o?.ref && o.ref !== 'agy:main' && o.state !== 'signed-out' && o.state !== 'disabled',
+    )
+    if (chatsInfo?.chatAgySignedOut === true && spare) signedOut.add('agy:main')
+
     const agentByChat = new Map()
     for (const a of Array.isArray(cliAgents) ? cliAgents : [])
       if (a?.kind === 'chat' && isHere(a.hostId, a.worktreeId))
@@ -3333,9 +3351,11 @@ export default function activate(orca) {
       let tagKey = ''
       if (s.family === 'agy') {
         if (b?.state === 'bound') {
-          accountBadge = b.accountLabel || rawAccount
+          // WHY: a Chat given another Account still runs in the old one until it starts again.
+          const moved = b.account && s.account && b.account !== s.account
+          accountBadge = (!moved && b.accountLabel) || rawAccount
           bindingState = 'bound'
-          canTag = Boolean(b.canTag)
+          canTag = !moved && Boolean(b.canTag)
         } else if (b?.state === 'bound-disabled') {
           accountBadge = `${b.accountLabel || b.account || rawAccount} (disabled)`
           bindingState = 'bound-disabled'
@@ -3593,6 +3613,15 @@ export default function activate(orca) {
       )
       orderById.set(entry.panelSession.sessionId, sleepCreated)
       nextCopyTargets.set(entry.panelSession.sessionId, entry.copyTarget)
+      // ADR-0166: only a Chat whose Account is off or gone cannot start; this is its way out.
+      if (
+        bindingState === 'bound-disabled' ||
+        bindingState === 'bound-missing' ||
+        signedOut.has(bindingState === 'pre-existing' ? 'agy:main' : b?.account)
+      ) {
+        entry.panelSession.canRebind = true
+        nextRebindTargets.set(entry.panelSession.sessionId, bareId)
+      }
       if (canTag) {
         nextTagTargets.set(entry.panelSession.sessionId, {
           orcaSessionId: bareId,
@@ -3624,6 +3653,7 @@ export default function activate(orca) {
     const sessions = sortSessions(mapped, orderById)
     copyTargets = nextCopyTargets
     tagTargets = nextTagTargets
+    rebindTargets = nextRebindTargets
     openTargets = nextOpenTargets
     revealTargets = nextRevealTargets
     openAccounts = nextOpenAccounts
@@ -3865,7 +3895,7 @@ export default function activate(orca) {
       if (lost.length) orca.panels.post('sidechat.lost', { chats: lost })
       return
     }
-    const { chat, turn, n, at, text, end, type, step, oldest, stepsLeftOut, ask } = ev
+    const { chat, turn, n, at, text, stage, end, type, step, oldest, stepsLeftOut, ask } = ev
     // ADR-0163: what the answer did, or what it waits for; an ask of null is news too.
     if (type)
       return orca.panels.post('sidechat.progress', {
@@ -3885,7 +3915,8 @@ export default function activate(orca) {
       else sideEnded.add(turn)
       if (sideEnded.size > 50) sideEnded.delete(sideEnded.values().next().value)
     }
-    orca.panels.post('sidechat.progress', { chat, turn, n, at, text, ...(end ? { end } : {}) })
+    const more = { ...(stage ? { stage } : {}), ...(end ? { end } : {}) }
+    orca.panels.post('sidechat.progress', { chat, turn, n, at, text, ...more })
   }
 
   const unsubBridge = deps.onBridgeEvent((ev) => {
@@ -4716,23 +4747,40 @@ export default function activate(orca) {
     const rows = listed.filter(
       (x, i) => runs[i] && (agent === undefined || normalizeFamily(x.family) === normalizeFamily(agent)),
     )
-    return { rows, stale: agent ? rows.length !== 1 : listed.length > rows.length }
+    return {
+      rows,
+      none: !listed.length,
+      stale: agent ? rows.length !== 1 : listed.length > rows.length,
+    }
   }
-  async function frontSide() {
+  /** ADR-0129: the tabs whose AI no session stood for, also once all of them were read again. */
+  const nobodyIn = new Set()
+  async function frontSide(soon) {
     if (!lastSnapshot) await refresh(false, undefined, false, { joinInFlight: true })
     const front = await lookFront()
-    if (!(front.terminal || front.pane || front.session) || front.agent === '') return null
+    if (!(front.terminal || front.pane || front.session) || front.agent === '') return { session: null }
+    const { kind, terminal, pane, session, agent } = front
+    const tab = JSON.stringify([kind, terminal, pane, session, agent])
     let here = await inFront(front)
     if (here.stale) {
+      // WHY: reading them all takes 110 ms more, and at every open for an AI that sideby does not list.
+      if (soon && here.none && nobodyIn.has(tab)) return { session: null, again: true }
       // WHY: the listing can be older than the program that took over this place.
       await refresh(true, undefined, false, { joinInFlight: true })
       here = await inFront(front)
     }
-    if (here.rows.length !== 1) return null
+    nobodyIn.delete(tab)
+    if (here.rows.length !== 1) {
+      if (nobodyIn.size >= MAX_NOBODY_TABS) nobodyIn.delete(nobodyIn.values().next().value)
+      nobodyIn.add(tab)
+      return { session: null }
+    }
     const [own] = here.rows
-    return runningSide((raw) => raw.sessionId === own.sessionId && raw.account === own.account)
+    return {
+      session: runningSide((raw) => raw.sessionId === own.sessionId && raw.account === own.account),
+    }
   }
-  orca.panels.handle('sidechat.front', async () => ({ session: await frontSide() }))
+  orca.panels.handle('sidechat.front', async (input) => frontSide(input?.soon === true))
   orca.panels.handle('sidechat.session', async (input) => {
     // WHY: a session that ended since its row was drawn can still be asked about; its record is there.
     const raw = ranHere.get(seenKey(input?.ref, input?.sessionId))?.raw
@@ -4768,6 +4816,8 @@ export default function activate(orca) {
       ...(input?.expect ? { expect: input.expect } : {}),
       ...(input?.quotes === undefined ? {} : { quotes: input.quotes }),
       ...(input?.files === undefined ? {} : { files: input.files }),
+      ...(input?.skills === undefined ? {} : { skills: input.skills }),
+      ...(input?.draft === undefined ? {} : { draft: input.draft }),
     }).finally(() => sideAsks--)
     if (res.ok && !sideEnded.delete(res.turn.id))
       sideAnswers.set(res.chat.id, { turn: res.turn.id, bridge: res.bridge })
@@ -4779,8 +4829,23 @@ export default function activate(orca) {
     return side('choose', { for: about, follow, account, model, effort, read })
   })
   orca.panels.handle('sidechat.attach', async (input) => {
-    const { id, at, data, name, last, drop } = input ?? {}
-    return side('attach', { id, at, data, name, last, drop })
+    const { id, at, data, name, last, drop, path, session, sessionAccount } = input ?? {}
+    // ADR-0165: a file of the project by its path; an older sideby answers `old` to the list, so none gets here then.
+    const given = path === undefined ? { id, at, data, name, last, drop } : { path, session, sessionAccount }
+    return side('attach', given)
+  })
+  orca.panels.handle('sidechat.skills', async (input) => {
+    const { session, sessionAccount } = input ?? {}
+    return side('skills', { session, sessionAccount })
+  })
+  orca.panels.handle('sidechat.files', async (input) => {
+    const { session, sessionAccount, q } = input ?? {}
+    return side('files', { session, sessionAccount, q })
+  })
+  orca.panels.handle('sidechat.draft', async (input) => {
+    if (sideHuge(input?.question, input?.quotes)) return { ok: false, code: 'draft-too-long' }
+    const { id, chat, session, sessionAccount, question, quotes, files, skills } = input ?? {}
+    return side('draft', { id, chat, session, sessionAccount, question, quotes, files, skills })
   })
   orca.panels.handle('sidechat.file', async (input) => {
     const { id, chat, at } = input ?? {}
@@ -5530,6 +5595,20 @@ export default function activate(orca) {
     }
   })
 
+  orca.panels.handle('orca.rebindChat', async (input) => {
+    const chat = rebindTargets.get(input?.sessionId)
+    if (!chat) return { ok: false, gone: true }
+    const res = await deps.rebindOrcaChat(chat, controller.signal)
+    // WHY: the panel never gets Orca's id, also not inside an error.
+    if (!res?.ok) return { ok: false, error: String(res?.error || '').replaceAll(chat, 'this Chat') }
+    lastOrcaChatsAt = 0
+    lastOrcaChatsById = null
+    await refresh(true, undefined, true)
+    // WHY: no other Account could be used, so the Chat still has the one that does not start.
+    if (res.data?.changed === false) return { ok: false }
+    return { ok: true, accountLabel: res.data?.accountLabel ?? '' }
+  })
+
   orca.panels.handle('orca.launchChat', async (input) => {
     const account =
       typeof input?.account === 'string' && input.account.trim() ? input.account.trim() : undefined
@@ -5597,9 +5676,39 @@ export default function activate(orca) {
   })
 
   const startText = (v) => (typeof v === 'string' ? v.trim() : '')
-  orca.panels.handle('start.choices', () => deps.start('choices', {}, controller.signal))
-  orca.panels.handle('start.refresh', (input) =>
-    deps.start('refresh', { family: startText(input?.family) }, controller.signal),
+  /** ADR-0164: newer Antigravity numbers go to the kept snapshot, the status bar and every open panel at once. */
+  async function takeOrcaChat(rawChat) {
+    const orcaChat = projectOrcaChat(rawChat)
+    lastOrcaChats = rawChat
+    lastOrcaChatsAt = Date.now()
+    if (lastSnapshot && !disposed) {
+      lastSnapshot = { ...lastSnapshot, orcaChat, updatedAt: Date.now() }
+      lastSnapshotJson = JSON.stringify({
+        sessions: lastSnapshot.sessions,
+        workspaceName: lastSnapshot.workspaceName,
+        workspacePath: lastSnapshot.workspacePath ?? null,
+        orcaChat: lastSnapshot.orcaChat,
+        error: lastSnapshot.error,
+      })
+      await updateStatusBar(lastSnapshot)
+      orca.panels.post('sessions.updated', lastSnapshot)
+    }
+    return orcaChat
+  }
+  async function withOrcaChat(res) {
+    if (!res?.orcaChat) return res
+    const { orcaChat: rawChat, ...rest } = res
+    const same = JSON.stringify(projectOrcaChat(rawChat)) === JSON.stringify(lastSnapshot?.orcaChat)
+    return { ...rest, orcaChat: same ? lastSnapshot.orcaChat : await takeOrcaChat(rawChat) }
+  }
+
+  orca.panels.handle('start.choices', async (input) =>
+    withOrcaChat(
+      await deps.start('choices', input?.looking === true ? { looking: true } : {}, controller.signal),
+    ),
+  )
+  orca.panels.handle('start.refresh', async (input) =>
+    withOrcaChat(await deps.start('refresh', { family: startText(input?.family) }, controller.signal)),
   )
   orca.panels.handle('start.signIn', (input) =>
     deps.start('signIn', { account: startText(input?.account) }, controller.signal),
@@ -5630,24 +5739,8 @@ export default function activate(orca) {
     }
     const rawChat = res.data.orcaChat
     const orcaChat = rawChat
-      ? projectOrcaChat(rawChat)
+      ? await takeOrcaChat(rawChat)
       : (lastSnapshot?.orcaChat ?? { supported: false, agyAccountCount: 0 })
-    if (rawChat) {
-      lastOrcaChats = rawChat
-      lastOrcaChatsAt = Date.now()
-    }
-    if (lastSnapshot && !disposed) {
-      lastSnapshot = { ...lastSnapshot, orcaChat, updatedAt: Date.now() }
-      lastSnapshotJson = JSON.stringify({
-        sessions: lastSnapshot.sessions,
-        workspaceName: lastSnapshot.workspaceName,
-        workspacePath: lastSnapshot.workspacePath ?? null,
-        orcaChat: lastSnapshot.orcaChat,
-        error: lastSnapshot.error,
-      })
-      await updateStatusBar(lastSnapshot)
-      orca.panels.post('sessions.updated', lastSnapshot)
-    }
     return {
       ok: true,
       orcaChat,

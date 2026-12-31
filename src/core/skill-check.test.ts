@@ -25,7 +25,6 @@ describe('doctor and the installed skill', () => {
         (await rt.doctor({ persist: false, ...(target ? { target } : {}) })).general
           .filter((f) => f.code === 'skill.outdated')
           .map((f) => `${f.account} ${f.item}`)
-      // Claude reads ~/.claude/skills (a link here), Codex reads ~/.agents/skills: one file, two Hosts.
       assert.deepEqual(await owners(), [
         'claude:main ~/.claude/skills/sideby/SKILL.md',
         'codex:main ~/.agents/skills/sideby/SKILL.md',

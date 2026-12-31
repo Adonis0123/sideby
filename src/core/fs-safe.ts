@@ -41,7 +41,6 @@ export async function realpathOrNull(p: string): Promise<string | null> {
   }
 }
 
-/** True when `link` is a symlink whose resolved target is the same file as `target`. */
 export async function linksTo(link: string, target: string): Promise<boolean> {
   const st = await lstatOrNull(link)
   if (!st?.isSymbolicLink()) return false
@@ -61,15 +60,10 @@ export async function fileHash(p: string): Promise<string | null> {
   }
 }
 
-/**
- * Writes via a temp file in the same directory, fsyncs, then renames over `path`.
- * Refuses to write when `path` is a symlink so a write can never pass through a link into another directory.
- */
 export async function writeFileAtomic(
   path: string,
   data: string | Uint8Array,
   mode = 0o600,
-  /** Checked after the temp file is complete, right before the rename; false aborts and keeps `path`. */
   beforeRename?: () => Promise<boolean>,
 ): Promise<boolean> {
   const existing = await lstatOrNull(path)
@@ -78,8 +72,7 @@ export async function writeFileAtomic(
   const fh = await open(tmp, 'wx', mode)
   try {
     await fh.writeFile(data)
-    // Set the final mode before the rename (open's mode is reduced by the umask), so nothing can fail
-    // after the target has been replaced.
+    // WHY: the umask reduces open's mode; set before the rename, so nothing fails once the target is replaced.
     await fh.chmod(mode)
     await fh.sync()
   } catch (err) {
@@ -101,11 +94,7 @@ export async function writeFileAtomic(
   }
 }
 
-/**
- * Writes only if the file still has `expectedHash` (null = must not exist), checking both before writing and
- * again right before the rename. This narrows, but cannot close, the window in which another program (for
- * example the Host saving the same file) could write in between: plain files offer no compare-and-swap.
- */
+// WHY: plain files offer no compare-and-swap: the check before the rename narrows the race, never closes it.
 export async function writeIfUnchanged(
   path: string,
   expectedHash: string | null,
@@ -116,10 +105,6 @@ export async function writeIfUnchanged(
   return writeFileAtomic(path, data, mode, async () => (await fileHash(path)) === expectedHash)
 }
 
-/**
- * Throws unless `target` stays inside `root` both by name (no `..`) and on disk (no parent directory that is a
- * symlink leading elsewhere), so a repair can never write into another Account or the Main Account.
- */
 export async function assertInside(root: string, target: string): Promise<void> {
   const rel = relative(root, target)
   if (rel === '' || rel.startsWith('..') || isAbsolute(rel))
@@ -138,7 +123,6 @@ export async function assertInside(root: string, target: string): Promise<void> 
     )
 }
 
-/** A folder sideby would read or write through that is a link, belongs to someone else, or others can write to. */
 export class UnsafeFolderError extends Error {
   readonly path: string
   constructor(path: string) {
@@ -149,13 +133,6 @@ export class UnsafeFolderError extends Error {
   }
 }
 
-/**
- * `<root>/<parts…>`, checked one folder at a time: each must be a real folder (not a link) of the current user that
- * group and others cannot write, else `UnsafeFolderError`. `root` itself is made when missing (with `create`) but not
- * checked. A missing level is made (mode 700) with `create`, else the answer is null. With `private`, an existing
- * level others can still read or enter is narrowed to 700; otherwise only a folder made here gets its mode set.
- * `sideby send` (`<state>/messages`) and Unattended Mode (`<state>/unattended`) put every path through this first.
- */
 export async function ownedFolder(
   root: string,
   parts: readonly string[],
@@ -203,6 +180,8 @@ export type OpenRegularFileResult =
 
 export interface ReadRegularFileOptions extends OpenRegularFileOptions {
   maxBytes: number
+  /** WHY: ADR-0165: the file must lie in this folder with no link on the way, as `openRegularFileUnder` checks it. */
+  under?: string
 }
 
 export type ReadRegularFileResult<T> =
@@ -311,7 +290,9 @@ export async function readRegularFile(
   path: string,
   opts: ReadRegularFileOptions & { encoding?: 'utf8' },
 ): Promise<ReadRegularFileResult<string | Buffer>> {
-  const opened = await openRegularFile(path, opts)
+  const opened = await (opts.under === undefined
+    ? openRegularFile(path, opts)
+    : openRegularFileUnder(opts.under, path, opts))
   if (!opened.ok) return opened
   const { handle, stat: st } = opened
   try {
@@ -350,16 +331,12 @@ export async function openWriteNoFollow(
   return open(path, flags, opts.mode ?? 0o600)
 }
 
-/**
- * The text of a small regular file, opened without following a link (so a link put in its place is never read);
- * undefined when it is missing, a link, not a regular file, or larger than `max` bytes.
- */
 export async function readSmallFile(path: string, max: number): Promise<string | undefined> {
   const res = await readRegularFile(path, { maxBytes: max, encoding: 'utf8' })
   return res.ok ? res.data : undefined
 }
 
-/** JSON.parse whose error never quotes the input: parse errors from Node include a slice of the text. */
+// WHY: Node's own parse errors quote a slice of the input, which may be a credential.
 export function parseJsonSafely(text: string, label: string): unknown {
   try {
     return JSON.parse(text)
@@ -368,7 +345,6 @@ export function parseJsonSafely(text: string, label: string): unknown {
   }
 }
 
-/** Recursive comparison of files, directories and symlink targets. Modes and times are ignored. */
 export async function sameContent(a: string, b: string): Promise<boolean> {
   const [sa, sb] = await Promise.all([lstatOrNull(a), lstatOrNull(b)])
   if (!sa || !sb) return false
@@ -395,11 +371,6 @@ export async function sameContent(a: string, b: string): Promise<boolean> {
   return false
 }
 
-/**
- * Copies `src` (resolving it if it is a symlink) to `dst`, keeping modes, hidden files and nested symlinks.
- * Builds the copy beside `dst` and swaps it in, so a failure leaves the old `dst` untouched.
- * Refuses when `dst` is a symlink: callers must remove links explicitly.
- */
 export async function replaceWithCopy(src: string, dst: string): Promise<void> {
   const existing = await lstatOrNull(dst)
   if (existing?.isSymbolicLink()) throw new Error(`refusing to copy over a symlink: ${dst}`)

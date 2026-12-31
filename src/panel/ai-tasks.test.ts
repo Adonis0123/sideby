@@ -1,5 +1,3 @@
-// Panel routes for AI Tasks (spec §3.28): ask, prompt, login, key, try and the terminal choice. Terminals never
-// open for real: `exec` is replaced through createRuntime's `desktop` option, and the Host is a fake binary.
 import assert from 'node:assert/strict'
 import { readdir, readFile } from 'node:fs/promises'
 import { createServer, request as httpRequest } from 'node:http'
@@ -13,7 +11,6 @@ import { createRuntime } from '../runtime.ts'
 import { createPanelHandler, PANEL_VIEW, type PanelHandlerOptions } from './handler.ts'
 import { networkDiagnoseTaskFacts } from './page-logic.ts'
 
-// Joined at run time so the source never holds a key-shaped string (leak-check).
 const KEY = ['fictional', 'panel', 'value', '42'].join('-')
 const SK = ['sk', 'abcdefghijklmnopqrstuv'].join('-')
 
@@ -117,7 +114,6 @@ async function post(port: number, path: string, body: unknown, headers: Record<s
   return { status: r.status, text: r.text, body: JSON.parse(r.text || '{}') as Record<string, unknown> }
 }
 
-/** Everything the process writes to stdout and stderr while `fn` runs, so a test can prove a value was not logged. */
 async function captured<T>(fn: () => Promise<T>): Promise<{ result: T; logged: string }> {
   const out = process.stdout.write.bind(process.stdout)
   const err = process.stderr.write.bind(process.stderr)
@@ -140,7 +136,6 @@ const WRITES = ['/api/ask', '/api/login', '/api/key', '/api/try', '/api/terminal
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13])
 
-/** Sends `parts` as the raw body of an upload, chunked unless a content-length header is given. */
 function upload(
   port: number,
   headers: Record<string, string>,
@@ -155,7 +150,6 @@ function upload(
         res.on('end', () => resolve({ status: res.statusCode ?? 0, body: JSON.parse(text || '{}') }))
       },
     )
-    // The server may answer and close before the whole body is sent.
     req.on('error', (err: NodeJS.ErrnoException) => {
       if (err.code !== 'EPIPE' && err.code !== 'ECONNRESET') reject(err)
     })
@@ -230,7 +224,6 @@ describe('AI Task routes', () => {
         assert.equal((await request(rw.port, 'GET', '/api/ask/attach', rw.good)).status, 405)
         assert.deepEqual(await readdir(staging).catch(() => []), [])
 
-        // The browser's type is not trusted: text sent as a PNG is refused and names what is supported.
         const text = await upload(rw.port, { ...rw.good, 'content-type': 'image/png' }, [
           Buffer.from('hello'),
         ])
@@ -256,7 +249,6 @@ describe('AI Task routes', () => {
         assert.equal(ok.body.bytes, PNG.length + 100)
         assert.deepEqual(await readdir(staging), [`${ok.body.id}.png`])
 
-        // The upload goes into the task: the prompt lists its path and the staged copy is gone.
         const asked = await post(
           rw.port,
           '/api/ask',
@@ -382,7 +374,6 @@ describe('AI Task routes', () => {
         assert.match(String(ok.body.command), / ask --run '[a-f0-9]{16}' --state-dir '[^']+'$/)
         assert.equal(exec.calls[0]!.cmd, '/usr/bin/osascript')
         assert.ok(exec.calls[0]!.args.join(' ').includes(String(ok.body.command)))
-        // The prompt lives in the task file, never on the command line, and the key-shaped text is gone from it.
         const id = /'([a-f0-9]{16})'/.exec(String(ok.body.command))![1]
         const task = await readFile(h.path('.local/state/sideby/ask', `${id}.json`), 'utf8')
         assert.ok(!task.includes(SK))
@@ -476,7 +467,6 @@ describe('AI Task routes', () => {
         const diagnosis = await post(s.port, '/api/network/diagnose', {}, s.good)
         assert.equal(diagnosis.status, 200)
         assert.equal(diagnosis.body.checkedAt, '2026-11-23T00:00:00.000Z')
-        // The Accounts click serializes the returned DTO before opening this same prompt route.
         const facts = networkDiagnoseTaskFacts(diagnosis.body as unknown as NetworkDiagnosis)
         assert.match(facts.join('\n'), /WARP: unavailable, unknown/)
         assert.match(facts.join('\n'), /api\.anthropic\.com: proxy not reported/)
@@ -648,7 +638,6 @@ describe('AI Task routes', () => {
           s.good,
         )
         assert.equal(other.body.var, 'OTHER_KEY')
-        // Refusals name what to do, never the value.
         for (const body of [
           { account: 'claude:main', value: KEY },
           { account: 'claude:api', value: `${KEY}\nX=1` },
@@ -658,13 +647,11 @@ describe('AI Task routes', () => {
           assert.ok(!bad.text.includes(KEY))
           assert.ok(!badLog.includes(KEY))
         }
-        // The state shows what the key box needs, without any value.
         const state = await request(s.port, 'GET', '/api/state', { host: `127.0.0.1:${s.port}` })
         assert.ok(!state.text.includes(KEY))
         const claude = JSON.parse(state.text).families.find((f: { id: string }) => f.id === 'claude')
         assert.equal(claude.keyVar, 'ANTHROPIC_AUTH_TOKEN')
         assert.deepEqual(claude.tryCommand, ['claude', '-p', 'Reply with OK'])
-        // The AI dialog says the checks stay on only for a Family that keeps them on (ADR-0031).
         const families = JSON.parse(state.text).families as { id: string; aiTaskSafe?: true }[]
         assert.equal(claude.aiTaskSafe, true)
         assert.equal(families.find((f) => f.id === 'grok')?.aiTaskSafe, undefined)
@@ -693,7 +680,6 @@ describe('AI Task routes', () => {
         assert.deepEqual(r.body.command, ['claude', '-p', 'Reply with OK'])
         assert.match(String(r.body.output), /bad key \*\*\*/)
         assert.ok(!r.text.includes(KEY))
-        // The probe folder is removed afterwards.
         assert.deepEqual(
           (await readdir(h.path('.local/state/sideby/ai'))).filter((n) => n.startsWith('probe-')),
           [],

@@ -1,5 +1,3 @@
-// Writes dist/build.json with a fresh id after each `pnpm build`, so running Panels can tell new code from old
-// even when the version is the same (see buildId in src/core/version.ts).
 import { randomBytes } from 'node:crypto'
 import { writeFile } from 'node:fs/promises'
 

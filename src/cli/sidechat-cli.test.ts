@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { it } from 'node:test'
 import { fakeHost, withFakeHome } from '../../testing/index.ts'
@@ -54,6 +54,13 @@ it('sideby sidechat: --json shapes, and exit codes 0, 1, 2 and 10', async () => 
     )
     assert.equal((list.chats as unknown[]).length, 1)
     checkSchema('sidechat-show', (await sideby(h, ['sidechat', 'show', id, '--json'])).out)
+    // WHY: a clock that was set back while an answer waited can have left more waiting than time.
+    const file = join(h.home, '.local/state/sideby/sidechat/chats', `${id}.json`)
+    const record = JSON.parse(await readFile(file, 'utf8'))
+    Object.assign(record.turns[0], { totalMs: 1_000, waitedMs: 61_000 })
+    await writeFile(file, JSON.stringify(record))
+    const printed = (await sideby(h, ['sidechat', 'show', id])).out
+    assert.match(printed, / 0\.0 s/)
     checkSchema('sidechat-stop', (await sideby(h, ['sidechat', 'stop', id, '--json'])).out)
     checkSchema('sidechat-accounts', (await sideby(h, ['sidechat', 'accounts', '--json'])).out)
     checkSchema('sidechat-models', (await sideby(h, ['sidechat', 'models', 'claude:main', '--json'])).out)

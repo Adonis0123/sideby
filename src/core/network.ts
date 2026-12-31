@@ -1,6 +1,3 @@
-// Network Guard (spec §3.35, ADR-0053): which address each Account's Egress is checked at, the check before a
-// Launch, and the hooks that keep checking inside a session sideby starts. The check itself and the shared settings
-// file are network-portal/egress, through core/egress.ts (ADR-0099).
 import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
@@ -17,6 +14,7 @@ import {
   configProblemMessage,
   type EgressEntry,
   type EgressStatus,
+  FRESH_MS,
   fetchTrace,
   type GuardConfig,
   guardCacheDir,
@@ -59,12 +57,10 @@ export {
   readNetworkSystem,
 } from 'network-portal'
 
-/** Families Network Guard covers in v1. */
 export const GUARDED_FAMILIES = ['claude', 'codex'] as const
 
 export { TRACE }
 
-/** Where an Account's Egress is checked, or why it is not. */
 export type NetworkTarget = { url: string } | { skip: 'not-covered' | 'third-party' | 'api' }
 
 function officialHost(value: string | undefined, host: string): boolean {
@@ -76,11 +72,7 @@ function officialHost(value: string | undefined, host: string): boolean {
   }
 }
 
-/**
- * The trace address that takes the same route as a Subscription Account's model requests: the vendor's own API
- * domain; none for an endpoint set to a third party. API Accounts are never checked (ADR-0079).
- * `env` is the Launch environment.
- */
+// WHY: the trace address is on the vendor's API domain, so it takes the same route as the model requests.
 export function networkTarget(account: Pick<Account, 'family' | 'kind'>, env: Env): NetworkTarget {
   if (!(GUARDED_FAMILIES as readonly string[]).includes(account.family)) return { skip: 'not-covered' }
   if (account.kind === 'api') return { skip: 'api' }
@@ -92,32 +84,20 @@ export function networkTarget(account: Pick<Account, 'family' | 'kind'>, env: En
   return { url: TRACE.chatgpt }
 }
 
-/** sideby's own Network Guard folder: `Held` decisions and session settings files; the cache is shared (ADR-0099). */
 export const networkDir = (stateDir: string) => join(stateDir, 'network')
 
-/**
- * Network Guard decides Launches: switched on with a country allowed, or a settings file it cannot use (which refuses
- * them, ADR-0099), and not in CI (where it makes no request).
- */
+// WHY: a settings file it cannot use counts as on, so the Launch is refused, not let through (ADR-0099).
 export function guardOn(guard: GuardConfig, env: Env): boolean {
   return guard.state !== 'off' && !inCi(env)
 }
 
-/** The shared settings file for messages: `~/…` under HOME. */
 const shownGuardFile = (env: Env) => tildify(guardConfigPath(env), resolvePaths(env).home)
 
 export interface LaunchGuardResult {
-  /** Variables `network-hook` reads, to add to the Host's environment. */
   env: Record<string, string>
   verdict: Verdict
 }
 
-/**
- * The check before a Launch (spec §3.35): throws a UserError that says what to do when the Egress is outside the
- * list or cannot be told, or the settings file cannot be used; returns what the session's hooks need, or null when
- * this Launch is not guarded. The settings are read on every call, so a long-lived caller (the Panel, an Auto Handoff
- * chain) follows each change.
- */
 export async function guardLaunch(opts: {
   account: Account
   env: Env
@@ -168,7 +148,29 @@ export async function guardLaunch(opts: {
   }
 }
 
-/** The line a Launch prints when the check saw the address change (a notice, never a block). */
+export interface EgressAhead {
+  ended: Promise<unknown>
+  fetcher: TraceFetcher
+}
+
+// WHY: the Launch still decides by itself, with the settings and the route it has then; only an answer over
+// the same route is reused.
+export function egressAhead(
+  ask: TraceFetcher,
+  check: (fetcher: TraceFetcher) => Promise<unknown>,
+): EgressAhead {
+  const asked = new Map<string, { at: number; got: Promise<string> }>()
+  const fetcher: TraceFetcher = (url, env, ...more) => {
+    const key = cacheKey(url, env)
+    const hit = asked.get(key)
+    if (hit && Date.now() - hit.at < FRESH_MS) return hit.got
+    const got = ask(url, env, ...more)
+    asked.set(key, { at: Date.now(), got })
+    return got
+  }
+  return { ended: check(fetcher).catch(() => {}), fetcher }
+}
+
 export function ipChangedLine(v: Verdict, env: Env): string | undefined {
   if (!v.ipChanged) return undefined
   return prefersChinese(env)
@@ -179,25 +181,12 @@ export function ipChangedLine(v: Verdict, env: Env): string | undefined {
 const hookCommand = (family: string, event: string) => sidebyHookCommand('network-hook', family, event)
 const HOOK_EVENTS = ['UserPromptSubmit', 'PreToolUse'] as const
 
-/**
- * Seconds Claude Code waits for `network-hook`. Its own default for `UserPromptSubmit` is 30, and a hook that runs out
- * of time lets the prompt through; the check may ask again for up to `RETRY_BUDGET_MS`, so it gets twice that.
- * Codex's default (600 seconds) is already long enough.
- */
+// WHY: a hook that runs out of time lets the prompt through; the default 30 s leaves no room for retries.
 export const CLAUDE_NETWORK_HOOK_TIMEOUT_S = 60
 
-/**
- * Seconds the background `Held` entry may wait for the exit to be allowed again (5 hours, as Auto Handoff's
- * `IdleWatch`, ADR-0056). `network-hook` ends by itself a little earlier (`HELD_BUDGET_MS`).
- */
+// WHY: must stay above `HELD_BUDGET_MS`, so `network-hook` ends by itself before Claude Code ends it.
 export const CLAUDE_NETWORK_HELD_TIMEOUT_S = 18_000
 
-/**
- * Claude Code `hooks` entries for Network Guard, to put in a `--settings` file (alone or with Auto Handoff's). Next
- * to the check before a prompt runs `Held` in the background (`asyncRewake`): a prompt Claude Code made itself (a
- * background task's notification) is not sent again once blocked, so `Held` keeps it and wakes the session with it
- * when the exit is allowed again (spec §3.35). Codex has no such hook, and gets none.
- */
 export function claudeNetworkHooks(): Record<string, unknown[]> {
   const out: Record<string, unknown[]> = {}
   for (const e of HOOK_EVENTS)
@@ -221,10 +210,8 @@ export function claudeNetworkHooks(): Record<string, unknown[]> {
   return out
 }
 
-/** The file holding Network Guard's Claude hooks alone. */
 export const claudeNetworkSettings = (stateDir: string) => join(networkDir(stateDir), 'claude-settings.json')
 
-/** Network Guard's session hooks (spec §3.35), to combine with others through `sessionHookArgs`. */
 export function networkHookPart(): SessionHookPart {
   return {
     id: 'network',
@@ -235,22 +222,16 @@ export function networkHookPart(): SessionHookPart {
   }
 }
 
-/**
- * Host arguments that add Network Guard's hooks alone to a session: Claude through a `--settings` file sideby writes,
- * Codex through `-c hooks.*`. Nothing is written into a Host directory.
- */
 export async function networkHookArgs(family: string, stateDir: string): Promise<string[]> {
   return sessionHookArgs(family, stateDir, [networkHookPart()])
 }
 
-/** The line a Claude Launch prints when the user's own `--settings` leaves no room for the session hooks. */
 export function networkSettingsLine(env: Env): string {
   return prefersChinese(env)
     ? 'sideby：已经给了 `--settings`，这个会话里不会每条消息前检查网络（启动前已检查）。'
     : 'sideby: `--settings` is already given, so this session is not checked before each prompt (it was checked before starting).'
 }
 
-/** Once per Codex Account: Codex runs the hooks only after the user trusts them in `/hooks`. */
 export async function codexNetworkTrustLine(
   stateDir: string,
   ref: string,
@@ -284,10 +265,7 @@ export function withoutArgs(args: readonly string[], drop: readonly string[]): s
   return [...args]
 }
 
-/**
- * Where one Account is checked, or why not: an API Account (`api`), or an endpoint set to a third party.
- * `at-launch` is never given (API Accounts are not checked, ADR-0079); it stays in the type for `--json` readers.
- */
+// WHY: `at-launch` is never given (ADR-0079); it stays in the type for `--json` readers.
 export interface NetworkAccountRow {
   ref: string
   url?: string
@@ -296,19 +274,15 @@ export interface NetworkAccountRow {
 
 export interface NetworkTargetStatus {
   url: string
-  /** Accounts checked at this address. */
   accounts: string[]
   status: EgressStatus | 'not-checked'
   loc?: string
   checkedAt?: string
   error?: string
-  /** The address changed in the last day. */
   ipChanged: boolean
-  /** ADR-0099 amendment: blocked because the address is not in `allowIp` while the country is allowed. */
   blockedByIp: boolean
 }
 
-/** The address each checked Account's requests take, with the environment of the first Account checked there. */
 async function checkedTargets(
   accounts: readonly Account[],
   envFor: (account: Account) => Promise<Env>,
@@ -340,11 +314,6 @@ async function checkedTargets(
   return { byUrl, rows }
 }
 
-/**
- * What `sideby network` and the Panel show (spec §3.35): the shared settings file and what it says, per address the
- * newest cached result, and per Account where it is checked or why not. Reads only the cache; `check` asks every
- * address now. A settings file that cannot be used is reported (`problem`), never thrown.
- */
 export async function networkOverview(opts: {
   accounts: readonly Account[]
   env: Env
@@ -356,7 +325,6 @@ export async function networkOverview(opts: {
 }): Promise<{
   guard: boolean
   allow: string[]
-  /** ADR-0099 amendment: the exit addresses allowed besides the country; empty means any. */
   allowIp: string[]
   active: boolean
   ci: boolean
@@ -419,7 +387,6 @@ export async function networkOverview(opts: {
 
 export type NetworkOverview = Awaited<ReturnType<typeof networkOverview>>
 
-/** One trace address and the exit address it sees now, in clear; `error` when it could not tell. */
 export interface NetworkExit {
   url: string
   ip?: string
@@ -427,12 +394,8 @@ export interface NetworkExit {
   error?: string
 }
 
-/**
- * ADR-0099 amendment: the exit address each vendor sees now, for `sideby network ip lock` and the Panel's "Add
- * current IP". Both trace addresses are asked, since a proxy may send them through different nodes, each with the
- * environment its Accounts are checked with (the process's when none is), so a locked address is the one the check
- * will see. The answers refresh the shared cache, which still keeps only a hash of the address.
- */
+// WHY: a proxy may send the trace addresses through different nodes, so each is asked, with the environment
+// its Accounts are checked with. The shared cache still keeps only a hash of the address (ADR-0099).
 export async function networkExits(opts: {
   accounts: readonly Account[]
   env: Env
@@ -470,10 +433,6 @@ export async function networkExits(opts: {
   )
 }
 
-/**
- * The addresses `ip lock` adds: each one a trace address saw, once. Refused when none answered, so nothing is written
- * from a check that could not tell.
- */
 export function lockIps(exits: readonly NetworkExit[]): string[] {
   const found = [...new Set(exits.flatMap((x) => (x.ip ? [x.ip] : [])))]
   if (!found.length)
@@ -484,7 +443,6 @@ export function lockIps(exits: readonly NetworkExit[]): string[] {
   return found
 }
 
-/** The package owns generic probes; sideby supplies only its accounts and cached Guard state. */
 export async function networkDiagnose(
   opts: Parameters<typeof networkOverview>[0] & { probe?: ListenerProbe; system?: NetworkSystemDeps },
 ): Promise<NetworkDiagnosis> {
@@ -504,7 +462,6 @@ export async function networkDiagnose(
     ...(opts.probe ? { probe: opts.probe } : {}),
     ...(opts.system ? { system: opts.system } : {}),
   })
-  // The generic package exposes origins only; sideby v1 keeps the exact Guard trace URLs its CLI callers correlate.
   const traceUrls = new Map(overview.targets.map((target) => [new URL(target.url).origin, target.url]))
   return {
     ...diagnosis,
@@ -515,11 +472,9 @@ export async function networkDiagnose(
 export interface NetworkChange {
   guard?: boolean
   allow?: string[]
-  /** ADR-0099 amendment: addresses added to or taken out of `allowIp`, or the whole list (`set`; `[]` clears it). */
   allowIp?: { add: string[] } | { remove: string[] } | { set: string[] }
 }
 
-/** ADR-0099 amendment: the most exit addresses `allowIp` takes, the same as the coco-skills plugin's settings page. */
 export const MAX_ALLOW_IP = 20
 
 const notAnIp = (raw: string) =>
@@ -528,7 +483,6 @@ const notAnIp = (raw: string) =>
     { code: 'network-bad-ip' },
   )
 
-/** Exit addresses as the settings file keeps them: one spelling each (`normalizeIp`), each once, in the order given. */
 export function normalizeIps(ips: readonly string[]): string[] {
   const out: string[] = []
   for (const raw of ips) {
@@ -539,10 +493,6 @@ export function normalizeIps(ips: readonly string[]): string[] {
   return out
 }
 
-/**
- * The values under `allowIp` in the file that are not addresses (the whole value when it is not a list), as written.
- * The parsed config drops them while the check is off, so turning it on, or taking one out, needs the file itself.
- */
 async function badAllowIp(file: string): Promise<string[]> {
   let raw: unknown
   try {
@@ -556,7 +506,6 @@ async function badAllowIp(file: string): Promise<string[]> {
   return raw.filter((x) => normalizeIp(x) === undefined).map(shown)
 }
 
-/** `allowIp` after `change`, worked out again from each read of the file so a retry never drops another writer's. */
 function nextAllowIp(current: string[], change: NetworkChange['allowIp'], ips: string[]): string[] {
   if (!change) return current
   if ('set' in change) return ips
@@ -564,7 +513,6 @@ function nextAllowIp(current: string[], change: NetworkChange['allowIp'], ips: s
   return current.filter((ip) => !ips.includes(ip))
 }
 
-/** Country codes as config keeps them: upper case, two letters, each once, in the order given. */
 export function normalizeAllow(codes: readonly string[]): string[] {
   const out: string[] = []
   for (const raw of codes) {
@@ -579,13 +527,8 @@ export function normalizeAllow(codes: readonly string[]): string[] {
   return out
 }
 
-/**
- * `sideby network on|off|allow|ip` and the Panel's network check (spec §3.35): changes the shared settings file
- * (ADR-0099), shown first (`apply: false`, which writes nothing) and written with `apply`. Turning it on with no allowed
- * country is refused, and so is a file this sideby cannot read or would downgrade. The write goes through only over the
- * bytes it was computed from; when someone changed the file meanwhile it reads again and tries once more, then refuses,
- * so `applied` always describes what the file now says.
- */
+// WHY: other tools write this shared file too (ADR-0099), so a write goes through only over the bytes it was
+// computed from; after a change meanwhile it is worked out again from a new read.
 export async function setNetwork(
   env: Env,
   change: NetworkChange,
@@ -606,7 +549,6 @@ export async function setNetwork(
         ? ipChange.add
         : ipChange.remove
     : []
-  // `remove` also takes a value that is not an address, to take a typo out of the file; it is checked per read below.
   const removing = Boolean(ipChange && 'remove' in ipChange)
   const ips = removing ? [...new Set(given.flatMap((x) => normalizeIp(x) ?? []))] : normalizeIps(given)
   const typos = removing ? given.filter((x) => normalizeIp(x) === undefined) : []
@@ -645,7 +587,6 @@ export async function setNetwork(
       allow: allow ?? before.allow,
       allowIp: nextAllowIp(before.allowIp, ipChange, ips),
     }
-    // Refused before anything is written.
     if (after.guard && !after.allow.length)
       throw new UserError(
         change.guard
@@ -653,7 +594,6 @@ export async function setNetwork(
           : 'Network checking is on, so at least one country must stay allowed; turn it off first with `sideby network off`.',
         { code: 'network-allow-empty' },
       )
-    // Writing the list drops every value that is not an address, so an IP change with such values always writes.
     const ipChanged = after.allowIp.join(',') !== before.allowIp.join(',') || Boolean(ipChange && bad.length)
     if (after.guard && !ipChange && bad.length)
       throw new UserError(

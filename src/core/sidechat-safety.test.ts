@@ -507,7 +507,14 @@ it('the bridge hands on what the core takes for a question, and its command with
       },
       {
         method: 'sidechat.ask',
-        params: { session: SID, question: 'q', account: 'codex:main', follow: true, files: [] },
+        params: {
+          session: SID,
+          question: 'q',
+          account: 'codex:main',
+          follow: true,
+          files: [],
+          draft: '0123456789abcdef',
+        },
       },
       { method: 'sidechat.accounts', params: {} },
       { method: 'sidechat.bring', params: { chat: 'x', apply: true, text: 'x' } },
@@ -527,7 +534,7 @@ it('the bridge hands on what the core takes for a question, and its command with
     const plain = { question: 'q', session: SID, account: 'codex:main' }
     assert.deepEqual(asked, [
       { ...plain, effort: '', remember: false },
-      { ...plain, follow: true, files: [] },
+      { ...plain, follow: true, files: [], draft: '0123456789abcdef' },
     ])
     const [first, , list, send] = answers()
     assert.match(send.error, /unknown bridge method/)
@@ -599,7 +606,6 @@ it('an Account only shown is used and not remembered, no effort stays none, and 
   })
 })
 
-/** A side chat kept on disk, with one answered question. */
 async function kept(h: FakeHome) {
   await claude(h)
   const rt = await createRuntime({ env: h.env })

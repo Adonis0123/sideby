@@ -6,11 +6,6 @@ import type { Account } from '../../types.ts'
 const USER_ID = /^user-[A-Za-z0-9]{8,64}$/
 const AUTH_CLAIM = 'https://api.openai.com/auth'
 
-/**
- * `chatgpt_user_id` (else `user_id`, as Codex itself falls back: codex-rs/login/src/token_data.rs) under the auth
- * claim of `tokens.id_token`, only for matching. The payload is decoded as for the email (core/identity.ts); the
- * token and every other claim are dropped at once. `tokens.account_id` is the workspace and is not used.
- */
 export async function codexSignInId(account: Account): Promise<string | undefined> {
   try {
     const token = (

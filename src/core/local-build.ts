@@ -23,9 +23,7 @@ import { type LocalBuild, parseLocalBuild } from './version.ts'
 const BIN = 'dist/src/cli/main.js'
 
 export interface LocalDirs {
-  /** `$XDG_DATA_HOME/sideby-dev`: `pkg` (the running build), `old/<id>`, `npm` (the package it replaced). */
   dev: string
-  /** npm's global prefix: `<prefix>/lib/node_modules/sideby` and `<prefix>/bin/sideby`. */
   prefix: string
 }
 
@@ -36,19 +34,13 @@ const globalBin = (d: LocalDirs) => join(d.prefix, 'bin', 'sideby')
 export const devDir = (env: Env) =>
   join(env.XDG_DATA_HOME || join(env.HOME || homedir(), '.local', 'share'), 'sideby-dev')
 
-/**
- * The environment to ask npm for its global prefix in, and to install a global package in. A pnpm script gets pnpm's
- * own `--dir` (`pnpm -C <dir> …`) as `npm_config_dir` and `npm_config_prefix`, and npm would answer with, and install
- * into, that directory; npm reads the user's real setting from its config files and from `NPM_CONFIG_PREFIX` without
- * them.
- */
+// WHY: `pnpm -C <dir>` passes its `--dir` on in these variables, and npm would install into that directory.
 export function npmEnv(env: Env): Env {
   if (!env.npm_config_user_agent?.startsWith('pnpm/')) return env
   const { npm_config_prefix: _prefix, npm_config_dir: _dir, ...rest } = env
   return rest
 }
 
-/** Where the switch works, with npm's global prefix from `npm prefix -g`; null when npm cannot be asked. */
 export async function localDirs(env: Env): Promise<LocalDirs | null> {
   const r = await runProgram('npm', ['prefix', '-g'], { env: npmEnv(env) }).catch(() => null)
   const prefix = r && r.code === 0 ? r.output.trim().split('\n').at(-1)?.trim() : ''
@@ -64,10 +56,6 @@ export async function kind(p: string): Promise<'link' | 'dir' | 'file' | null> {
   }
 }
 
-/**
- * Points the global npm package at `pkg`. A real npm install moves to `<dev>/npm` first, so going back needs no
- * network; a link elsewhere (npm link) is replaced. Returns what it did, for the summary.
- */
 export async function linkGlobal(d: LocalDirs): Promise<string> {
   const target = globalPkg(d)
   const pkg = pkgDir(d)
@@ -95,7 +83,6 @@ export async function linkGlobal(d: LocalDirs): Promise<string> {
   return did
 }
 
-/** Undoes linkGlobal: the npm package it moved comes back; false when there is none to restore (install it). */
 export async function unlinkGlobal(d: LocalDirs): Promise<boolean> {
   const target = globalPkg(d)
   if ((await kind(target)) === 'link') await rm(target, { force: true })
@@ -120,13 +107,8 @@ async function versionOf(dir: string): Promise<string | null> {
   }
 }
 
-/** The version of the npm package kept aside by linkGlobal, or null when none was kept or it cannot be read. */
 export const keptVersion = (d: LocalDirs) => versionOf(join(d.dev, 'npm'))
 
-/**
- * Going back to npm: put the kept package back when it is the newest published one (or the registry cannot be
- * asked), else install `latest`. After a release the kept copy is the version before it.
- */
 export function offPlan(kept: string | null, latest: string | null): 'restore' | 'install' {
   if (!kept) return 'install'
   if (!latest) return 'restore'
@@ -148,33 +130,25 @@ export async function configReadProblem(
     env: { ...env, SIDEBY_NO_UPDATE_NOTIFIER: '1' },
   }).catch((e: unknown) => ({ code: -1, output: e instanceof Error ? e.message : String(e) }))
   if (r.code === 0) return null
-  // A `--json` error is `{ "error": "…" }`; anything else (a crash) is shown as it came, shortened.
   const m = /"error":\s*("(?:[^"\\]|\\.)*")/.exec(r.output)
   let said = r.output.trim()
   if (m) {
     try {
       said = JSON.parse(m[1]!) as string
-    } catch {
-      // keep the raw output
-    }
+    } catch {}
   }
   return said.slice(0, 1000) || `it exited with code ${r.code}`
 }
 
-/** What `pnpm local` and the switch say when a build cannot read the config: the cause and what to do (`fix`). */
 export const configReadRefusal = (who: string, problem: string, fix: string): string =>
   `${who} cannot read your sideby config, so the running build was kept. It said: ${problem}. If a newer sideby wrote that config, ${fix} If the config file itself is wrong, fix what the message names first.`
 
-/** The fix for a Local Build older than the config: build it again from a checkout that has the newer code. */
 export const REBUILD_FIX =
   'this build is older than it: rebase the sideby checkout onto main (`git fetch origin && git rebase origin/main`) and run `pnpm local` again.'
 
 export interface LocalStatus {
-  /** What the global `sideby` runs: the Local Build in `pkg`, an npm package, or neither (not installed, a link elsewhere). */
   running: 'local' | 'npm' | null
-  /** The newest Local Build, the one `on` switches to; null when `pnpm local` never ran here. */
   local: (LocalBuild & { version: string }) | null
-  /** The npm package kept aside while a Local Build runs; null when none is. */
   kept: string | null
 }
 
@@ -193,15 +167,12 @@ export async function localStatus(d: LocalDirs): Promise<LocalStatus> {
     const b = parseLocalBuild(JSON.parse(await readFile(join(pkgDir(d), 'dist', 'build.json'), 'utf8')))
     const version = await versionOf(pkgDir(d))
     if (b && version) local = { ...b, version }
-  } catch {
-    // no Local Build here
-  }
+  } catch {}
   return { running, local, kept: await keptVersion(d) }
 }
 
 export type LocalTarget = 'local' | 'npm'
 
-/** Why `to` cannot run from this status, or null when it can. Every reason says what to do. */
 export function switchBlocker(s: LocalStatus, to: LocalTarget): string | null {
   if (s.running === null)
     return 'the global sideby is not an npm global install; switching supports `npm install -g sideby` only'
@@ -213,23 +184,13 @@ export function switchBlocker(s: LocalStatus, to: LocalTarget): string | null {
 export interface SwitchResult {
   ok: boolean
   message: string
-  /** What the global `sideby` runs afterwards. */
   running: LocalStatus['running']
-  /** True when it already ran `to`, and nothing changed. */
   unchanged?: boolean
   restartedPanel: boolean
-  /**
-   * Back on npm, `sideby update --skill --yes` of the npm code brought the skill agents read to its version (true), or
-   * that failed (false); absent for a switch to the Local Build, which has no skill of its own to bring.
-   */
   skillSynced?: boolean
-  /** With `skillSync: 'background'`: that `sideby update --skill --yes` started on its own and is not waited for. */
   skillSyncStarted?: boolean
-  /** Another install held the lock; nothing ran. */
   busy?: boolean
-  /** An existing login item (ADR-0029) now starts the sideby switched to; absent when there was none to change. */
   refreshedAutostart?: boolean
-  /** WHY: outcome of refreshing an installed Orca `local.sideby-sessions` plugin during the switch (ADR-0119). */
   orcaPluginStatus?: import('./after-install.ts').AfterInstallResult['orcaPluginStatus']
   orcaPluginUpdated?: boolean
   orcaPluginMessage?: string
@@ -237,10 +198,6 @@ export interface SwitchResult {
   orcaPluginApprovalDetails?: string
 }
 
-/**
- * Points an existing login item at the sideby now behind the global command (spec §3.29): its entry, with this Node.
- * Never creates one and never throws; undefined when there is no login item of sideby's, or the entry is missing.
- */
 async function refreshLoginItem(
   paths: Paths,
   d: LocalDirs,
@@ -255,12 +212,6 @@ async function refreshLoginItem(
   return r.state === 'on' || r.state === 'stale' ? r.rewritten : undefined
 }
 
-/**
- * Puts `to` behind the global `sideby`. `local` links the newest Local Build; `npm` restores the kept package or
- * installs `latest` (a failed install links the Local Build back, so `sideby` never goes missing). Afterwards
- * (after-install.ts) an existing login item follows, back on npm the skill does, and a background Panel on `panelPort`
- * starts again from the new code, last. One install at a time (the Update lock).
- */
 export async function switchLocal(
   paths: Paths,
   d: LocalDirs,
@@ -269,12 +220,7 @@ export async function switchLocal(
   opts: {
     panelPort?: () => Promise<number | null>
     onOutput?: (text: string) => void
-    /**
-     * Back on npm, wait for the skill (a terminal shows its progress) or start it on its own: it fetches from the
-     * network and can take minutes, longer than a Portal waits for an answer (`background`, the Panel).
-     */
     skillSync?: 'wait' | 'background'
-    /** Internal, for tests: parts of the machine the login item refresh uses. */
     autostart?: Partial<AutostartContext>
   } = {},
 ): Promise<SwitchResult> {
@@ -331,7 +277,6 @@ export async function switchLocal(
             `the kept npm package could not be moved back (${(err as Error).message}); the local build stays`,
           )
         }
-        // Without pnpm's `--dir`: from `pnpm -C <checkout> local --off` npm would install into the checkout.
         const r = await runProgram('npm', ['install', '-g', `sideby@${want}`], {
           env: npmEnv(env),
           ...(opts.onOutput ? { onOutput: opts.onOutput } : {}),
@@ -346,9 +291,6 @@ export async function switchLocal(
         message = `the global sideby runs the npm package ${want}`
       }
     }
-    // The login item records the sideby it starts, like `sideby update` keeps it pointing at the one in use. Back on
-    // npm the skill is part of the version (spec §3.23): the npm code updates it alone, by name so the new code runs,
-    // after the lock is free. A failure there keeps the switch.
     const targetPkgDir = to === 'local' ? pkgDir(d) : globalPkg(d)
     const after = await afterInstall(updateMachine(), env, {
       home: paths.home,

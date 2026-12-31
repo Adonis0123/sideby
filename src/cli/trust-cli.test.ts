@@ -29,7 +29,6 @@ function checkSchema(name: string, text: string) {
 const claudeJson = (projects: Record<string, unknown>, email: string) =>
   `${JSON.stringify({ oauthAccount: { emailAddress: email, accessToken: MARKER }, projects, userID: MARKER }, null, 2)}\n`
 
-/** claude:main trusts `code/app` (and another folder); claude:work has never been asked. */
 async function setup(h: FakeHome) {
   const app = await h.mkdir('code/app')
   await h.write('.claude/settings.json', '{}\n')
@@ -87,7 +86,6 @@ describe('sideby trust', () => {
         { ref: 'claude:work', trusts: false, carryFrom: 'claude:main' },
       ])
       assert.deepEqual([status.dir, status.root], ['~/code/app', { kind: 'folder', path: '~/code/app' }])
-      // Nothing of .claude.json but the booleans: no login, no token, no other folder it trusts.
       for (const leak of [MARKER, 'me@example.com', 'private/other']) assert.ok(!st.out.includes(leak), leak)
 
       await fakeHost(h, 'claude', {
@@ -102,7 +100,6 @@ describe('sideby trust', () => {
         run.err,
         /sideby: claude:work now trusts ~\/code\/app, as claude:main does \(claude\.carryTrust; undo: sideby trust undo\)/,
       )
-      // Written before the Host started: the Host read it trusted.
       const seen = JSON.parse(await readFile(h.path('.claude-work/seen'), 'utf8'))
       assert.deepEqual(seen.projects, { [app]: { hasTrustDialogAccepted: true } })
       for (const leak of [MARKER, 'me@example.com', 'private/other']) assert.ok(!run.err.includes(leak), leak)

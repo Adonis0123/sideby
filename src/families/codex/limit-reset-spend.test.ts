@@ -53,7 +53,6 @@ describe('Codex Limit Reset', () => {
       const refused = async (how: RegExp) => {
         const rt2 = await runtime(h)
         const other = await rt2.resolve('codex:other')
-        // A retry by its id, and a bare retry, which looks at the plan first.
         const err = await failure(rt2.limitResetUse(other, plan.operationId!))
         assert.equal(err.code, 'login-changed')
         assert.equal(err.operationId, plan.operationId)
@@ -70,7 +69,6 @@ describe('Codex Limit Reset', () => {
         assert.equal(seen.operationId, undefined)
         assert.equal(seen.unresolved, true)
         assert.ok(seen.blocked)
-        // Nothing reached the Host, the operation is still unresolved, and no new one was made beside it.
         assert.equal((await consumes(h)).length, 1)
         assert.deepEqual(
           (await readdir(dir)).filter((n) => n.endsWith('.json')),
@@ -82,14 +80,12 @@ describe('Codex Limit Reset', () => {
       await refused(/now signed in as a different login/)
       await signIn(h, '.codex-other', WS_B, USER_2)
       await refused(/now signed in as a different login/)
-      // Signed out: the plan says to sign in; a retry cannot tell the login and sends nothing either.
       await rm(h.path('.codex-other/auth.json'))
       const out = await runtime(h)
       const err = await failure(out.limitResetUse(await out.resolve('codex:other'), plan.operationId!))
       assert.equal(err.code, 'login-changed')
       assert.match(err.message, /cannot read which login codex:other is signed in as now/)
       assert.equal((await consumes(h)).length, 1)
-      // A record from before the digest was kept cannot be shown to be this login's: the same refusal.
       await signIn(h, '.codex-other', WS_B)
       const file = limitResetFile(rt.paths.stateDir, plan.operationId!)
       const kept = await readFile(file, 'utf8')
@@ -102,7 +98,6 @@ describe('Codex Limit Reset', () => {
       )
       assert.equal((await consumes(h)).length, 1)
       await writeFile(file, kept)
-      // Back as the original login: the same operation goes on, with the same key, and spends nothing more.
       const back = await runtime(h)
       const r = await back.limitResetUse(await back.resolve('codex:other'), plan.operationId!)
       assert.equal(r.outcome, 'already-done')
@@ -117,7 +112,6 @@ describe('Codex Limit Reset', () => {
       await signIn(h, '.codex', WS_C)
       await signIn(h, '.codex-work', WS_C)
     }
-    // A plan that was shown, then confirmed after the move.
     await withFakeHome(async (h) => {
       await setup(h)
       const rt = await runtime(h)
@@ -128,13 +122,11 @@ describe('Codex Limit Reset', () => {
       assert.deepEqual(await rt2.sameLogin(work), ['codex:main'], 'the same accounts, still one login')
       assert.equal((await failure(rt2.limitResetUse(work, plan.operationId!))).code, 'plan-outdated')
       assert.deepEqual(await consumes(h), [])
-      // A plan made now is for the new login, and can be used.
       const next = await rt2.limitResetPlan(work)
       assert.notEqual(next.operationId, plan.operationId)
       assert.equal((await rt2.limitResetUse(work, next.operationId!)).outcome, 'reset')
       assert.equal((await consumes(h)).length, 1)
     })
-    // An attempt that got no answer, then retried after the move.
     await withFakeHome(async (h) => {
       await setup(h, { credits: 2 })
       const rt = await runtime(h)
@@ -172,7 +164,6 @@ describe('Codex Limit Reset', () => {
       const file = limitResetFile(state, plan.operationId!)
       const good = await readFile(file, 'utf8')
       const blocked = async (path: string) => {
-        // A preview, a retry by id, and a bare `--yes` (which is a preview, then its operation).
         const rt2 = await runtime(h)
         const work = await rt2.resolve('codex:work')
         const seen = await rt2.limitResetPlan(work)
@@ -196,16 +187,13 @@ describe('Codex Limit Reset', () => {
         assert.equal((await consumes(h)).length, 1, 'nothing reached the Host')
       }
       try {
-        // Damaged.
         await writeFile(file, good.slice(0, 30))
         await blocked(file)
         await writeFile(file, good)
         if (!root) {
-          // No permission to read the file.
           await chmod(file, 0o000)
           await blocked(file)
           await chmod(file, 0o600)
-          // The folder cannot be listed.
           await chmod(dir, 0o000)
           await blocked(dir)
           await chmod(dir, 0o700)
@@ -214,13 +202,11 @@ describe('Codex Limit Reset', () => {
         await chmod(dir, 0o700)
         await chmod(file, 0o600)
       }
-      // No new operation was made beside the unresolved one, and that one was never removed or changed.
       assert.deepEqual(
         (await readdir(dir)).filter((n) => n.endsWith('.json')),
         [`${plan.operationId}.json`],
       )
       assert.equal(await readFile(file, 'utf8'), good)
-      // Readable again: the unresolved operation goes on with its own key.
       const rt3 = await runtime(h)
       const r = await rt3.limitResetUse(await rt3.resolve('codex:work'), 'lr-zzzzzzzz-00000000')
       assert.equal(r.outcome, 'already-done')
@@ -251,15 +237,11 @@ describe('Codex Limit Reset', () => {
         assert.ok(err.message.includes(retry), 'and the retry that repeats the same request')
         assert.equal(err.message.includes(SECRET), false)
         assert.equal((await hostState(h)).spends, spends)
-        // On disk the operation is still unresolved, with its key, so nothing new is made beside it.
         const [open] = await listLimitResetRecords(rt.paths.stateDir)
         assert.equal(open!.state, 'pending')
         if (mode === 'reset') {
-          // The spend went through, so the Quota was read all the same: the numbers on show are the Host's new ones.
           const shown = await rt.quota(main, { fetch: 'never' })
           assert.equal(shown.status === 'ok' && shown.windows[0]!.usedPercent, 0)
-          // Another process retries while the file still cannot be written: nothing is sent before the request is
-          // on disk, and the failure names the same operation and how to go on.
           const cmd = await cli(h, [
             'quota',
             'reset',
@@ -277,7 +259,6 @@ describe('Codex Limit Reset', () => {
           assert.ok(e.error.includes(file) && e.error.includes(retry))
           assert.equal((await consumes(h)).length, 1)
         }
-        // The file can be written again: the retry sends the request with the key it had, and spends nothing more.
         await writable()
         const again = await rt.limitResetUse(main, plan.operationId!)
         assert.equal(again.outcome, mode === 'reset' ? 'already-done' : 'nothing-to-reset')
@@ -296,7 +277,6 @@ describe('Codex Limit Reset', () => {
       const rt = await runtime(h)
       const main = await rt.resolve('codex:main')
       const plan = await rt.limitResetPlan(main)
-      // The plan can be read but not written: sideby's writer never writes through a link.
       const file = limitResetFile(rt.paths.stateDir, plan.operationId!)
       await rename(file, join(h.bin, 'record.moved'))
       await symlink(join(h.bin, 'record.moved'), file)
@@ -328,7 +308,6 @@ describe('Codex Limit Reset', () => {
       assert.equal(rec!.quotaReadAt, undefined)
       assert.equal((await consumes(h)).length, 1)
       assert.equal((await hostState(h)).spends, 1)
-      // Once the file can be written, asking for the same operation notes the read already kept: nobody is asked.
       await writable()
       const asked = (await sent(h)).length
       const again = await rt.limitResetUse(main, plan.operationId!)
@@ -353,7 +332,6 @@ describe('Codex Limit Reset', () => {
         const main = await rt.resolve('codex:main')
         const plan = await rt.limitResetPlan(main)
         const before = await reads(h)
-        // A read takes the numbers of before the spend (72%) and answers late.
         await setMode(h, 'slowread')
         const slow =
           where === 'this process'
@@ -364,7 +342,6 @@ describe('Codex Limit Reset', () => {
         const r = await rt.limitResetUse(main, plan.operationId!)
         await slow
         assert.equal(r.outcome, 'reset', where)
-        // What is shown is a read that began after the spend: the Host's new numbers, not the late old ones.
         assert.equal(r.quotaPending, undefined)
         assert.deepEqual(r.quota?.status === 'ok' && r.quota.windows.map((w) => w.usedPercent), [0, 0], where)
         assert.equal(r.quota?.status === 'ok' && r.quota.limitResets?.available, 0)
@@ -385,7 +362,6 @@ describe('Codex Limit Reset', () => {
       const rt = await runtime(h)
       const main = await rt.resolve('codex:main')
       const plan = await rt.limitResetPlan(main)
-      // The fake answers the spend, then refuses to start for the read that follows.
       const real = await readFile(join(h.bin, 'codex'), 'utf8')
       await writeFile(
         join(h.bin, 'codex'),
@@ -399,7 +375,6 @@ describe('Codex Limit Reset', () => {
       assert.equal(r.quotaPending, true)
       assert.equal(r.quota, undefined)
       assert.match(r.message, /could not be read yet/)
-      // What is on show is still the last real read: 72% and one reset, not zeros of sideby's own.
       const shown = await rt.quota(main, { fetch: 'never' })
       assert.equal(shown.status === 'ok' && shown.windows[0]!.usedPercent, 72)
       assert.equal(shown.status === 'ok' && shown.limitResets?.available, 1)
@@ -412,7 +387,6 @@ describe('Codex Limit Reset', () => {
       const rt = await runtime(h)
       const main = await rt.resolve('codex:main')
       const plan = await rt.limitResetPlan(main)
-      // The fake answers the spend, then refuses to start for the read that follows.
       const real = await readFile(join(h.bin, 'codex'), 'utf8')
       await writeFile(
         join(h.bin, 'codex'),
@@ -424,7 +398,6 @@ describe('Codex Limit Reset', () => {
       const first = await rt.limitResetUse(main, plan.operationId!)
       assert.equal(first.outcome, 'reset')
       assert.equal(first.quotaPending, true)
-      // Asked again while the Host still cannot be read: the same answer, and still no numbers of sideby's choosing.
       const still = await rt.limitResetUse(main, plan.operationId!)
       assert.equal(still.outcome, 'reset')
       assert.equal(still.replayed, true)
@@ -433,7 +406,6 @@ describe('Codex Limit Reset', () => {
       assert.match(still.message, /A limit reset was used for codex:main/)
       assert.match(still.message, /could not be read yet/)
       assert.equal((await listLimitResetRecords(rt.paths.stateDir))[0]!.quotaReadAt, undefined)
-      // The Host can be read again: asking again reads the Quota (a read, never a second spend) and shows it.
       await setMode(h, 'reset')
       const now = await rt.limitResetUse(main, plan.operationId!)
       assert.equal(now.replayed, true)
@@ -444,7 +416,6 @@ describe('Codex Limit Reset', () => {
         (await listLimitResetRecords(rt.paths.stateDir))[0]!.quotaReadAt,
         'the read after the spend is noted once it is kept',
       )
-      // From then on the kept answer is known to be from after the spend: nobody is asked for it again.
       const asked = (await sent(h)).length
       const later = await (await runtime(h)).limitResetUse(main, plan.operationId!)
       assert.deepEqual(later.quota?.status === 'ok' && later.quota.windows.map((w) => w.usedPercent), [0, 0])
@@ -457,7 +428,6 @@ describe('Codex Limit Reset', () => {
       const rt = await runtime(h)
       const main = await rt.resolve('codex:main')
       const plan = await rt.limitResetPlan(main)
-      // The fake answers the spend, then refuses to start for the read that follows.
       const real = await readFile(join(h.bin, 'codex'), 'utf8')
       await writeFile(
         join(h.bin, 'codex'),
@@ -467,8 +437,6 @@ describe('Codex Limit Reset', () => {
         ),
       )
       assert.equal((await rt.limitResetUse(main, plan.operationId!)).quotaPending, true)
-      // The record says a read after the spend was kept (for an Account that has left the login since, say), while
-      // what is kept for this Account is still from before.
       const [rec] = await listLimitResetRecords(rt.paths.stateDir)
       await writeLimitResetRecord(rt.paths.stateDir, { ...rec!, quotaReadAt: new Date().toISOString() })
       const again = await rt.limitResetUse(main, plan.operationId!)
@@ -486,7 +454,6 @@ describe('Codex Limit Reset', () => {
     ] as const) {
       await withFakeHome(async (h) => {
         await setup(h)
-        // A plan made by the user beforehand does not open the door.
         const user = await runtime(h)
         const made = await user.limitResetPlan(await user.resolve('codex:main'))
         const rt = await runtime(h, env)
@@ -530,7 +497,6 @@ describe('Codex Limit Reset', () => {
       const rt = await runtime(h)
       const [main, other] = [await rt.resolve('codex:main'), await rt.resolve('codex:other')]
       await rt.refreshQuota()
-      // The chain left codex:main because its 5-hour window was full; that window resets in two hours.
       const hop = {
         ref: 'codex:main',
         startedAt: new Date(Date.now() - 600_000).toISOString(),
@@ -641,7 +607,6 @@ describe('Panel: using a Limit Reset', () => {
         assert.equal(plan.canUse, true)
         assert.deepEqual(plan.sameLogin, ['codex:work'])
         assert.deepEqual(await consumes(h), [])
-        // `confirm` without the operation it confirms is a malformed request, not a spend.
         assert.equal((await post({ account: 'codex:main', confirm: true })).status, 400)
         assert.deepEqual(await consumes(h), [])
         await setMode(h, 'lost')
@@ -650,7 +615,6 @@ describe('Panel: using a Limit Reset', () => {
         assert.equal(lost.body.code, 'outcome-unknown')
         assert.equal(lost.body.operationId, plan.operationId)
         assert.equal(String(lost.body.error).includes(SECRET), false)
-        // "Check again": the same operation, the same key, no second spend.
         await setMode(h, 'reset')
         const again = await post({ account: 'codex:main', confirm: true, operationId: plan.operationId })
         assert.equal(again.status, 200)

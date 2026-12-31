@@ -1,4 +1,3 @@
-// The handoff hook (spec §3.17): when it speaks to the model, when it marks a run ready, and that it never fails.
 import assert from 'node:assert/strict'
 import { readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -91,7 +90,6 @@ describe('handoff hook', () => {
           await pressure(env, 99)
           assert.deepEqual(await call(env, 'PostToolUse', { agent_id: 'a1', session_id: 's1' }), {})
           assert.equal(await readJsonFile(join(dir, FILES.run('r1'))), null)
-          // The main conversation still gets it at its next tool call.
           const out = (await call(env, 'PostToolUse')).output as {
             hookSpecificOutput: { additionalContext: string }
           }
@@ -208,7 +206,6 @@ describe('handoff hook', () => {
   it('adaptive: a window of light turns hands over later than threshold, a heavy turn earlier', async () => {
     await withFakeHome(async (h) => {
       const { env } = await setup(h, { adaptive: true })
-      // Turns of 1–2 points: the level is 100 − 1.5 × 2 = 97.
       await pressure(env, 90)
       await call(env, 'PostToolUse')
       await pressure(env, 92)
@@ -225,7 +222,6 @@ describe('handoff hook', () => {
     })
     await withFakeHome(async (h) => {
       const { env } = await setup(h, { adaptive: true })
-      // One turn of 8 points: the level is 100 − 12 = 88, so a turn that ends at 88 is told to finish.
       await pressure(env, 80)
       await call(env, 'PostToolUse')
       await pressure(env, 88)
@@ -334,7 +330,6 @@ describe('handoff hook', () => {
           assert.ok(seq.includes('\u001b]777;notify;sideby;'))
           assert.ok(seq.endsWith('! sideby handoff ready\u0007'))
           assert.equal((await readJsonFile<{ trigger: string }>(join(dir, FILES.ready)))?.trigger, 'limit')
-          // A plan that moves on needs no notice: sideby hands over itself.
           const other = await setup(h, { decision: 'pick', runId: 'r1' })
           await writeFile(join(other.dir, FILES.ready), '')
           assert.deepEqual(await call(other.env, 'StopFailure', { error: 'rate_limit' }), {})
@@ -368,7 +363,6 @@ describe('handoff hook IdleWatch', () => {
   const BUSY = {
     background_tasks: [{ id: 't1', type: 'local_agent', status: 'running', description: 'tests' }],
   }
-  // No real waiting: each sleep moves the clock 15 s on.
   const fake = (opts: { parentGone?: () => boolean; onSleep?: (n: number) => Promise<void> } = {}) => {
     let t = NOW.getTime()
     let n = 0
@@ -409,7 +403,6 @@ describe('handoff hook IdleWatch', () => {
           const { env, dir } = await setup(h, { decision })
           await pressure(env, 99)
           const r = await watch(env, BUSY, fake({ parentGone: () => false }), 'claude')
-          // It watches until time runs out (the clock moves 15 s per reading), never waking.
           assert.deepEqual(r, { exit: 0 })
           assert.equal((await readJsonFile<RunState>(join(dir, FILES.run('r1'))))?.thresholdSentAt, undefined)
         }
@@ -440,7 +433,6 @@ describe('handoff hook IdleWatch', () => {
 
           assert.deepEqual(await watch(env, BUSY, fake({ parentGone: () => true })), { exit: 0 })
           assert.equal(await readJsonFile(join(dir, FILES.run('r1'))), null)
-          // Another Family, or outside a run: nothing at all.
           assert.deepEqual(await watch(env, BUSY, fake(), 'codex'), { exit: 0 })
           assert.deepEqual(await watch({ ...env, SIDEBY_HANDOFF_RUN: undefined }, BUSY), { exit: 0 })
         })
@@ -512,9 +504,7 @@ describe('handoff hook with Progress Reminders', () => {
   const BUSY = {
     background_tasks: [{ id: 't1', type: 'subagent', status: 'running', description: 'tests' }],
   }
-  /** The wake-up of a reminder, as Claude Code 2.1.325 hands it to `UserPromptSubmit`. */
   const WAKE = `<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>\n<system-reminder>\nStop hook blocking error from command "Stop": ${PROGRESS_MARK} you are waiting on background work (1 task: subagent "tests"), since 11:40, 10 minutes as of this reminder.\n\n</system-reminder>`
-  /** The progress hook notes each prompt (its `UserPromptSubmit` entry runs in the background). */
   const prompt = async (env: Env, promptId: string, text: string) => {
     const code = await runProgressHook(
       ['claude', 'UserPromptSubmit'],
@@ -529,7 +519,6 @@ describe('handoff hook with Progress Reminders', () => {
   const progressOn = (h: FakeHome) =>
     h.write('.config/sideby/config.json', JSON.stringify({ progress: { every: 10 } }))
 
-  /** One wait on background work: a turn at 84%, the wait (with or without reminders), and the notification's turn. */
   async function wait(h: FakeHome, reminders: boolean, wake = WAKE): Promise<RunState> {
     await progressOn(h)
     const { env, dir } = await setup(h, { adaptive: true })
@@ -562,7 +551,6 @@ describe('handoff hook with Progress Reminders', () => {
         await withFakeHome(async (h) => {
           withReminders = await wait(h, true)
         })
-        // The wait counts as one turn of 6 points, after the first of 4.
         assert.deepEqual(without?.turnUse, { '5h': [4, 6] })
         assert.deepEqual(withReminders?.turnUse, without?.turnUse)
         assert.deepEqual(withReminders?.turnMark, without?.turnMark)
@@ -571,7 +559,6 @@ describe('handoff hook with Progress Reminders', () => {
     await inCase(
       'a reminder Network Guard held and handed over later does not count as a turn either',
       async () => {
-        // `Held`'s wake-up, with the reminder's wake-up between its tags (network/hook.ts).
         const held = `<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>\n<system-reminder>\nStop hook blocking error from command "UserPromptSubmit": sideby's Network Guard held back a message Claude Code made itself. The message as it was:\n<sideby-held-message>\n${WAKE}\n</sideby-held-message>\n</system-reminder>`
         let without: RunState | undefined
         let withHeld: RunState | undefined
@@ -593,7 +580,6 @@ describe('handoff hook with Progress Reminders', () => {
         await call(env, 'PostToolUse')
         await prompt(env, 'p-wake', WAKE)
         await pressure(env, 83)
-        // The Stop carries another prompt's id (the record was for the wake-up, this turn is a typed one).
         await stop(env, 'p-typed')
         const st = await readJsonFile<RunState>(join(dir, FILES.run('r1')))
         assert.deepEqual(st?.turnUse, { '5h': [3] })
@@ -626,7 +612,6 @@ describe('handoff hook with Progress Reminders', () => {
           await progressOn(h)
           const { env, dir } = await setup(h)
           await pressure(env, 96)
-          // IdleWatch reached the level while the reminder's turn ran: it marked the threshold and woke the session.
           const marked = {
             thresholdSentAt: NOW.toISOString(),
             thresholdWindow: { label: '5h', usedPercent: 96, resetsAt: '2026-10-09T15:00:00Z' },
@@ -637,12 +622,10 @@ describe('handoff hook with Progress Reminders', () => {
           assert.equal(held.decision, 'block')
           assert.match(held.reason, /before you stop, update the handoff brief/)
           assert.equal(await readJsonFile<ReadyFile>(join(dir, FILES.ready)), null)
-          // The held turn goes on and ends: it hands over, once.
           assert.deepEqual(await stop(env, 'p-wake', true), {})
           assert.equal((await readJsonFile<ReadyFile>(join(dir, FILES.ready)))?.trigger, 'threshold')
         })
         await withFakeHome(async (h) => {
-          // Without a reminder, IdleWatch's own wake-up turn hands over at its own Stop.
           await progressOn(h)
           const { env, dir } = await setup(h)
           await pressure(env, 96)

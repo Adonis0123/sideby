@@ -1,13 +1,8 @@
-// The Project of a Session (spec §3.33): the git repository its working directory is in. A worktree's `.git` is a
-// file naming `<main>/.git/worktrees/<name>`, so worktrees fold into their main repository. A folder that is gone
-// keeps the root known for it, else the repository it was in.
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 
 export interface Project {
-  /** The repository root, or the working directory outside a repository. */
   path: string
-  /** True when the working directory no longer exists. */
   gone: boolean
 }
 
@@ -25,7 +20,6 @@ function kindSync(p: string): PathKind {
   }
 }
 
-/** The main repository a worktree's `.git` file points into, when it has the usual `.git/worktrees/<name>` form. */
 function worktreeMainSync(gitFile: string): string | undefined {
   try {
     const text = readFileSync(gitFile, 'utf8')
@@ -39,7 +33,6 @@ function worktreeMainSync(gitFile: string): string | undefined {
   }
 }
 
-/** Resolves Projects, remembering each working directory for the life of this object. */
 export class ProjectResolver {
   #memo = new Map<string, Promise<Project>>()
   #kinds = new Map<string, PathKind>()
@@ -48,15 +41,14 @@ export class ProjectResolver {
   #siblings = new Map<string, string | undefined>()
 
   /**
-   * A working directory that is gone keeps the root known for it. Else it counts as the repository whose worktrees are
-   * the only checkouts beside it (`<worktrees>/<repo>/<task>`, ADR-0131), else as the one its nearest folder that is
-   * still there lies in (a removed worktree under `<repo>/.worktrees/`, ADR-0078), else as itself.
+   * A removed worktree counts as its repository, found by the checkouts beside it (`<worktrees>/<repo>/<task>`,
+   * ADR-0131) or the nearest folder still there (`<repo>/.worktrees/`, ADR-0078).
    */
   resolve(cwd: string | undefined, hostRoot?: string): Promise<Project> {
     const key = `${cwd ?? ''}\0${hostRoot ?? ''}`
     let p = this.#memo.get(key)
     if (!p) {
-      // WHY: memoize stat/git-root lookups across sibling directories and resolve synchronously without threadpool dispatch overhead.
+      // WHY: synchronous on purpose: many small stats cost more in the threadpool than on this thread.
       p = Promise.resolve(this.#find(cwd, hostRoot))
       this.#memo.set(key, p)
     }
@@ -116,9 +108,7 @@ export class ProjectResolver {
     if (!cwd || !isAbsolute(cwd)) return { path: hostRoot ?? cwd ?? '', gone: false }
     if (this.#kind(cwd) !== 'dir') {
       const resolvedCwd = resolve(cwd)
-      // resolve() drops a trailing separator (Grok records `<repo>/`), so it groups with the live folder's Project.
       const root = hostRoot && isAbsolute(hostRoot) ? resolve(hostRoot) : resolvedCwd
-      // WHY: when root is the missing cwd itself, `<root>/.git` cannot exist; skip redundant stat.
       const gitPath = join(root, '.git')
       const main =
         root !== resolvedCwd && this.#kind(gitPath) === 'file' ? this.#worktreeMain(gitPath) : undefined
@@ -135,11 +125,9 @@ export class ProjectResolver {
   }
 }
 
-/** Of these Projects, those whose folder is still there. */
 export const livingProjects = (paths: Iterable<string>): Set<string> =>
   new Set([...new Set(paths)].filter((p) => p && kindSync(p) === 'dir'))
 
-/** A short name for a Project: its folder name, with as many parent folders as it takes to tell it from another Project of the same name. */
 export function projectNames(paths: Iterable<string>): Map<string, string> {
   const byBase = new Map<string, string[]>()
   for (const p of new Set(paths)) {
@@ -154,7 +142,6 @@ export function projectNames(paths: Iterable<string>): Map<string, string> {
     }
     const parts = list.map((p) => p.split(/[\\/]+/).filter(Boolean))
     const tail = (seg: string[], n: number) => seg.slice(-n).join('/')
-    // How many of these Projects end with each tail of `n` folders, counted once per `n`.
     const tails = new Map<number, Map<string, number>>()
     const shared = (seg: string[], n: number): boolean => {
       let count = tails.get(n)
@@ -175,11 +162,6 @@ export function projectNames(paths: Iterable<string>): Map<string, string> {
   return out
 }
 
-/**
- * The Projects a name given to `--project` may mean: the one whose shown name it is, else every Project whose path
- * ends with it. A shown name is unique, so it wins over a path tail it shares with a longer path (`a/app` for
- * `/a/app` beside `/x/a/app`).
- */
 export function projectsNamed(names: ReadonlyMap<string, string>, p: string): string[] {
   const all = [...names.keys()]
   const named = all.filter((x) => names.get(x) === p)
@@ -187,18 +169,16 @@ export function projectsNamed(names: ReadonlyMap<string, string>, p: string): st
   return all.filter((x) => names.get(x) === p || x.endsWith(`/${p}`))
 }
 
-/** The folder name of the Orca bot a working directory belongs to: `~/.orca/bots/<folder>` (ADR-0130). */
 export const orcaBotOf = (cwd: string | undefined): string | undefined =>
   /[\\/]\.orca[\\/]bots[\\/]([^\\/]+)/.exec(cwd ?? '')?.[1]
 
-/** ADR-0154: `projectName` is unique among the folders asked about together; `bot` is an Orca bot's folder name. */
+/** ADR-0154: `projectName` is unique only among the folders asked about together. */
 export interface ProjectOf {
   project: string
   projectName: string
   bot?: string
 }
 
-/** ADR-0154: the Project of each folder, named together, so every list that groups by Project says the same. */
 export async function projectsOf(
   folders: Iterable<string>,
   resolver = new ProjectResolver(),
@@ -214,7 +194,6 @@ export async function projectsOf(
   )
 }
 
-/** ADR-0154: `sessions` with the Project each works in; one without a working directory is left as it is. */
 export async function withProjects<T extends { cwd?: string }>(
   sessions: readonly T[],
 ): Promise<(T & Partial<ProjectOf>)[]> {

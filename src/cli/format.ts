@@ -16,7 +16,6 @@ export const c = {
 
 const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g')
 
-/** Whether a code point takes two terminal columns (East Asian Wide and Fullwidth, and emoji). */
 function isWide(cp: number): boolean {
   return (
     (cp >= 0x1100 && cp <= 0x115f) ||
@@ -43,7 +42,6 @@ function displayWidth(s: string): number {
   return w
 }
 
-/** `s` cut to at most `max` columns, ending in `…` when cut. */
 export function truncate(s: string, max: number): string {
   if (displayWidth(s) <= max) return s
   let out = ''
@@ -91,8 +89,6 @@ export function clock(iso: string, now: Date): string {
 }
 
 function windowText(w: QuotaWindow, now: Date): string {
-  // A window that covers only some models goes by their name (spec §3.26), with its length, since one group may have
-  // a 5-hour and a weekly limit (Antigravity CLI).
   const label = w.name ? `${w.name} ${w.label}` : w.label
   const resetAt = Date.parse(w.resetsAt)
   if (Number.isFinite(resetAt) && resetAt > 0 && resetAt <= now.getTime()) return `${label} reset`
@@ -112,7 +108,6 @@ export const QUOTA_REASON: Record<string, string> = {
   'fetch-failed': 'could not get it',
 }
 
-/** `1 reset available`, with when the next one expires where the Host told (ADR-0072); empty for none. */
 export function limitResetsText(q: QuotaResult, now: Date): string {
   const r = q.status === 'ok' ? q.limitResets : undefined
   if (!r || r.available < 1) return ''
@@ -120,12 +115,6 @@ export function limitResetsText(q: QuotaResult, now: Date): string {
   return `${r.available} ${r.available === 1 ? 'reset' : 'resets'} available${expires}`
 }
 
-/**
- * One Account's Quota as a line. A window read at another time than the rest says so after its numbers, and numbers
- * that count as old by the shared rule (`quotaAge`, ADR-0073) say so after the read time. `lastUseAt` is the newest
- * use of the login on this computer; `resets: false` leaves the Limit Resets out (another row of the same login
- * says them).
- */
 export function quotaText(
   q: QuotaResult,
   now: Date,
@@ -168,7 +157,6 @@ const TUNING_REASON: Record<Exclude<TuningReason, 'suggested'>, string> = {
   'observe-only': 'observation only (no public default for this host)',
 }
 
-/** One line per model of a tuning result, or the reason there is none. */
 export function tuningLines(t: TuningResult): string[] {
   if (t.status === 'unavailable')
     return [t.reason === 'no-source' ? 'no public source for this host' : (t.detail ?? t.reason)]

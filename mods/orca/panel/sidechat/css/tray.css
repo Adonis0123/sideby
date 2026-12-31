@@ -1,0 +1,358 @@
+/* WHY: as in Orca Chat a low panel takes room from the question first, then from what stands above it. Each scrolls in
+   its own place, and the buttons under them stay in sight. */
+.c-foot {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 8px var(--c-gutter) 16px;
+  overflow: hidden auto;
+}
+
+.c-composer {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.c-over,
+.c-quotes,
+.c-files {
+  min-height: 0;
+  overflow: hidden auto;
+  scrollbar-width: thin;
+}
+
+.c-over:has(.c-give-text) {
+  min-height: 48px;
+}
+
+.c-vendor {
+  margin: 0 4px 6px;
+}
+
+.c-vendor[hidden] {
+  display: none;
+}
+
+.c-read > .c-note {
+  margin: 2px 0 0;
+  padding: 0 6px 4px;
+  min-height: calc(4.35em + 4px);
+}
+
+.c-quotes {
+  display: grid;
+  gap: 4px;
+  min-height: var(--c-quotes-min);
+}
+
+/* WHY: an empty one has no height but still stands there, so the last line in it folds away instead of vanishing. */
+.c-quotes:not(:empty),
+.c-files:not(:empty) {
+  padding: 6px 4px 8px;
+}
+
+/* WHY: what scrolls is cut at its padding, and a remove button stands 10px out of its file. */
+.c-files:not(:empty) {
+  min-height: var(--c-files-min);
+  margin: -4px -6px 0 0;
+  padding: 10px 10px 8px 4px;
+}
+
+/* WHY: the gap under the box is part of its height, so a height that moves never drops or adds it in one step. */
+.c-vendor-box,
+.c-give-box {
+  display: flow-root;
+}
+
+.c-give-box:empty {
+  display: none;
+}
+
+.c-say:not(:empty) {
+  padding: 0 4px 6px;
+}
+
+.c-say > .c-note {
+  margin: 0;
+}
+
+.c-blind {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--sb-warn);
+}
+
+.c-blind > .btn {
+  flex-shrink: 0;
+}
+
+.c-files > .c-note {
+  margin: 0 3px;
+}
+
+.c-file-row + .c-note {
+  margin-top: 4px;
+}
+
+.c-file-row,
+.c-sent {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* WHY: a remove button stands 10px out of its file, so rows closer than that would share a place to press. */
+.c-file-row {
+  flex-wrap: wrap;
+  row-gap: 10px;
+}
+
+.c-sent {
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.c-file {
+  position: relative;
+  flex: 0 1 auto;
+  min-width: 56px;
+  max-width: 176px;
+  height: 56px;
+  border: 1px solid var(--sb-border);
+  border-radius: var(--c-r-md);
+  background: color-mix(in srgb, var(--c-accent) 40%, transparent);
+}
+
+.c-file-row > .c-file {
+  max-width: min(176px, calc(50% - 4px));
+}
+
+.c-file.own {
+  animation: c-file-in 140ms var(--sb-ease);
+}
+
+@keyframes c-file-in {
+  from {
+    opacity: 0;
+    scale: 0.92;
+  }
+}
+
+.c-file-img {
+  display: block;
+  width: 54px;
+  height: 54px;
+  border-radius: 7px;
+  object-fit: cover;
+  animation: c-file-in 140ms var(--sb-ease);
+}
+
+.c-sent > .c-file {
+  min-width: 80px;
+  height: 80px;
+}
+
+.c-sent > .c-file:has(> .c-file-name) {
+  height: 40px;
+}
+
+.c-sent .c-file-img {
+  width: 78px;
+  height: 78px;
+}
+
+.c-file-name {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 100%;
+  padding: 0 10px;
+  font-size: var(--c-xs);
+  color: var(--c-fg);
+}
+
+.c-file-name > :is(svg) {
+  flex-shrink: 0;
+}
+
+.c-file-name > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.c-file.busy > :is(.c-file-img, .c-file-name) {
+  opacity: 0.55;
+}
+
+.c-file-part {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  left: 4px;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--sb-border-strong);
+}
+
+.c-file-part > span {
+  display: block;
+  height: 100%;
+  background: var(--sb-brand-text);
+  transition: width 120ms linear;
+}
+
+/* WHY: the button is bigger than its mark, so it is hit on a small picture without covering it. */
+.c-file-x {
+  position: absolute;
+  top: -10px;
+  right: -10px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--c-faint);
+  cursor: pointer;
+}
+
+.c-file-x::before {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border: 1px solid var(--sb-border);
+  border-radius: 50%;
+  background: var(--c-canvas);
+}
+
+.c-file-x:hover::before {
+  background: var(--c-accent);
+}
+
+.c-file-x > :is(svg) {
+  position: relative;
+}
+
+.c-drop {
+  position: absolute;
+  z-index: 40;
+  inset: 6px;
+  display: grid;
+  place-items: center;
+  border: 2px dashed var(--sb-brand-text);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--sb-chrome) 88%, transparent);
+  font-size: 13px;
+  font-weight: 600;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity 120ms var(--sb-ease),
+    visibility 120ms;
+}
+
+.c-drop > span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sb-side.dropping > .c-drop {
+  opacity: 1;
+  visibility: visible;
+}
+
+.c-quotes > .c-note {
+  margin: 0 3px;
+}
+
+.c-quote {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 24px;
+  padding-left: 8px;
+  border-left: 2px solid var(--sb-brand-text);
+  border-radius: 2px 6px 6px 2px;
+  background: var(--sb-muted);
+  font-size: 11.5px;
+}
+
+.c-quote-x {
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--sb-muted-fg);
+  cursor: pointer;
+}
+
+.c-quote-x:hover {
+  background: var(--sb-hover);
+  color: var(--sb-fg);
+}
+
+.c-quoted {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  margin-bottom: 6px;
+  padding-left: 7px;
+  overflow: hidden;
+  border-left: 2px solid var(--sb-border-strong);
+  font-size: 11.5px;
+  color: var(--sb-muted-fg);
+}
+
+::highlight(sc-quote) {
+  background-color: color-mix(in srgb, var(--sb-brand-text) 26%, transparent);
+}
+
+.c-by,
+.c-line,
+.c-tail,
+.reader-msgs .msg-who,
+.reader-msgs .tools-fold,
+.reader-msgs :is(button) {
+  user-select: none;
+}
+
+.c-offer-bar {
+  position: absolute;
+  z-index: 6;
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--sb-border);
+  border-radius: 9px;
+  background: var(--sb-elevated);
+  box-shadow: var(--sb-shadow, 0 6px 18px rgb(0 0 0 / 18%));
+  white-space: nowrap;
+  user-select: none;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity 120ms var(--sb-ease),
+    visibility 120ms;
+}
+
+.c-offer-bar.on {
+  opacity: 1;
+  visibility: visible;
+}

@@ -1,0 +1,332 @@
+.c-bar {
+  flex-shrink: 0;
+  height: 32px;
+  padding: 4px 8px 0;
+}
+
+.c-subject {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  height: 26px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--c-r-md);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.c-subject:hover,
+.c-subject[aria-expanded="true"] {
+  background: var(--c-tab-hover);
+}
+
+.c-subject-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--c-xs);
+  font-weight: 500;
+}
+
+.c-subject-acct {
+  flex: 0 100 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--sb-muted-fg);
+}
+
+.c-state {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--sb-muted-fg);
+}
+
+.c-state.kept {
+  min-width: 62px;
+  justify-content: flex-end;
+  transition: opacity 150ms var(--c-ease);
+}
+
+.c-state.none {
+  opacity: 0;
+}
+
+.c-state.warn {
+  color: var(--sb-warn);
+}
+
+.c-chev {
+  flex-shrink: 0;
+  display: inline-flex;
+  color: var(--sb-subtle-fg);
+}
+
+.c-subject > .c-subject-acct + .c-chev {
+  margin-left: auto;
+}
+
+@container panel (max-width: 419px) {
+  .c-subject-acct {
+    display: none;
+  }
+}
+
+/* WHY: this narrow only the dot stands for the word. */
+@container panel (max-width: 262px) {
+  .c-state.kept {
+    min-width: 11px;
+  }
+}
+
+.c-offer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 8px 6px;
+  padding: 5px 6px 5px 10px;
+  border-radius: 8px;
+  background: var(--sb-brand-soft);
+  font-size: 11.5px;
+}
+
+.c-offer-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@container panel (max-width: 339px) {
+  .c-offer {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    padding-block: 7px 6px;
+  }
+
+  .c-offer-text {
+    flex-basis: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
+.c-count {
+  max-width: 32px;
+  min-width: 13px;
+  margin-left: 3px;
+  padding: 0 3px;
+  overflow: hidden;
+  border-radius: 7px;
+  background: var(--sb-brand-soft-strong);
+  color: var(--sb-fg);
+  font-size: 9.5px;
+  line-height: 13px;
+  text-align: center;
+  transition:
+    max-width 160ms var(--sb-ease),
+    min-width 160ms var(--sb-ease),
+    margin-left 160ms var(--sb-ease),
+    padding 160ms var(--sb-ease),
+    opacity 160ms var(--sb-ease);
+}
+
+.c-count[hidden] {
+  display: block;
+  max-width: 0;
+  min-width: 0;
+  margin-left: 0;
+  padding: 0;
+  opacity: 0;
+}
+
+.c-strip {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 36px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--sb-border);
+}
+
+.c-gap {
+  flex: 1;
+}
+
+.c-tabs {
+  position: relative;
+  display: flex;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.c-tabs.more-left {
+  mask-image: linear-gradient(to right, transparent, black var(--c-left, 18px));
+}
+
+.c-tabs.more-right {
+  mask-image: linear-gradient(to left, transparent, black var(--c-right, 18px));
+}
+
+.c-tabs.more-left.more-right {
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    black var(--c-left, 18px) calc(100% - var(--c-right, 18px)),
+    transparent
+  );
+}
+
+.c-tab {
+  position: relative;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  height: 26px;
+  min-width: 0;
+  max-width: 148px;
+  interpolate-size: allow-keywords;
+  border-radius: var(--c-r-md);
+  color: var(--sb-muted-fg);
+  transition: background-color 120ms var(--sb-ease);
+  animation: c-tab-in 160ms var(--sb-ease);
+}
+
+@keyframes c-tab-in {
+  from {
+    width: 28px;
+    opacity: 0.5;
+  }
+}
+
+.c-tab:hover {
+  background: var(--c-tab-hover);
+  color: var(--c-text);
+}
+
+.c-tab.on {
+  background: var(--c-tab-on);
+  color: var(--c-text);
+}
+
+.c-tab-go {
+  min-width: 0;
+  height: 100%;
+  padding: 0 24px 0 8px;
+  overflow: hidden;
+  border: none;
+  border-radius: var(--c-r-md);
+  background: transparent;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--c-xs);
+  cursor: pointer;
+}
+
+.c-tab.alone .c-tab-go {
+  padding-right: 8px;
+}
+
+.c-tab-end {
+  position: absolute;
+  right: 4px;
+  width: 16px;
+  height: 16px;
+  display: grid;
+  place-items: center;
+}
+
+.c-tab-end > * {
+  grid-area: 1 / 1;
+}
+
+.c-tab-x {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--sb-muted-fg);
+  opacity: 0;
+  cursor: pointer;
+}
+
+.c-tab-x:hover {
+  background: var(--sb-active);
+  color: var(--sb-fg);
+}
+
+.c-tab-x:focus-visible,
+.c-tab:hover .c-tab-x,
+.c-tab.on .c-tab-x:only-child {
+  opacity: 1;
+}
+
+.c-tab.alone .c-tab-x:only-child {
+  display: none;
+}
+
+.c-strip .ic-btn {
+  border-radius: var(--c-r-md);
+}
+
+/* WHY: beside the clock, never on it: the button takes the room the number needs. */
+.c-strip .ic-btn:has(> .c-count) {
+  width: auto;
+  min-width: 26px;
+  padding: 0 6px;
+}
+
+.c-spin {
+  width: 12px;
+  height: 12px;
+  border: 1.5px solid var(--sb-border-strong);
+  border-top-color: var(--sb-brand-text);
+  border-radius: 50%;
+  animation: sbSpin 800ms linear infinite;
+}
+
+.c-fresh {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--sb-brand-text);
+}
+
+/* ADR-0163: an answer that waits for the user; also the number of a list whose tab has no room. */
+.c-needs {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--sb-warn-dot);
+  box-shadow: 0 0 0 2px var(--sb-warn-bg);
+}
+
+.c-count.needs {
+  background: var(--sb-warn-bg);
+  color: var(--sb-warn);
+}
+
+.c-tab:hover .c-needs,
+.c-tab:hover .c-spin,
+.c-tab:hover .c-fresh {
+  visibility: hidden;
+}

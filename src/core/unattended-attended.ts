@@ -1,13 +1,6 @@
-// Attended Sessions (spec §3.37 "有人在的会话", ADR-0075, ADR-0094): a Claude session someone typed into within the last
-// 30 minutes asks as usual while Unattended Mode stays on for every other session, unless confirmed local screen lock
-// suspends it (resuming remaining time on unlock). A leaf module (Node built-ins and leaf modules only):
-// `unattended-hook` and `progress-hook` import it.
-//
-// Only `unattended-hook`'s background `UserPromptSubmit` entry writes a record, and only after the session's own
-// transcript (`ownTranscript`) said the prompt was typed by a person (`promptOrigin`). One file per session under `<state>/unattended/attended/`,
-// named by a hash of the session id; every level must be a real folder of the user that nobody else can write to
-// (`ownedFolder`, as for Pending Decisions). Nothing of the prompt is kept. A record is read and written back under a lock
-// of its own (`<hash>.lock` beside it), so a told mark never puts back an older `at` a prompt has just renewed.
+// WHY: ADR-0075. Hooks import this, so it uses only Node built-ins and leaf modules. A record is written only
+// after the session's own transcript said a person typed the prompt; nothing of the prompt is kept. Reads and
+// writes share its lock, so a told mark never puts back an older `at` that a prompt has just renewed.
 import { type FileHandle, readdir, realpath, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join } from 'node:path'
@@ -31,55 +24,38 @@ import {
   unattendedState,
 } from './unattended-state.ts'
 
-/** How long a session counts as attended after each prompt someone typed into it. */
 export const ATTENDED_MS = 30 * 60_000
-/** The `timeout` of the hook entry: the longest wait for the transcript (`ORIGIN_WAIT_MS`) with room to spare. */
 export const ATTENDED_HOOK_TIMEOUT_S = 30
-/** How long the hook waits for Claude Code to write the prompt into the transcript (70–180 ms with Claude Code 2.1.325). */
 export const ORIGIN_WAIT_MS = 10_000
 const ORIGIN_POLL_MS = 50
-/**
- * How far before the transcript's end at the start the prompt's line is looked for (a queued prompt is written early).
- * Reading starts at the beginning of the line that holds this point, so a line longer than it (a prompt with a
- * picture) is read whole.
- */
 const ORIGIN_BACK_BYTES = 256 * 1024
-/** The most of a transcript read while waiting, and the longest line held: past either, the prompt does not count. */
 const ORIGIN_READ_MAX = 32 * 1024 * 1024
 const LINE_MAX = 8 * 1024 * 1024
-/** A record that ran out more than this long ago is removed. */
 const KEEP_EXPIRED_MS = 60 * 60_000
 
 const PARTS = ['unattended', 'attended'] as const
 
-/** One Attended Session as kept on disk. */
 export interface AttendedRecord {
   sessionId: string
   family: string
   account?: string
   cwd?: string
-  /** The last prompt someone typed. */
   at: string
-  /** When this stretch of being attended began: `at` of the first prompt after the last one ran out. */
   since: string
-  /** When the user was told in the session, during this stretch. */
   toldAt?: string
 }
 
-/** An Attended Session as `sideby unattended --json` and the Panel show it. */
 export interface AttendedSession {
   sessionId: string
   family: string
   account?: string
   cwd?: string
   since: string
-  /** When it stops counting as attended unless someone types again. */
   until: string
 }
 
 const fileName = (sessionId: string) => `${sha256(sessionId).slice(0, 32)}.json`
 const lockName = (sessionId: string) => `${sha256(sessionId).slice(0, 32)}.lock`
-/** One session's record is read and written back by one caller at a time; a holder that died frees it after `staleMs`. */
 const LOCK = { staleMs: 15_000, beatMs: 5_000 }
 const LOCK_WAIT = { timeoutMs: 5_000, pollMs: 25 }
 const iso = (ms: number) => new Date(ms).toISOString()
@@ -112,13 +88,8 @@ function parse(text: string | undefined): AttendedRecord | undefined {
   }
 }
 
-/** When the record stops counting, in ms; it counts while this is later than now. */
 export const attendedEnd = (r: AttendedRecord): number => Date.parse(r.at) + ATTENDED_MS
 
-/**
- * The session's record while it still counts at `now`; undefined otherwise, when the folder is not safe, or when
- * confirmed local screen lock suspends Attended Sessions (`opts.locked === true`, ADR-0094).
- */
 export async function readAttended(
   stateDir: string,
   sessionId: string,
@@ -133,12 +104,6 @@ export async function readAttended(
   return r && r.sessionId === sessionId && Date.parse(r.at) <= t && t < attendedEnd(r) ? r : undefined
 }
 
-/**
- * Notes a prompt someone typed into the session at `at`: it counts as attended for `ATTENDED_MS` from then. A stretch
- * that was still running goes on (its `since` and `toldAt` are kept); otherwise a new one starts. A prompt no later than
- * the one already noted changes nothing. Removes records that ran out over an hour ago. Throws when the folder is not
- * safe to use, or when the session's record stays locked for 5 seconds.
- */
 export async function markAttended(
   stateDir: string,
   who: { sessionId: string; family: string; account?: string; cwd?: string },
@@ -153,8 +118,6 @@ export async function markAttended(
   let record: AttendedRecord
   try {
     const old = parse(await readSmallFile(file, 8192))
-    // A prompt no later than the one already noted (an old prompt's id handed in again, or two hooks out of order)
-    // changes nothing.
     if (old && old.sessionId === who.sessionId && t <= Date.parse(old.at) && t < attendedEnd(old)) return old
     const running = old && old.sessionId === who.sessionId && t < attendedEnd(old) && Date.parse(old.at) <= t
     record = {
@@ -174,10 +137,6 @@ export async function markAttended(
   return record
 }
 
-/**
- * Notes that the user was told in the session during the stretch that began at `since`. Best effort: a record that
- * stays locked is left as it is. `beforeWrite` runs between the read and the write (for tests).
- */
 export async function markTold(
   stateDir: string,
   sessionId: string,
@@ -202,11 +161,6 @@ export async function markTold(
   }
 }
 
-/**
- * Removes records that ran out over an hour ago, or cannot be read. Each one is read again and removed under its
- * session's lock, so a prompt that renews it meanwhile is never lost; a record whose lock is held is left for the next
- * time. `beforeRemove` runs between the first read and taking the lock (for tests).
- */
 async function pruneAttended(
   dir: string,
   t: number,
@@ -218,7 +172,6 @@ async function pruneAttended(
     const file = join(dir, name)
     if (!gone(parse(await readSmallFile(file, 8192)))) continue
     await deps.beforeRemove?.()
-    // The lock beside a record has the record's name (`fileName`, `lockName`).
     const release = await takeFileLock(join(dir, `${name.slice(0, -'.json'.length)}.lock`), LOCK).catch(
       () => null,
     )
@@ -231,11 +184,6 @@ async function pruneAttended(
   }
 }
 
-/**
- * Every session that counts as attended at `now`, latest end first (empty while local screen lock suspends Attended
- * Sessions, `opts.locked === true`, ADR-0094). `prune` also removes long-expired records; `beforeRemove` runs before
- * each removal takes its lock (for tests).
- */
 export async function listAttended(
   stateDir: string,
   now: Date,
@@ -266,12 +214,6 @@ export async function listAttended(
   )
 }
 
-/**
- * Whether `transcript` is the file where Claude Code keeps session `sessionId`'s transcript:
- * `<config dir>/projects/<folder>/<session id>.jsonl`, the config dir being `CLAUDE_CONFIG_DIR` or `~/.claude`, compared
- * after resolving links. A hook input that names any other file is not believed, so a made-up transcript elsewhere marks
- * nothing.
- */
 export async function ownTranscript(
   transcript: string,
   sessionId: string,
@@ -287,24 +229,12 @@ export async function ownTranscript(
   return got !== undefined && got === want
 }
 
-/** What a session's transcript says of one prompt. Its text is only for checking, and is never kept. */
 export interface PromptLine {
-  /** `human` for a prompt a person typed; `other` for anything else that has an origin. */
   origin: 'human' | 'other'
-  /** When Claude Code wrote the line (its `timestamp`, in ms); missing when it is not a time. */
   at?: number
-  /** The prompt as the transcript holds it (a string, or its text blocks joined); missing when it is neither. */
   text?: string
 }
 
-/**
- * The transcript line of prompt `promptId`: Claude Code writes a `user` line with the prompt's `promptId`, its text, a
- * `timestamp` and an `origin` (`human` for a typed prompt; `task-notification`, `peer` for a Message from another
- * process or session; none under `-p`; checked with Claude Code 2.1.325). The line is written shortly after the hook
- * starts, so the transcript is read from the start of the line `ORIGIN_BACK_BYTES` before its end at the start, then every `ORIGIN_POLL_MS` what
- * was added, for at most `ORIGIN_WAIT_MS`. Only lines holding the prompt id are parsed, and of them only `type`,
- * `promptId`, `origin.kind`, `timestamp` and the message's text are looked at. Undefined when it cannot tell.
- */
 export async function promptOrigin(
   transcript: string,
   promptId: string,
@@ -322,7 +252,6 @@ export async function promptOrigin(
     if (opened.ok) {
       const { handle: fh, stat: st } = opened
       try {
-        // A transcript that did not exist yet when the hook started (a new session's first prompt) is read whole.
         if (offset === undefined) offset = await lineStart(fh, Math.max(0, st.size - ORIGIN_BACK_BYTES))
         if (st.size < offset) [offset, rest] = [0, '']
         while (offset < st.size) {
@@ -350,10 +279,6 @@ export async function promptOrigin(
   }
 }
 
-/**
- * Where the line that holds byte `at` starts: just after the last newline before it, looked for at most `LINE_MAX`
- * back. A line longer than that is not held anyway, so `at` itself is kept.
- */
 async function lineStart(fh: FileHandle, at: number): Promise<number> {
   const stop = Math.max(0, at - LINE_MAX)
   let end = at
@@ -402,14 +327,9 @@ function textOf(content: unknown): string | undefined {
   return parts.join('\n')
 }
 
-/**
- * Whether one session is unattended right now (ADR-0058, ADR-0075, ADR-0094): effective Unattended Policy + Desktop
- * Presence authorizes unattended action, and the session has no active (unlocked) Attended Session.
- */
 export async function sessionUnattended(opts: {
   stateDir: string
   configFile: string
-  /** The session was started with `--unattended`. */
   session: boolean
   sessionId?: string
   now: Date

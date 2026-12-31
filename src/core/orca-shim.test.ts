@@ -223,7 +223,7 @@ describe('orca shim, shell routing, and Chat title helpers (ADR-0096)', () => {
               result: {
                 accounts: [{ id: 'secret-id-1' }],
                 activeAccountId: 'secret-id-1',
-                selectedAccountId: null,
+                selectedAccountId: 'secret-id-1',
                 chatAgySignedOut: false,
                 chatUsesAgy: true,
               },
@@ -352,22 +352,28 @@ describe('orca shim, shell routing, and Chat title helpers (ADR-0096)', () => {
         'REAL:1:1:--app_data_dir=antigravity-cli-work -p hi',
       ])
 
-      const conflict = parseOrcaAntigravityInspect(
-        {
-          exitCode: 0,
-          stdout: JSON.stringify({
-            ok: true,
-            result: {
-              accounts: [{ id: 'a1' }],
-              activeAccountId: 'a1',
-              selectedAccountId: null,
-              chatAgySignedOut: false,
-              chatUsesAgy: true,
-            },
-          }),
-        },
-        true,
-      )
+      const inspectWithSelected = (selectedAccountId: string | null) =>
+        parseOrcaAntigravityInspect(
+          {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                accounts: [{ id: 'a1' }],
+                activeAccountId: 'a1',
+                selectedAccountId,
+                chatAgySignedOut: false,
+                chatUsesAgy: true,
+              },
+            }),
+          },
+          true,
+        )
+      const savedOnly = inspectWithSelected(null)
+      assert.equal(savedOnly.managedActive, false)
+      assert.equal(savedOnly.orcaManagedConflict, false)
+      assert.equal(savedOnly.accountsCount, 1)
+      const conflict = inspectWithSelected('a1')
       assert.equal(conflict.orcaManagedConflict, true)
       assert.equal(conflict.managedActive, true)
       assert.equal(conflict.chatAgySignedOut, false)

@@ -128,6 +128,14 @@ These continue the **Invariants** in `AGENTS.md`, and only hold what no check ca
 - Use Orca's own client only for `session.tabs.list`, and change nothing in it. Never read, copy or log Orca's token or the file it is in.
 - Keep `orca-panel.json` at mode 600.
 
+## Orca Chats through `agy-shim`
+
+- Only sideby's own state may refuse a Chat: an unreadable binding, or an Account that is off, gone or signed out (ADR-0166).
+- The relay reads a request's method, id, `sessionId` and `cwd` until the session is accepted, keeps only the handshake lines, and logs none of it.
+- Find the Account of a conversation by file name only. Never open Orca's database or a conversation file.
+- Never guess between two launches that fit a Chat equally well: take neither, and start without the user's dangerous flags if one is an AI Task.
+- Write a binding only after Antigravity accepted the session. Only `sideby orca rebind` replaces one.
+
 ## Messages (`sideby send`)
 
 - Deliver only into a session that already runs, through its Host's own channel or Orca. Never resume, copy or start a session to deliver.
@@ -161,6 +169,11 @@ These continue the **Invariants** in `AGENTS.md`, and only hold what no check ca
 - Run `screencapture` only on the user's click, and write its picture only under `<state>/sidechat/files`.
 - With tools (ADR-0163), sideby itself still writes only under `<state>/sidechat`. What the run changes is what the user asked for.
 - The mode is the strictest one seen since the question was asked, and only a prompt the user typed counts for it. Ask nothing before the Host named a mode sideby knows that is no wider; each turn says it again, and one that names more, or acts first, ends the run.
+- Claude Code opens `@name` in a message by itself, with no yes and no step. Hand the whole prompt of a run with tools over through `claudeTools.prompt`, which leaves no such name in it, and try that again before a Host or a version line gets tools.
+- Without tools the run's folder is `<state>/sidechat/run` and stays empty: Claude Code opens an `@path` that lies in it there too.
+- Of a skill the user chose for a question (ADR-0165) read one file: the `SKILL.md` which that name has in sideby's own list for the session's Account and folder, only where the session's Host offers it to its user, never through a link. The name comes from the caller, never a path. Its text goes into that one prompt, between marks, and is kept nowhere.
+- List the files for an `@` only while the user types one, inside the session's checkout or folder: run no `git`, follow no link, and show nothing hidden, nothing of an Account or of sideby, and no name that says it holds keys. Check the one that is picked again by its real path.
+- A question that was not sent stays in `<state>/sidechat/drafts`, never in Orca's settings or a log.
 - An AI never answers for the user. A question sent without a terminal or with `--json` gets `default` at most, and every ask of its run is refused. `sidechat reply --yes` counts only at a terminal, also with `--json`.
 - A yes counts once, for the run that asked, by the time it was given. The first decision stands, and a reply that cannot be read is not "no reply yet".
 - What cannot be shown whole to the user, or told apart in the answer, is a no. Never pass on a rule the Host suggests, only the call itself.

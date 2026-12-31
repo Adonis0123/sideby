@@ -1,5 +1,3 @@
-// Grok Build's Session History reader (spec §3.33): `summary.json` metadata and `chat_history.jsonl` turns; synthetic
-// user turns, tool results and reasoning stay out; `session_kind` marks Script Sessions.
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { type FakeHome, withFakeHome } from '../../../testing/index.ts'
@@ -67,7 +65,6 @@ async function seed(h: FakeHome) {
       { type: 'assistant', content: 'Report written.' },
     ]),
   )
-  // A folder without a chat file is no Session file.
   await h.write(`${dirOf('/work/bot', 'empty')}/summary.json`, '{}')
 }
 
@@ -144,7 +141,6 @@ describe('grok history reader', () => {
       const sum = parsed.find((x) => x?.sessionId === BOT)
       assert.equal(sum?.title, 'Summary title fallback')
       assert.equal(sum?.titleFrom, 'host')
-      // F09: grokSessionTitle locates summary.json across cwd buckets when Grok ran with `--cwd`.
       const { grokSessionTitle } = await import('./live-sessions.ts')
       assert.deepEqual(await grokSessionTitle(h.path('.grok-lab'), '/other/cwd', SID), {
         title: 'Pinned task',

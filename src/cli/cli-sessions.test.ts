@@ -11,7 +11,6 @@ describe('sideby sessions (spec §3.32)', () => {
   const ID_B = '0799701d-2222-4222-8222-222222222222'
   const PROC_START = 'Tue Oct 20 02:14:43 2026'
 
-  /** A fake `ps` that lists the given processes, and fake clipboards that write what they get to `<bin>/clip.txt`. */
   async function fakeMachine(h: FakeHome, pids: number[], clipboard = true) {
     const lines = pids.map((p) => `${p} 1 ${PROC_START} claude`).join('\n')
     const script = (body: string) => `#!${process.execPath}\n${body}\n`
@@ -189,7 +188,6 @@ describe('sideby sessions (spec §3.32)', () => {
         others: [{ title: 'Review pass', laneTitle: 'sideby link', role: 'review', board: other }],
       })
       assert.equal(list.find((s) => s.sessionId === ID_B)?.run, undefined)
-      // Without the index, nothing changes.
       const plain = await sideby(h, ['sessions'])
       assert.doesNotMatch(plain.out, /RUN|Run:/)
     })
@@ -229,7 +227,6 @@ describe('sideby sessions (spec §3.32)', () => {
     await withFakeHome(async (h) => {
       await claudeSessions(h, false)
       await fakeMachine(h, [4101], false)
-      // Only the fake bin: no pbcopy, wl-copy or xclip anywhere on PATH.
       const env = { PATH: h.bin }
       const r = await sideby(h, ['sessions', 'copy', 'cc002', '--as', 'resume'], env)
       assert.equal(r.code, 0, r.err)
@@ -256,7 +253,6 @@ describe('sideby send and messages (spec §3.32 step 2)', () => {
   const PROC_START = 'Tue Oct 20 02:14:43 2026'
   const script = (body: string) => `#!${process.execPath}\n${body}\n`
 
-  /** cc002 runs one Claude session whose message socket a server in this test serves; grok:main runs one too. */
   async function setUp(h: FakeHome, settings = '{}') {
     const { createServer } = await import('node:net')
     const tmp = join(h.home, '..', 'tmp')
@@ -347,7 +343,6 @@ describe('sideby send and messages (spec §3.32 step 2)', () => {
         const table = await sideby(h, ['messages'])
         assert.match(table.out.split('\n')[0]!, /^SENT\s+TO\s+STATUS\s+ID\s+FROM$/)
         assert.match(table.out, /needs paste/)
-        // Only the newest Message to grok:main is waiting there, so its line is printed once.
         assert.equal(table.out.match(/Paste this line into /g)?.length, 1)
         assert.match(
           table.out,

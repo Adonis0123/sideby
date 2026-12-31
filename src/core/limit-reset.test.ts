@@ -26,14 +26,12 @@ import {
 import { loginComparisonKey } from './same-login.ts'
 
 const NOW = new Date('2026-11-12T12:00:00Z')
-// A login's comparison key (core/same-login.ts), with fake values only.
 const KEY = loginComparisonKey({
   family: 'codex',
   kind: 'subscription',
   identity: { email: 'me@example.com' },
   loginKey: '0123456789abcdef',
 })!
-// chmod 000 does not stop root from reading.
 const root = process.getuid?.() === 0
 const later = (ms: number) => new Date(NOW.getTime() + ms)
 
@@ -61,7 +59,6 @@ describe('Limit Reset operation records', () => {
         'version',
       ])
       assert.deepEqual(await readLimitResetRecord(state, rec.operationId), rec)
-      // No temp file is left beside it.
       assert.deepEqual(await readdir(dir), [`${rec.operationId}.json`])
     })
   })
@@ -84,7 +81,6 @@ describe('Limit Reset operation records', () => {
         (await listLimitResetRecords(state)).map((r) => r.operationId),
         [rec.operationId],
       )
-      // They are not "nothing there" either: an operation file that is no record may hide an unresolved spend.
       const scan = await scanLimitResetRecords(state)
       assert.deepEqual(
         scan.records.map((r) => r.operationId),
@@ -101,7 +97,6 @@ describe('Limit Reset operation records', () => {
     await withFakeHome(async (h) => {
       const state = h.path('.local/state/sideby')
       const dir = limitResetDir(state)
-      // No folder yet: nothing was ever kept.
       assert.deepEqual(await scanLimitResetRecords(state), { records: [], unreadable: [] })
       assert.equal(await readLimitResetRecord(state, 'lr-aaaaaaaa-00000000'), null)
       const open = { ...newLimitResetRecord(['codex:main'], NOW, KEY), state: 'pending' as const }
@@ -123,11 +118,9 @@ describe('Limit Reset operation records', () => {
           return true
         })
       }
-      // Damaged: the file is there, so it is not "no such operation".
       await writeFile(file, good.slice(0, 40))
       assert.deepEqual((await scanLimitResetRecords(state)).unreadable, [file])
       await unreadable(open.operationId)
-      // A record kept under another operation's name is not that operation's record.
       await writeFile(file, await readFile(limitResetFile(state, done.operationId), 'utf8'))
       assert.deepEqual((await scanLimitResetRecords(state)).unreadable, [file])
       await writeFile(file, good)
@@ -141,14 +134,12 @@ describe('Limit Reset operation records', () => {
             [done.operationId],
           )
           await unreadable(open.operationId)
-          // Pruning long after never removes what it could not read.
           await pruneLimitResetRecords(state, later(400 * 24 * 3600_000))
           assert.deepEqual(
             (await readdir(dir)).filter((n) => n.endsWith('.json')),
             [`${open.operationId}.json`],
           )
           await chmod(file, 0o600)
-          // The folder itself cannot be listed: that is not an empty folder.
           await chmod(dir, 0o000)
           assert.deepEqual(await scanLimitResetRecords(state), { records: [], unreadable: [dir] })
           assert.deepEqual(await listLimitResetRecords(state), [])
@@ -158,7 +149,6 @@ describe('Limit Reset operation records', () => {
         }
       }
       assert.deepEqual(await readLimitResetRecord(state, open.operationId), open)
-      // What the user is told: the path and what to do, for a file and for the folder.
       assert.match(unreadableRecordsMessage(state, [file, join(dir, 'x')]), /and 1 more beside it/)
       assert.match(
         unreadableRecordsMessage(state, [file]),
@@ -182,7 +172,6 @@ describe('Limit Reset operation records', () => {
       assert.equal(loginUnchanged(a, KEY), true)
       assert.equal(loginUnchanged(a, other), false, 'the same account name under another login')
       assert.equal(loginUnchanged(a, undefined), false, 'a login that cannot be read now')
-      // Two operations of one login share nothing: the digest cannot be used to group or to look a login up.
       assert.notEqual(a.login!.salt, b.login!.salt)
       assert.notEqual(a.login!.digest, b.login!.digest)
       await writeLimitResetRecord(state, a)
@@ -190,7 +179,6 @@ describe('Limit Reset operation records', () => {
       for (const no of [KEY, '0123456789abcdef', 'me@example.com'])
         assert.equal(text.includes(no), false, `the record holds no ${no}`)
       assert.equal(loginUnchanged((await readLimitResetRecord(state, a.operationId))!, KEY), true)
-      // A record from before the digest was kept, or one whose digest is not one: never shown to be any login.
       const { login: _login, ...old } = a
       assert.equal(loginUnchanged(old, KEY), false)
       await writeFile(
@@ -217,11 +205,9 @@ describe('Limit Reset operation records', () => {
       loginComparisonKey(m('k1')),
       loginComparisonKey(m('k1', 'me@example.com', undefined, 'grok')),
     )
-    // A Family that needs a Login Key has no key without one; a Family that does not goes by its Identity.
     assert.equal(loginComparisonKey(m(undefined)), undefined)
     assert.ok(loginComparisonKey(m(undefined, 'me@example.com', undefined, 'claude')))
     assert.ok(loginComparisonKey(m(undefined, 'me@example.com', undefined, 'demo')), 'a plugin Family too')
-    // Signed out, or an API Account: nothing to compare.
     assert.equal(loginComparisonKey({ family: 'claude', kind: 'subscription' }), undefined)
     assert.equal(loginComparisonKey({ ...m('k1'), kind: 'api' }), undefined)
   })
@@ -240,7 +226,6 @@ describe('Limit Reset operation records', () => {
       const ids = async () => (await listLimitResetRecords(state)).map((r) => r.operationId).sort()
       await pruneLimitResetRecords(state, later(RECORD_KEEP_MS - 1))
       assert.equal((await ids()).length, 3)
-      // The plan's day is over; the finished one counts from when it finished.
       await pruneLimitResetRecords(state, later(RECORD_KEEP_MS))
       assert.deepEqual(await ids(), [done.operationId, open.operationId].sort())
       await pruneLimitResetRecords(state, later(400 * 24 * 3600_000))
@@ -260,8 +245,6 @@ describe('Limit Reset operation records', () => {
       for (const r of [plan, done]) await writeLimitResetRecord(state, r)
       const ids = async () => (await listLimitResetRecords(state)).map((r) => r.operationId)
       const far = later(400 * 24 * 3600_000)
-      // A confirmation holds the lock of that login, through either account: its plan is left for the next pruning,
-      // without waiting. The record of another login goes.
       const held = await takeLimitResetLock(state, ['codex:work'], 500)
       assert.ok(held)
       const began = Date.now()
@@ -269,8 +252,6 @@ describe('Limit Reset operation records', () => {
       assert.ok(Date.now() - began < 2000, 'a held lock is not waited for')
       assert.deepEqual(await ids(), [plan.operationId])
       await held()
-      // The plan was confirmed between the look and the lock: what is on disk now is unresolved, and it stays, with
-      // its key.
       const seen: string[] = []
       await pruneLimitResetRecords(state, far, {
         afterRead: async (r) => {
@@ -282,7 +263,6 @@ describe('Limit Reset operation records', () => {
       const [kept] = await listLimitResetRecords(state)
       assert.equal(kept?.state, 'pending')
       assert.equal(kept?.idempotencyKey, plan.idempotencyKey)
-      // Confirmed and answered between the look and the lock: not removed on the age its plan had.
       const next = newLimitResetRecord(['codex:lab'], later(1000), KEY)
       await writeLimitResetRecord(state, next)
       await pruneLimitResetRecords(state, far, {
@@ -290,8 +270,6 @@ describe('Limit Reset operation records', () => {
           writeLimitResetRecord(state, { ...r, state: 'reset', finishedAt: far.toISOString() }),
       })
       assert.deepEqual(await ids(), [plan.operationId, next.operationId])
-      // Nothing changed in between: the finished one goes a day later, the unresolved one never, and the lock is
-      // free again afterwards.
       await pruneLimitResetRecords(state, new Date(far.getTime() + RECORD_KEEP_MS))
       assert.deepEqual(await ids(), [plan.operationId])
       const free = await takeLimitResetLock(state, ['codex:main', 'codex:work', 'codex:lab'], 0)
@@ -306,7 +284,6 @@ describe('Limit Reset operation records', () => {
     assert.equal(unresolvedFor([plan, open], ['codex:work'])?.operationId, open.operationId)
     assert.equal(unresolvedFor([plan], ['codex:work']), undefined)
     assert.equal(unresolvedFor([open], ['codex:lab']), undefined)
-    // An account that signed in as the operation's login since is not named in it: the login's key finds it.
     assert.equal(unresolvedFor([plan, open], ['codex:lab'], KEY)?.operationId, open.operationId)
     const OTHER = loginComparisonKey({
       family: 'codex',
@@ -316,7 +293,6 @@ describe('Limit Reset operation records', () => {
     })!
     assert.equal(unresolvedFor([open], ['codex:lab'], OTHER), undefined)
     assert.equal(unresolvedFor([plan], ['codex:lab'], KEY), undefined, 'a plan is not unresolved')
-    // The operation of the login that asks goes before one that only names the account.
     const theirs = { ...newLimitResetRecord(['codex:lab'], later(-1000), OTHER), state: 'pending' as const }
     assert.equal(unresolvedFor([theirs, open], ['codex:lab'], KEY)?.operationId, open.operationId)
     assert.equal(unresolvedFor([theirs, open], ['codex:lab'], OTHER)?.operationId, theirs.operationId)
@@ -340,7 +316,6 @@ describe('Limit Reset operation records', () => {
         quotaReadAt: read,
       })
       assert.deepEqual(await confirmedSpends(state), [{ accounts: ['codex:main'], quotaReadAt: read }])
-      // An outcome that spent nothing never counts.
       await writeLimitResetRecord(state, {
         ...newLimitResetRecord(['codex:work'], NOW, KEY),
         state: 'nothing-to-reset',
@@ -356,7 +331,6 @@ describe('Limit Reset operation records', () => {
       const state = h.path('.local/state/sideby')
       const first = await takeLimitResetLock(state, ['codex:main', 'codex:work'], 500)
       assert.ok(first)
-      // Another account of the same login meets the same lock; another login does not.
       assert.equal(await takeLimitResetLock(state, ['codex:work'], 200), null)
       const other = await takeLimitResetLock(state, ['codex:lab'], 200)
       assert.ok(other)

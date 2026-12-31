@@ -1,4 +1,3 @@
-// Panel: spec §5 items 9 and 10 (security rules, per-card errors) and both mounting modes.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { chmod, mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
@@ -40,7 +39,6 @@ function factory(h: FakeHome, broken = false) {
   return () => createRuntime({ env: h.env, builtins: [asBuiltin(demoPlugin(def))] })
 }
 
-/** Listens on a free port, then builds the handler for that port's Host. */
 async function serve(make: (port: number) => ReturnType<typeof createPanelHandler>) {
   let handler: ReturnType<typeof createPanelHandler> | undefined
   const server = createServer((req, res) => {
@@ -63,7 +61,6 @@ const close = (s: Server) =>
     s.closeAllConnections()
   })
 
-/** Raw HTTP request: unlike fetch, node:http lets a test set the Host header (DNS rebinding, embedding). */
 function request(
   port: number,
   method: string,
@@ -111,7 +108,6 @@ describe('panel handler security', () => {
       try {
         const good = { origin: `http://127.0.0.1:${port}`, 'x-sideby-token': real.token }
         const health = await fetch(`http://127.0.0.1:${port}/api/health`)
-        // Only the app, its version and the build id (a random id per build): nothing about accounts.
         const version = packageVersion()
         assert.deepEqual(await health.json(), { app: 'sideby', version, build: `${version}+source` })
 
@@ -134,7 +130,6 @@ describe('panel handler security', () => {
         const stale = await post(port, '/api/doctor', {}, { ...good, 'x-sideby-token': 'nope' })
         assert.equal(stale.status, 403)
         assert.equal((stale.body as { code?: string }).code, 'bad-token')
-        // A page whose token went stale (the server restarted) gets the current one from api/session.
         const session = await request(port, 'GET', '/api/session', {})
         assert.equal(session.status, 200)
         assert.deepEqual(JSON.parse(session.text), { token: real.token })
@@ -177,7 +172,6 @@ describe('panel server', () => {
   it("never reuses another user's panel on the same port, still reuses one too old to name its owner, and knows one HOME through a symlink", async () => {
     await withFakeHome(async (h) => {
       await seedDemoMain(h.write)
-      // Another macOS user's sideby: it answers health as sideby, with an owner that is not ours.
       const fake = (owner?: string) =>
         createServer((_req, res) => {
           res.writeHead(200, { 'content-type': 'application/json' })
@@ -187,14 +181,12 @@ describe('panel server', () => {
       await new Promise<void>((r) => other.listen(0, '127.0.0.1', r))
       const otherPort = (other.address() as AddressInfo).port
       const srv = await startPanelServer({ runtimeFactory: factory(h), port: otherPort, log: () => {} })
-      // Created after the Panel picked its port: the next free port could otherwise be this one.
       const old = fake()
       await new Promise<void>((r) => old.listen(0, '127.0.0.1', r))
       const oldPort = (old.address() as AddressInfo).port
       try {
         assert.equal(srv.reused, false)
         assert.notEqual(srv.url, `http://127.0.0.1:${otherPort}/`)
-        // No version passed: health still names app and version, the Portal contract (ADR-0006).
         const health = (await (await fetch(new URL('api/health', srv.url))).json()) as {
           app?: string
           version?: string
@@ -288,7 +280,6 @@ describe('page', () => {
     // An incomplete account creation is not shown as a success.
     assert.match(html, /r\.ok\s*\?/)
     assert.match(html, /with problems; see below/)
-    // A refresh requested while one is running is queued (not dropped) and only the newest response renders.
     assert.match(html, /seq === loadSeq/)
     assert.match(html, /if \(next\) return load\(next\)/)
   })
@@ -317,7 +308,6 @@ describe('panel theme', () => {
           style,
           /:root \{ --font: -apple-system, "PingFang SC", sans-serif; --primary: #e1f0fb; --radius: 10px; \}/,
         )
-        // The host's dark values come after the built-in dark palette, inside the media query.
         const dark = style.slice(style.indexOf('@media (prefers-color-scheme: dark)'))
         assert.ok(dark.indexOf('--primary: #173a58') < dark.indexOf('--primary: rgb(31 99 150 / 90%)'))
         assert.match(r.text, /<body class="header-bar">/)
@@ -330,7 +320,6 @@ describe('panel theme', () => {
     assert.match(light, /color-scheme: light;/)
     const html = renderPage({ basePath: '', token: 't', theme: resolveTheme({ colorScheme: 'light' }) })
     assert.match(html, /<meta name="color-scheme" content="light">/)
-    // Without a theme the page keeps following the system.
     assert.match(pageStyles(), /@media \(prefers-color-scheme: dark\)/)
     const bad = [
       'red; } body { display: none',
@@ -629,7 +618,6 @@ describe('panel v2 server data', () => {
         ) as PanelState
         const byRef = Object.fromEntries(state.accounts.map((a) => [a.ref, a.aliases]))
         assert.deepEqual(byRef, { 'demo:main': ['aa', 'dm-x', 'zz'], 'demo:work': ['dw'] })
-        // Arguments ride along per alias; configAliases stays alias → ref so the page can check names.
         const main = state.accounts.find((a) => a.ref === 'demo:main')!
         assert.deepEqual(main.aliasArgs, { 'dm-x': ['--model', 'x'] })
         assert.equal(state.accounts.find((a) => a.ref === 'demo:work')!.aliasArgs, undefined)
@@ -711,7 +699,6 @@ describe('panel v2 server data', () => {
       } finally {
         await close(ro.server)
       }
-      // A Family without a quota setup is a user error, not a crash.
       const plain = await serve((port) =>
         createPanelHandler({ runtime: factory(h), allowedHosts: [`127.0.0.1:${port}`] }),
       )
@@ -809,7 +796,6 @@ describe('panel handoff (spec §3.13)', () => {
         const taken = await post(port, '/api/pick/add', { name: 'dm1', family: 'demo' }, good)
         assert.equal(taken.status, 400)
         assert.match(String(taken.body.error), /already starts demo:main/)
-        // A preview first: nothing is written without confirm.
         const preview = await post(port, '/api/pick/add', { name: 'dm', family: 'demo' }, good)
         assert.equal(preview.body.status, 'confirm')
         assert.equal((await stateOf(h, true)).pickCommands, undefined)
@@ -841,7 +827,6 @@ describe('panel handoff (spec §3.13)', () => {
     await withFakeHome(async (h) => {
       await seedDemoMain(h.write)
       for (const n of ['work', 'lab']) await (await runtime(h, true)()).createAccount('demo', n)
-      // `dm` is taken by a short command, so the offer leaves the name for the user to type.
       await h.write(
         '.config/sideby/config.json',
         JSON.stringify({ aliases: { dm: 'demo:main', dm2: 'demo:work', dm3: 'demo:lab' } }),
@@ -888,11 +873,9 @@ describe('panel handoff (spec §3.13)', () => {
         )
         const { readTask } = await import('../core/ask.ts')
         const task = await readTask(r.body.task as string, (await withTerminal()).paths)
-        // The terminal starts exactly the account the answer names (ADR-0083).
         assert.deepEqual([task.kind, task.account], ['run', 'demo:lab'])
         assert.equal(calls.length, 1)
         assert.equal((await post(port, '/api/pick/start', { name: 'nope' }, good)).status, 400)
-        // The "Best to use now" card starts by tool, also without a Pick Command (spec §3.45).
         await h.write('.config/sideby/config.json', JSON.stringify({ aliases: { dm2: 'demo:work' } }))
         const byFamily = await post(port, '/api/pick/start', { family: 'demo' }, good)
         assert.equal(byFamily.status, 200, JSON.stringify(byFamily.body))
@@ -1077,7 +1060,6 @@ describe('Auto Handoff in the Panel (spec §3.17)', () => {
           sameFamily: true,
           families: { claude: { policy: 'order', order: ['claude:002'] } },
         })
-        // The Handoff Rules' switches (ADR-0046) save the same way, and the overview carries the rules.
         const rules = { otherFamilies: true, familyOrder: ['claude'], api: false, crossOrganization: [] }
         const set = (await post(port, '/api/handoff/configure', { change: rules, confirm: true }, hdr))
           .body as {
@@ -1085,7 +1067,6 @@ describe('Auto Handoff in the Panel (spec §3.17)', () => {
           undo: Record<string, unknown>
         }
         assert.equal(set.applied, true)
-        // The undo comes from the config as it was: settings that were not there are removed, not set to defaults.
         assert.deepEqual(set.undo, { otherFamilies: null, api: null, familyOrder: [], crossOrganization: [] })
         const handoff = JSON.parse(await readFile(h.path('.config/sideby/config.json'), 'utf8')).handoff
         assert.deepEqual([handoff.otherFamilies, handoff.familyOrder, handoff.api], [true, ['claude'], false])
@@ -1293,9 +1274,7 @@ describe('folder trust in the Panel (spec §3.43)', () => {
           await readFile(work, 'utf8'),
           `${JSON.stringify({ projects: { [app]: { hasTrustDialogAccepted: true } } }, null, 2)}\n`,
         )
-        // A confirmation must name what the page showed.
         assert.equal((await post(port, '/api/trust/undo', { confirm: true }, hdr)).status, 400)
-        // A carry made after the page looked (a Launch meanwhile) is not taken back unseen.
         await h.mkdir('code/other')
         const other = h.path('code/other')
         const mainJson = JSON.parse(await readFile(h.path('.claude.json'), 'utf8'))
@@ -1387,7 +1366,6 @@ describe('choosing the advisor in the Panel (spec §3.41)', () => {
         assert.deepEqual([off.body.ok, off.body.unlock], [true, false])
         assert.equal((await state()).advisor.unlock, false)
         const stale = (await state()).advisor.groups
-        // A file whose env turns experimental features off: the state says so, and a model removes it in the same write.
         await h.write(
           '.claude/settings.json',
           '{"theme":"dark","advisorModel":"opus","env":{"CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS":"1","FOO":"x"}}\n',
@@ -1397,8 +1375,6 @@ describe('choosing the advisor in the Panel (spec §3.41)', () => {
         assert.ok(!JSON.stringify(g).includes('FOO'))
         assert.deepEqual((await post(port, '/api/advisor/set', { to: 'opus' }, hdr)).body.files, files)
         assert.deepEqual((await post(port, '/api/advisor/set', { to: 'off' }, hdr)).body.files, files)
-        // The page showed the file before the env entry came: same file list, but the write would remove what it never
-        // showed, so nothing is written.
         const before = await settings()
         const late = await post(
           port,
@@ -1555,7 +1531,6 @@ describe('using a tuning suggestion in the Panel (ADR-0012)', () => {
         )
         assert.equal((await post(ro.port, '/api/tuning/undo', { account: 'claude:main' }, hdr)).status, 403)
         assert.deepEqual(await settings(), { theme: 'dark' })
-        // The checks every POST has stay on.
         assert.equal(
           (
             await post(
@@ -1708,7 +1683,6 @@ describe('panel next tag and Same Login (spec §3.21)', () => {
     const none = { status: 'unavailable', reason: 'unrecognized' }
     const noData = (name: string) => ({ ...acct(name, 0), quota: none }) as unknown as PanelAccount
     assert.deepEqual(card([noData('main')]), { pick: null, hasQuota: false, why: 'no-quota' })
-    // Signed out with no quota either: signing in comes first.
     const out = (name: string) => ({ ...noData(name), login: 'logged-out' }) as unknown as PanelAccount
     assert.deepEqual(card([out('main'), out('001')]), { pick: null, hasQuota: false, why: 'signed-out' })
   })
@@ -1749,14 +1723,12 @@ describe('panel updates (spec §3.23, ADR-0021)', () => {
         const icon = await request(on.port, 'GET', '/icon.svg', { host: `127.0.0.1:${on.port}` })
         assert.equal(icon.status, 200)
         assert.equal(icon.text, ICON_SVG)
-        // The painted Sai (ADR-0064): the PNG inside the SVG as a data: image, which an <img> or a tab icon may load.
         assert.match(
           icon.text,
           /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 128 128"[^>]*><image href="data:image\/png;base64,/,
         )
         assert.ok(icon.text.includes(markDataUri(128)))
         const page = await request(on.port, 'GET', '/', { host: `127.0.0.1:${on.port}` })
-        // The link changes with the mark, so a browser fetches a new favicon after an Update changes it.
         const v = createHash('sha256').update(FAVICON_SVG).digest('hex').slice(0, 10)
         assert.ok(
           page.text.includes(`<link rel="icon" type="image/svg+xml" href="/favicon.svg?v=${v}">`),
@@ -1766,9 +1738,7 @@ describe('panel updates (spec §3.23, ADR-0021)', () => {
         assert.equal(fav.status, 200)
         assert.equal(fav.text, FAVICON_SVG)
         assert.ok(fav.text.includes(markDataUri(64)), 'the favicon is the painted Sai')
-        // The header logo is the painting inline, a data: image the page's CSP allows (img-src 'self' data:).
         assert.ok(page.text.includes(`<span class="logo" aria-hidden="true"><img src="${markDataUri(128)}"`))
-        // The running version stays in sight in the header and opens the dialog with "Check for updates" (spec §3.23).
         assert.match(
           page.text,
           /<div class="title-row"><h1>sideby<\/h1><button id="ver-top" class="ver-pill" type="button" aria-haspopup="dialog" aria-expanded="false" hidden><\/button><\/div>/,
@@ -1778,7 +1748,6 @@ describe('panel updates (spec §3.23, ADR-0021)', () => {
           JSON.parse(
             (await request(port, 'GET', '/api/state', { host: `127.0.0.1:${port}` })).text,
           ) as PanelState
-        // The first state read starts the check; poll until its answer shows (no fixed sleep: the machine may be slow).
         let u = (await state(on.port)).update!
         for (let i = 0; i < 250 && !u.latest; i++) {
           await new Promise((r) => setTimeout(r, 20))
@@ -1804,7 +1773,6 @@ describe('panel updates (spec §3.23, ADR-0021)', () => {
         }
         assert.equal(config.update?.auto, true)
 
-        // The version the dialog showed is not the one the registry names now: nothing is installed.
         const stale = await post(on.port, '/api/update', { confirm: true, version: '98.0.0' }, good)
         assert.equal(stale.status, 200)
         assert.deepEqual([stale.body.updated, stale.body.changed, stale.body.latest], [false, true, '99.0.0'])
@@ -1813,14 +1781,12 @@ describe('panel updates (spec §3.23, ADR-0021)', () => {
         assert.equal(ran.body.updated, true)
         assert.equal(ran.body.refreshedApp, true)
         assert.equal(execs.length, 1)
-        // The registry now names no newer version: a confirmation runs nothing and says so.
         unbindNone = bindUpdateDeps({
           fetch: (async () => new Response(JSON.stringify({ latest: '0.0.1' }))) as typeof fetch,
         })
         const none = await post(on.port, '/api/update', { confirm: true, version: '99.0.0' }, good)
         assert.deepEqual([none.body.updated, none.body.changed, none.body.available], [false, true, false])
         assert.equal(execs.length, 1)
-        // The CLI is current and the skill agents read is behind: `skill: true` updates the skill alone.
         await h.write(
           '.agents/skills/sideby/SKILL.md',
           '---\nname: sideby\nmetadata:\n  version: 0.0.1\n---\n',
@@ -1833,7 +1799,6 @@ describe('panel updates (spec §3.23, ADR-0021)', () => {
         const skillRan = await post(on.port, '/api/update', { confirm: true, skill: true }, good)
         assert.deepEqual([skillRan.body.updated, skillRan.body.skillUpdated], [false, true])
         assert.equal(execs.length, 2)
-        // WHY: CLI is current and an installed Orca plugin is behind: `orcaPlugin: true` refreshes it alone (ADR-0119).
         const hash = 'd'.repeat(64)
         const orcaRoot =
           process.platform === 'darwin'
@@ -2065,7 +2030,6 @@ describe('display order and quota checks (spec §3.25, §3.26)', () => {
 })
 
 describe('start at login and settings in config (spec §3.29)', () => {
-  // Paths that exist outside any temporary folder; only their existence is checked. launchctl goes to `exec`.
   const LAUNCHER = { node: '/bin/sh', entry: '/usr/bin/env' }
   const headers = (port: number, token: string) => ({
     host: `127.0.0.1:${port}`,
@@ -2137,7 +2101,6 @@ describe('start at login and settings in config (spec §3.29)', () => {
         ])
         assert.equal(await readFile(plist).catch(() => null), null)
 
-        // A plan that starts something else than what the person saw is not applied.
         const stale = await post(
           port,
           '/api/autostart',
@@ -2159,7 +2122,6 @@ describe('start at login and settings in config (spec §3.29)', () => {
         assert.deepEqual(calls, [['launchctl', 'bootstrap', 'gui/501', plist]])
         const now = await state()
         assert.deepEqual([now.state, now.current], ['on', true])
-        // Nothing but the agent's path and what it starts, with the home folder as ~.
         assert.deepEqual(Object.keys(now).sort(), [
           'current',
           'mechanism',
@@ -2246,15 +2208,12 @@ describe('start at login and settings in config (spec §3.29)', () => {
           hdr,
         )
         assert.deepEqual([on.body.applied, (on.body.status as { state: string }).state], [true, 'on'])
-        // The new state the page takes after the switch keeps the shortcut, so its row stays on screen.
         assert.equal((on.body.status as { hotkey?: { label: string } }).hotkey?.label, '⌥X')
         assert.match(await readFile(plist, 'utf8'), /Written by `sideby menubar`/)
-        // The Panel's own login item stays off, and has no shortcut.
         const panelItem = JSON.parse(
           (await request(port, 'GET', '/api/autostart', { host: `127.0.0.1:${port}` })).text,
         )
         assert.deepEqual([panelItem.state, panelItem.hotkey], ['off', undefined])
-        // A new shortcut is told to the running item (no restart); one macOS uses is refused with its code.
         const set = await post(port, '/api/menubar/hotkey', { keys: 'ctrl+opt+k' }, hdr)
         assert.deepEqual(
           [set.status, (set.body.hotkey as { label: string }).label, set.body.nudged],
@@ -2263,7 +2222,6 @@ describe('start at login and settings in config (spec §3.29)', () => {
         assert.equal(calls.at(-1)?.[0], '/usr/bin/osascript')
         const refused = await post(port, '/api/menubar/hotkey', { keys: 'cmd+q' }, hdr)
         assert.deepEqual([refused.status, refused.body.code], [400, 'hotkey.reserved'])
-        // The account order is written to config and told to the running item the same way.
         assert.equal((on.body.status as { sort?: string }).sort, 'order')
         const sorted = await post(port, '/api/menubar/sort', { sort: 'room' }, hdr)
         assert.deepEqual([sorted.status, sorted.body.sort, sorted.body.nudged], [200, 'room', true])

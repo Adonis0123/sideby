@@ -6,6 +6,7 @@ import { extname, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { Readable, Writable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
+import type { SideStage } from '../families/sidechat.ts'
 import { createRuntime, type Runtime } from '../runtime.ts'
 import type { Env } from '../types.ts'
 import { withResolvedHandoffs } from './handoff-title-lookup.ts'
@@ -39,6 +40,7 @@ import { orcaPanes, sessionKey } from './orca-terminals.ts'
 import { type OrcaTurns, orcaTurns, turnOf } from './orca-turns.ts'
 import { tildify } from './paths.ts'
 import type { ProjectCategories } from './project-categories.ts'
+import { quotaAsking as quotaBeingAsked } from './quota-fetch.ts'
 import { withRuns } from './run-link.ts'
 import { chatReplies, withAttention } from './session-attention.ts'
 import { readHandoffChains } from './session-handoffs.ts'
@@ -47,6 +49,7 @@ import { markSeen } from './session-seen.ts'
 import {
   askSide,
   attachSide,
+  attachSidePath,
   captureSide,
   chooseSide,
   closeSide,
@@ -54,14 +57,20 @@ import {
   getSide,
   keepSide,
   listSide,
+  listSideDrafts,
   readSideFile,
   removeSide,
   replySide,
   type SideAsk,
+  type SideDraftInput,
   type SideEvent,
   type SideStep,
+  saveSideDraft,
   sideAccounts,
+  sideDraftOf,
   sideModels,
+  sideSessionFiles,
+  sideSessionSkills,
   stopSide,
 } from './sidechat.ts'
 import { CUT } from './sidechat-excerpt.ts'
@@ -93,8 +102,11 @@ const CATEGORIES_MAX_MS = 300_000
 const TOOL_SCAN_MAX_HITS = 100
 const TOOL_SCAN_MAX_MS = 120_000
 const ORCA_QUOTA_REFRESH_COOLDOWN_MS = 30_000
+const DUE_ASK_GAP_MS = 10_000
+const DUE_ASK_WAIT_MS = 1_500
 // WHY: Orca forwards at most 200 posts per 10 s to a panel; side answers take half of that at most, all together (ADR-0150).
 const SIDE_TICK_MS = 100
+const SIDE_SECOND_MS = 40
 const SIDE_MAX_EVENTS = 100
 const SIDE_ASK_EVENTS = 15
 const SIDE_BURST = 20
@@ -302,6 +314,8 @@ interface SidePending {
   turn: string
   /** WHY: ADR-0163: absent while the answer only did something: where its text stands then is not known here. */
   wrote?: { at: number; text: string }
+  /** ADR-0165: told with an empty piece; text that came since says more. */
+  stage?: SideStage
   /** WHY: when a piece of a long text went; its next piece waits for the next look, as each is a large frame. */
   said?: number
   steps: Map<string, SideStep>
@@ -311,27 +325,47 @@ interface SidePending {
   end?: SideTurn
 }
 
-/** ADR-0150: joins the text of every side answer into few `sidechat.progress` events; an answer's end is never dropped. */
+/**
+ * WHY: ADR-0150: `n` numbers the events of one answer, so a panel that lost one knows it, whatever the lengths say.
+ * ADR-0163: `ids` are the steps still kept, in their order; each event says what holds when it goes out, not what held when
+ * its step came.
+ */
+interface SideLine {
+  n: number
+  ids: Set<string>
+  oldest?: string
+  stepsLeftOut: number
+  texts: number
+  /** WHY: spec §3.64 item 23: when the second piece may go. */
+  due: number
+}
+
+/**
+ * ADR-0150: joins the text of every side answer into few `sidechat.progress` events; an answer's end is never dropped.
+ * Spec §3.64 item 23: what comes up to an answer's first text goes out at once, the next piece soon after it.
+ */
 export function sideEvents(
   emit: (ev: BridgeEvent) => void,
   now: () => number = Date.now,
   later: (fn: () => void, ms: number) => { unref?: () => void } = setTimeout,
 ) {
   const pending = new Map<string, SidePending>()
-  // WHY: ADR-0150: `n` numbers the events of one answer, so a panel that lost one knows it, whatever the lengths say.
-  // ADR-0163: `ids` are the steps still kept, in their order; each event says what holds when it goes out, not what held when
-  // its step came.
-  const answers = new Map<string, { n: number; ids: Set<string>; oldest?: string; stepsLeftOut: number }>()
-  const about = (key: string) => {
-    const a = answers.get(key) ?? { n: 0, ids: new Set<string>(), stepsLeftOut: 0 }
+  const answers = new Map<string, SideLine>()
+  const about = (key: string): SideLine => {
+    const a = answers.get(key) ?? { n: 0, ids: new Set<string>(), stepsLeftOut: 0, texts: 0, due: 0 }
     answers.set(key, a)
     return a
   }
   let sent: number[] = []
-  let timer: { unref?: () => void } | undefined
   let nextAt = 0
+  let timer: { at: number; it: { unref?: () => void } } | undefined
+  const acted = (p: SidePending) => p.steps.size > 0 || p.went === true
+  /** WHY: spec §3.64 item 23: the first two pieces of a text wait for nobody; with steps before them they keep their place. */
+  const quick = (key: string, p: SidePending, t: number) => {
+    const { texts, due } = about(key)
+    return !acted(p) && (texts === 0 || (texts === 1 && due <= t))
+  }
   const flush = () => {
-    timer = undefined
     const t = now()
     sent = sent.filter((x) => t - x < SIDE_WINDOW_MS)
     const before = sent.length
@@ -350,22 +384,39 @@ export function sideEvents(
         stepsLeftOut,
       })
     }
+    const tellText = (key: string, p: SidePending) => {
+      const { at, text } = p.wrote ?? { at: 0, text: '' }
+      const rest = text.slice(SIDE_MAX_TEXT)
+      const last = !rest && p.end
+      // WHY: ADR-0163: the steps came as events of their own, and all of them would not fit one frame.
+      const end = last && { ...last, answer: undefined, steps: undefined, length: last.answer.length }
+      const stage = p.stage && !text && !end ? { stage: p.stage } : {}
+      tell(key, p, { at, text: text.slice(0, SIDE_MAX_TEXT), ...stage, ...(end ? { end } : {}) })
+      p.stage = undefined
+      p.wrote = rest ? { at: at + SIDE_MAX_TEXT, text: rest } : undefined
+      if (rest) p.said = t
+      if (end) {
+        answers.delete(key)
+        p.ask = undefined
+      } else if (text) Object.assign(about(key), { texts: about(key).texts + 1, due: t + SIDE_SECOND_MS })
+    }
     // WHY: ADR-0163: what waits for the user goes first, before steps, and has events kept for it alone.
     for (const [key, p] of pending) {
       if (p.ask === undefined || sent.length >= SIDE_MAX_EVENTS + SIDE_ASK_EVENTS) continue
       tell(key, p, { type: 'ask', ask: p.ask })
       p.ask = undefined
-      if (!p.steps.size && !p.went && !p.wrote) pending.delete(key)
+      if (!acted(p) && !p.wrote && !p.stage) pending.delete(key)
     }
-    // WHY: a look for an ask alone comes early, and must not hurry the rest.
+    // WHY: a look for an ask or for a first text comes early, and must not hurry the rest.
     const early = t + SIDE_TICK_MS / 10 < nextAt
-    const most = early ? 0 : Math.min(SIDE_MAX_EVENTS, before + SIDE_BURST)
+    const most = Math.min(SIDE_MAX_EVENTS, before + SIDE_BURST)
     // WHY: one event of each answer in turn, so one with many steps holds up no other.
     for (let told = true; told; ) {
       told = false
       for (const [key, p] of [...pending]) {
         if (sent.length >= most) break
-        if (p.said === t) continue
+        if (p.said === t || (early && !quick(key, p, t))) continue
+        if (!acted(p) && !p.wrote && !p.stage) continue
         told = true
         // WHY: a step comes before the text after it; what changed several times since the last look is told once.
         const [first] = p.steps
@@ -373,37 +424,44 @@ export function sideEvents(
           p.steps.delete(first[0])
           tellStep(key, p, first[1])
         } else if (p.went) tellStep(key, p)
-        else if (p.wrote) {
-          const { at, text } = p.wrote
-          const rest = text.slice(SIDE_MAX_TEXT)
-          const last = !rest && p.end
-          // WHY: ADR-0163: the steps came as events of their own, and all of them would not fit one frame.
-          const end = last && { ...last, answer: undefined, steps: undefined, length: last.answer.length }
-          tell(key, p, { at, text: text.slice(0, SIDE_MAX_TEXT), ...(end ? { end } : {}) })
-          if (end) {
-            answers.delete(key)
-            p.ask = undefined
-          }
-          p.wrote = rest ? { at: at + SIDE_MAX_TEXT, text: rest } : undefined
-          if (rest) p.said = t
-        }
+        else tellText(key, p)
         // WHY: whose turn it was goes to the end, also for the next look.
         pending.delete(key)
-        if (p.steps.size || p.went || p.wrote || p.ask !== undefined) pending.set(key, p)
+        if (acted(p) || p.wrote || p.stage || p.ask !== undefined) pending.set(key, p)
       }
     }
     // WHY: ADR-0150: answers share the budget, so the wait grows with how many were sent; none stands still while
     // another uses the events up (two answers at once paused for 2 to 5 s).
     if (!early) nextAt = t + SIDE_TICK_MS * Math.max(1, sent.length - before)
-    if (pending.size) plan()
+    plan()
   }
-  const plan = (soon = false) => {
-    if (soon) {
-      clearTimeout(timer as NodeJS.Timeout | undefined)
-      timer = undefined
+  const plan = () => {
+    if (!pending.size) return
+    const t = now()
+    const free = sent.length < SIDE_MAX_EVENTS ? 0 : sent[0]! + SIDE_WINDOW_MS
+    const when = ([key, p]: [string, SidePending]): number => {
+      if (p.ask !== undefined) return t + SIDE_TICK_MS
+      // WHY: ADR-0163: a step often changes again at once, and what changed is told once.
+      if (acted(p)) return Math.max(free, nextAt, t + SIDE_TICK_MS)
+      const { texts, due } = about(key)
+      return Math.max(free, p.said === t || texts > 1 ? nextAt : due)
     }
-    timer ??= later(flush, soon ? SIDE_TICK_MS : Math.max(SIDE_TICK_MS, nextAt - now()))
-    timer.unref?.()
+    const at = Math.min(...[...pending].map(when))
+    if (timer && timer.at <= at) return
+    clearTimeout(timer?.it as NodeJS.Timeout | undefined)
+    const mine = {
+      at,
+      it: later(
+        () => {
+          if (timer !== mine) return
+          timer = undefined
+          flush()
+        },
+        Math.max(1, at - t),
+      ),
+    }
+    timer = mine
+    mine.it.unref?.()
   }
   return {
     on(ev: SideEvent) {
@@ -411,7 +469,8 @@ export function sideEvents(
       const turn = ev.type === 'end' ? ev.turn.id : ev.turn
       const key = `${ev.chat} ${turn}`
       const p: SidePending = pending.get(key) ?? { chat: ev.chat, turn, steps: new Map() }
-      if (ev.type === 'delta') {
+      if (ev.type === 'delta' && ev.stage) p.stage = ev.stage
+      else if (ev.type === 'delta') {
         const { at, text } = p.wrote ?? { at: ev.at, text: '' }
         const from = Math.min(at, ev.at)
         p.wrote = { at: from, text: text.slice(0, ev.at - from) + ev.text }
@@ -435,10 +494,14 @@ export function sideEvents(
         p.wrote ??= { at: ev.turn.answer.length, text: '' }
       }
       pending.set(key, p)
-      plan(ev.type === 'ask')
+      const t = now()
+      const waits = acted(p) || p.ask !== undefined
+      if (!waits && (quick(key, p, t) || nextAt <= t)) flush()
+      else plan()
     },
     close() {
-      clearTimeout(timer as NodeJS.Timeout | undefined)
+      clearTimeout(timer?.it as NodeJS.Timeout | undefined)
+      timer = undefined
       pending.clear()
     },
   }
@@ -521,6 +584,60 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
     if (life !== quotaLife) return { cooledDown: true }
     return { cooledDown: false, at: new Date(quotaAskedAt.get(family) ?? nowFn()).toISOString() }
   }
+
+  const sideLive = () => {
+    const live = shown?.listed.sessions ?? liveCache.listed?.sessions
+    return live ? { live } : {}
+  }
+  const sideAbout = (params: Record<string, unknown>) => {
+    const [session, sessionAccount] = [str(params, 'session'), str(params, 'sessionAccount')]
+    if (!session || !sessionAccount) throw new Error('"session" and "sessionAccount" are required')
+    return { session, sessionAccount }
+  }
+
+  // WHY: ADR-0165: requests run side by side and a lock keeps no order, so a box emptied right after it was typed in could
+  // find its words again. Those of one draft follow each other; one that failed holds up nothing.
+  const draftTurns = new Map<string, Promise<void>>()
+  const draftTurn = <T>(id: string | undefined, run: () => Promise<T>): Promise<T> => {
+    if (!id) return run()
+    const turn = (draftTurns.get(id) ?? Promise.resolve()).then(run)
+    const tail = turn.then(
+      () => {},
+      () => {},
+    )
+    draftTurns.set(id, tail)
+    void tail.then(() => {
+      if (draftTurns.get(id) === tail) draftTurns.delete(id)
+    })
+    return turn
+  }
+
+  // WHY: ADR-0164 the picker shows kept numbers at once; where nothing but Orca is open, no one else asked for newer ones.
+  const dueAskedAt = { background: Number.NEGATIVE_INFINITY, 'look-background': Number.NEGATIVE_INFINITY }
+  const askDueQuotas = async (rt: Runtime, looking: boolean): Promise<void> => {
+    const fetch = looking ? 'look-background' : 'background'
+    if (Date.now() - dueAskedAt[fetch] < DUE_ASK_GAP_MS) return
+    dueAskedAt[fetch] = Date.now()
+    const due = [...rt.families.values()].filter((f) => f.fetchQuota && !f.noHandoff)
+    const started = Promise.all(due.map((f) => rt.handoff(f.id, { fetch }).catch(() => null)))
+    // WHY: a Family with nothing kept waits seconds for its first answer; the menu does not.
+    await Promise.race([started, new Promise((r) => setTimeout(r, DUE_ASK_WAIT_MS).unref())])
+  }
+
+  // WHY: ADR-0164 Antigravity's rows, the button and the status bar show these; without them they kept older numbers.
+  const agyChats = async (rt: Runtime) => {
+    if (!rt.families.has('agy')) return {}
+    const orcaChat = await rt.orcaResolveChats([]).catch(() => undefined)
+    return orcaChat ? { orcaChat } : {}
+  }
+
+  const quotaChecking = async (rt: Runtime) => [
+    ...new Set(
+      (await rt.accounts())
+        .filter((a) => quotaBeingAsked(rt.paths.stateDir, a.family, a.name))
+        .map((a) => a.family),
+    ),
+  ]
 
   function recordLive(listed: LiveSessionsResult): Set<string> {
     const ids = new Set<string>()
@@ -1123,9 +1240,14 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
         }
       }
 
-      case 'start.choices':
+      case 'start.choices': {
         await freshConfig(rt)
-        return startChoices(rt)
+        const asked = askDueQuotas(rt, params.looking === true)
+        const [choices, chats] = await Promise.all([startChoices(rt), agyChats(rt)])
+        await asked
+        const checking = await quotaChecking(rt)
+        return { ...choices, ...chats, ...(checking.length ? { checking } : {}) }
+      }
 
       case 'start.open': {
         const target = str(params, 'target')
@@ -1160,7 +1282,7 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
         const family = str(params, 'family')
         if (!family || !rt.families.has(family)) throw new Error('"family" must name an AI sideby knows')
         const asked = await refreshFamilyQuota(rt, family)
-        return { ...(await startChoices(rt)), cooledDown: asked.cooledDown }
+        return { ...(await startChoices(rt)), ...(await agyChats(rt)), cooledDown: asked.cooledDown }
       }
 
       case 'sessions.restart': {
@@ -1228,6 +1350,7 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
             },
           ),
         )
+        if (typeof params.draft === 'string') await draftTurns.get(params.draft)
         const { chat, turn } = await (opts.askSide ?? askSide)(
           rt,
           {
@@ -1239,12 +1362,16 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
             ...(params.quotes == null ? {} : { quotes: params.quotes as string[] }),
             ...(params.follow === true ? { follow: true } : {}),
             ...(params.files == null ? {} : { files: params.files as { id: string; name: string }[] }),
+            ...(params.skills == null ? {} : { skills: params.skills as { name: string }[] }),
+            ...(params.draft == null ? {} : { draft: params.draft as string }),
             ...(params.expect ? { expect: params.expect } : {}),
           },
           side.on,
           { ...(known ? { live: known } : {}), ...(signal ? { signal } : {}) },
         )
-        return { chat: { ...chat, turns: undefined, questions: chat.turns.length }, turn }
+        // ADR-0165: what comes after this is a `stage` of `sidechat.progress`, once the Host shows it.
+        const stage: SideStage = 'starting'
+        return { chat: { ...chat, turns: undefined, questions: chat.turns.length }, turn, stage }
       }
 
       // ADR-0161: who answers is kept when it is chosen; a file comes in pieces that fit Orca's 64 KiB.
@@ -1266,6 +1393,8 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
       case 'sidechat.attach': {
         const id = str(params, 'id')
         if (params.drop === true) return detachSide(rt, id ?? '').then(() => ({ dropped: true }))
+        const path = str(params, 'path')
+        if (path) return attachSidePath(rt, { ...sideAbout(params), path }, sideLive())
         return attachSide(rt, {
           ...(id ? { id } : {}),
           at: typeof params.at === 'number' ? params.at : 0,
@@ -1273,6 +1402,25 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
           name: str(params, 'name') ?? '',
           last: params.last === true,
         })
+      }
+
+      // ADR-0165: what can be chosen for a question about this session; both only read.
+      case 'sidechat.skills':
+        return sideSessionSkills(rt, sideAbout(params), sideLive())
+
+      case 'sidechat.files': {
+        const q = str(params, 'q')
+        return sideSessionFiles(rt, { ...sideAbout(params), ...(q ? { q } : {}) }, sideLive())
+      }
+
+      // ADR-0165: a question typed and not sent; with nothing in it what was kept goes.
+      case 'sidechat.draft': {
+        const { id, chat, session, sessionAccount, question, quotes, files, skills } = params
+        const given = { id, chat, session, sessionAccount, question: question ?? '', quotes, files, skills }
+        const draft = Object.fromEntries(Object.entries(given).filter(([, v]) => v != null))
+        return draftTurn(str(params, 'chat') ?? str(params, 'id'), () =>
+          saveSideDraft(rt, draft as unknown as SideDraftInput),
+        )
       }
 
       case 'sidechat.capture':
@@ -1290,8 +1438,13 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
         const [account, sessionId] = [str(params, 'account'), str(params, 'sessionId')]
         if (Boolean(account) !== Boolean(sessionId))
           throw new Error('Give both "account" and "sessionId", or neither for every side chat')
-        const chats = await listSide(rt, account && sessionId ? { account, sessionId } : undefined)
+        const session = account && sessionId ? { account, sessionId } : undefined
+        const [chats, drafts] = await Promise.all([
+          listSide(rt, session),
+          session && listSideDrafts(rt, session),
+        ])
         return {
+          ...(drafts ? { drafts } : {}),
           chats: chats.map(({ turns, kept, ...c }) => ({
             ...c,
             // WHY: a list of every chat must stay inside Orca's frame limit; `show` brings the text.
@@ -1304,8 +1457,11 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
         }
       }
 
-      case 'sidechat.show':
-        return { chat: trimSide(await getSide(rt, str(params, 'chat') ?? '')) }
+      case 'sidechat.show': {
+        const chat = await getSide(rt, str(params, 'chat') ?? '')
+        const draft = await sideDraftOf(rt, chat.id)
+        return { chat: trimSide(chat), ...(draft ? { draft } : {}) }
+      }
 
       // ADR-0163: the user's yes, no or answers to what an answer waits for, also when another process runs it.
       case 'sidechat.reply':

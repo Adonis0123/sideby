@@ -1,6 +1,3 @@
-// Auto Handoff (spec §3.17, ADR-0010): `sideby run` stays the Host's parent. The Host's hooks write `ready.json`
-// when the session should hand over; then sideby ends the Host, finishes the Brief, counts down, and starts the next
-// Account in the same terminal with a new session that reads the Brief. Nothing here reads a credential.
 import { execFile } from 'node:child_process'
 import { watch } from 'node:fs'
 import { rm } from 'node:fs/promises'
@@ -58,7 +55,6 @@ export interface HandoffIo {
   stdin: NodeJS.ReadableStream & { isTTY?: boolean; setRawMode?: (on: boolean) => unknown }
 }
 
-/** How long the Host gets to exit after SIGTERM (time for its SessionEnd hooks) before sideby gives up. */
 export const EXIT_GRACE_MS = 10_000
 export const PLAN_REFRESH_MS = 60_000
 const READY_POLL_MS = 1000
@@ -70,7 +66,6 @@ export const hookCommand = (family: string) => (event: HandoffHookEvent) =>
 const clock = (iso: string) =>
   new Date(iso).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
 
-/** Accounts the decision left out and why (spec §3.21), as `; skipped claude:main (…)`, or ''. */
 export function skippedText(d: HandoffDecision): string {
   if (d.kind === 'wait' || !d.skipped?.length) return ''
   return `; skipped ${d.skipped.map((x) => `${x.ref} (${x.reason})`).join(', ')}`
@@ -87,7 +82,6 @@ export function explain(d: HandoffDecision): string {
   return `next: ${d.ref}${skippedText(d)}`
 }
 
-/** Resolves with the ready file once the hook writes one for `runId`; `stop()` ends the watch. */
 export function watchReady(dir: string, runId: string): { ready: Promise<ReadyFile>; stop(): void } {
   let stop = () => {}
   const ready = new Promise<ReadyFile>((resolve) => {
@@ -104,9 +98,7 @@ export function watchReady(dir: string, runId: string): { ready: Promise<ReadyFi
       watcher = watch(dir, (_event, filename) => {
         if (!filename || filename === FILES.ready) void check()
       })
-    } catch {
-      // polling alone still works
-    }
+    } catch {}
     // WHY: fs.watch fires immediately on ready.json rename; keep a slower fallback timer when watching works.
     const timer = setInterval(() => void check(), watcher ? READY_WATCH_FALLBACK_MS : READY_POLL_MS)
     stop = () => {
@@ -125,10 +117,6 @@ export const WHY: Record<ReadyFile['trigger'], string> = {
   manual: 'you asked to hand over',
 }
 
-/**
- * Counts down; resolves true when the person pressed Enter to cancel. On a terminal the line is rewritten in place,
- * elsewhere each second is a line of its own.
- */
 function countdown(io: HandoffIo, seconds: number, to: string, from: string): Promise<boolean> {
   return new Promise((resolve) => {
     let left = seconds
@@ -145,7 +133,6 @@ function countdown(io: HandoffIo, seconds: number, to: string, from: string): Pr
     const onData = (chunk: Buffer | string) => {
       const s = chunk.toString()
       if (s.includes('\r') || s.includes('\n')) done(true)
-      // Ctrl-C while counting down cancels as well.
       else if (s.includes('\u0003')) done(true)
     }
     const tick = () => {
@@ -162,7 +149,6 @@ function countdown(io: HandoffIo, seconds: number, to: string, from: string): Pr
   })
 }
 
-/** Codex runs a hook only after the person trusted it in `/hooks`, once per Account; say so the first time. */
 async function codexTrustNotice(rt: Runtime, account: Account, io: HandoffIo): Promise<void> {
   const file = join(rt.paths.stateDir, 'handoff', 'codex-trust-notices.json')
   const seen = (await readJsonFile<{ refs?: string[] }>(file))?.refs ?? []
@@ -199,7 +185,6 @@ export function planWriter(
   const write = (fetch: 'never' | 'wait' = 'wait') => {
     pending = pending.then(async () => {
       try {
-        // Read by the hook once the threshold is crossed, so it answers for that moment (spec §3.17 "选号" 1).
         const next = await rt.handoffDecision(account, used, {
           ahead: true,
           fetch,
@@ -231,15 +216,12 @@ export function planWriter(
           ...(windows ? { windows } : {}),
           ...(o.chat?.startNote ? { startNote: o.chat.startNote } : {}),
         }
-        // WHY: avoid atomic disk rewrites every 60 s when the handoff plan fields did not change.
         const key = JSON.stringify(body)
         if (key === lastKey) return
         const plan: PlanFile = { ...body, at: new Date().toISOString() }
         await writeJsonFile(join(dir, FILES.plan), plan)
         lastKey = key
-      } catch {
-        // the hook treats a missing plan as "do not interrupt"
-      }
+      } catch {}
     })
     return pending
   }
@@ -284,19 +266,13 @@ export async function saveBrief(
 
 interface Hop {
   ref: string
-  /** The user's Host arguments for this hop (an Alias's arguments included for the first). */
   args: string[]
   prompt?: string
-  /** Canonical task title for this hop's tab display (ADR-0121). */
   title?: string
-  /** Safe short task title passed through `FamilyHandoff.titleArgs` (`--name`, ADR-0121). */
   launchTitle?: string
 }
 
-/**
- * Verifies a Brief path before reading it: must be a real regular file (never a symlink) inside the chain directory
- * and match one of this hop's expected Brief paths (`brief` or `user-<runId>.md`, ADR-0121).
- */
+/** WHY: a hook names the path, so only this hop's own Brief files are read, never through a symlink (ADR-0121). */
 async function safeChainBrief(
   chainDirPath: string,
   allowed: readonly string[],
@@ -312,7 +288,6 @@ async function safeChainBrief(
   return realFile
 }
 
-/** Reads the outgoing session's title from persistent Host files after exit (ADR-0121). */
 async function readOutgoingTitle(
   account: Account,
   hopArgs: readonly string[],
@@ -362,14 +337,12 @@ async function readOutgoingTitle(
 
 export { beforeDashes }
 
-/** A Launch's arguments without sideby's own Claude `--settings` (its session hooks), which would read as the user's. */
 export function withoutNetwork(l: PreparedLaunch): string[] {
   return l.family.id === 'claude'
     ? withoutArgs(l.args, l.sessionHookArgs ?? l.networkArgs ?? [])
     : [...l.args]
 }
 
-/** Whether the `sideby` on PATH has the hook entry: an older install would fail every hook call. */
 export function hookEntryWorks(env: Env): Promise<boolean> {
   return new Promise((resolve) => {
     execFile(
@@ -381,13 +354,8 @@ export function hookEntryWorks(env: Env): Promise<boolean> {
   })
 }
 
-/** How long a Host stopped at its limit waits when its window's reset is unknown: the shortest Quota window. */
 const LIMIT_WAIT_FALLBACK_MS = 5 * 60 * 60_000
 
-/**
- * When a Host stopped at its limit continues by itself: the reset of the window that stopped it, or, without a future
- * one, `LIMIT_WAIT_FALLBACK_MS` from now (the hook also clears the file at the next finished turn).
- */
 export function limitUntil(ready: ReadyFile, now: Date = new Date()): string {
   // WHY: a sign-in has no reset: the session stands still until a turn works again, which clears the file (ADR-0158).
   if (ready.trigger === 'login') return new Date(now.getTime() + 365 * 86_400_000).toISOString()
@@ -403,10 +371,6 @@ export async function noteLoginLost(rt: Runtime, account: Account, at?: string):
   await rt.remindLogin(account).catch(() => {})
 }
 
-/**
- * The decision, or `none` with the reason when sideby cannot tell (an account removed mid-chain, say). Counts the Live
- * Sessions into the ranking (ADR-0083); `record` when the handoff starts its pick, so a Pick Record is written.
- */
 export async function decide(
   rt: Runtime,
   account: Account,
@@ -414,7 +378,6 @@ export async function decide(
   to?: string,
   trigger: HandoffTrigger = 'threshold',
   model?: string,
-  /** Set when the handoff starts its pick: a Pick Record is written and given here. */
   recorded?: (rec: PickRecord) => void,
   chat?: { fetch?: 'never' },
 ): Promise<HandoffDecision> {
@@ -433,23 +396,16 @@ export async function decide(
   }
 }
 
-/**
- * Runs `ref` with Auto Handoff when the config, the Family, the run and the terminal allow it, and returns the exit
- * code of the last Host; null when Auto Handoff does not apply and the caller should run the Host as usual.
- */
 export async function runWithHandoff(
   rt: Runtime,
   ref: string,
   userArgs: readonly string[],
   io: HandoffIo,
   opts: {
-    /** For tests: how long the Host gets to exit after SIGTERM. */
     exitGraceMs?: number
     /** An AI Task (ADR-0031): every Account it hands over to starts without permission bypasses too. */
     aiTask?: boolean
-    /** `--ignore-network` (spec §3.35): no Launch of this run is checked. */
     ignoreNetwork?: boolean
-    /** `--unattended` (spec §3.37): every Launch of this run is unattended, whatever the Schedule says. */
     unattended?: boolean
     wake?: ChatRunOptions['wake']
   } = {},
@@ -469,7 +425,6 @@ export async function runWithHandoff(
   }
   const firstLaunch = await rt.prepareLaunch(ref, userArgs, 'run', launchOpts)
   const firstHandoff = firstLaunch.family.handoff
-  // Only built-in Families have a hook reader (spec §3.17); a Plugin Family can only take over.
   if (!firstHandoff?.starts.length || !HOOK_FAMILIES.includes(firstLaunch.family.id)) return null
   const firstElig = await firstHandoff.eligibility(
     withoutNetwork(firstLaunch),
@@ -477,7 +432,6 @@ export async function runWithHandoff(
     firstLaunch.env,
   )
   if (!firstElig.start) {
-    // A headless run is simply not part of it; an interactive one that cannot start says why.
     if (firstElig.receive && firstElig.reason)
       io.err(`sideby: ${firstLaunch.account.ref} will not hand over: ${firstElig.reason}`)
     return null
@@ -495,14 +449,12 @@ export async function runWithHandoff(
   const chain = newId()
   const dir = chainDir(rt.paths.stateDir, chain)
   await ensureChainDir(dir)
-  // The chain's hops so far, also what `selectNext` leaves out: each records the window that made it hand over.
   const hops: ChainFile = { hops: [] }
   const own = rt.config.aliases?.[ref]
   let hop: Hop = { ref, args: [...aliasArgs(own), ...userArgs] }
   const firstResumedId = firstLaunch.family.resumedSession?.(withoutNetwork(firstLaunch))
   let n = 1
   const chainSettings = join(rt.paths.stateDir, 'handoff', 'chains', `${chain}-claude.json`)
-  // WHY: resolve Orca CLI task worktree name once per chain (ADR-0105, ADR-0121) without spawning Orca outside Orca.
   const chainWorktreeName: Promise<string | undefined> = rt.env.ORCA_TERMINAL_HANDLE
     ? import('../panel/orca.ts')
         .then((m) =>
@@ -520,7 +472,6 @@ export async function runWithHandoff(
     picked = undefined
     if (rec) await rt.cancelPick(rec)
   }
-  // The record is kept once the Host process exists; a Host that cannot start (ENOENT) leaves it to `dropPicked`.
   const started = (p: Parameters<typeof spawnHost>[0]) => {
     const host = spawnHost(p)
     host.child.once('spawn', () => {
@@ -546,16 +497,13 @@ export async function runWithHandoff(
       const brief = briefPath(dir, n, account.ref)
       const extra = [...(elig.args ?? [])]
       const env = { ...launch.env }
-      // Claude takes one `--settings`: sideby's session hooks (Network Guard §3.35, Unattended Mode §3.37) go into Auto
-      // Handoff's file.
       const sessionArgs = launch.sessionHookArgs ?? launch.networkArgs ?? []
       const mergeNet = canStart && account.family === 'claude' && sessionArgs.length > 0
       let dirInSettings = false
       if (canStart) {
         const hookArgs = (await h.hookArgs?.(hookCommand(account.family), rt.paths.stateDir)) ?? []
         let settingsArgs = mergeNet ? await withClaudeSessionHooks(hookArgs, sessionArgs) : hookArgs
-        // Claude Code 2.1.326 asks to trust a folder given by `--add-dir`; one in sideby's `--settings` file needs no
-        // question. The file is the chain's own, outside the chain directory the session may write to.
+        // WHY: Claude Code 2.1.326 asks to trust a folder given by `--add-dir`, but not one in `--settings`.
         if (account.family === 'claude' && settingsArgs.includes('--settings')) {
           settingsArgs = await withClaudeDirs(settingsArgs, [dir], chainSettings)
           dirInSettings = true
@@ -566,12 +514,10 @@ export async function runWithHandoff(
         env[HANDOFF_ENV.dir] = dir
         if (account.family === 'codex') await codexTrustNotice(rt, account, io)
       }
-      // Where sideby cannot add to `--settings` (the user gave their own), Claude Code asks to trust the folder.
       if (!dirInSettings && elig.dirArgs !== false) extra.push(...(h.dirArgs?.(dir) ?? []))
       const injectedTitle = hop.launchTitle && h.titleArgs ? hop.launchTitle : undefined
       if (injectedTitle && h.titleArgs) extra.push(...h.titleArgs(injectedTitle))
       const args = beforeDashes(mergeNet ? withoutNetwork(launch) : launch.args, extra)
-      // Later hops carry no `--` of their own (continueArgs drops it), so the prompt goes after a fresh one.
       if (hop.prompt) args.push(...h.promptArgs(hop.prompt))
       hops.hops.push({
         ref: account.ref,
@@ -669,7 +615,6 @@ export async function runWithHandoff(
         new Promise<null>((r) => setTimeout(() => r(null), grace).unref()),
       ])
       if (!ended) {
-        // Nothing starts, so the pick's record is taken back (ADR-0083).
         await dropPicked()
         io.err(
           `sideby: ${account.ref} did not exit within ${grace / 1000}s, so nothing was handed over; exit it yourself, then start the next account with \`sideby run ${decision.ref}\``,
@@ -752,7 +697,6 @@ export async function runWithHandoff(
         }
         const backArgs = [...h.continueArgs(hop.args), ...h.resumeArgs(ready.sessionId)]
         const back = await rt.prepareLaunch(account.ref, backArgs, 'run', launchOpts)
-        // The same per-Account arguments as before (Grok's leader socket), without sideby's hooks.
         const backElig = await h.eligibility(withoutNetwork(back), account, back.env)
         return await runHost({ ...back, args: beforeDashes(back.args, backElig.args ?? []) })
       }
@@ -784,14 +728,12 @@ export async function runWithHandoff(
       n++
     }
   } finally {
-    // A pick whose Host never started (its launch failed, say) does not count for the next pick.
     await dropPicked()
-    // Read by Claude Code while a session runs, so it goes only once the chain's last Host is over.
+    // WHY: Claude Code reads it while a session runs, so it goes only once the chain's last Host is over.
     await rm(chainSettings, { force: true })
   }
 }
 
-/** After a session ended on its own: when its Quota passed the threshold but nothing could take over, say why. */
 async function noteUnhandedHighQuota(
   rt: Runtime,
   account: Account,
@@ -806,15 +748,9 @@ async function noteUnhandedHighQuota(
     const d = await rt.handoffDecision(account, used, model ? { model } : {})
     if (d.kind !== 'pick')
       io.err(`sideby: ${account.ref} is at ${Math.round(pressure)}%; no Auto Handoff: ${explain(d)}`)
-  } catch {
-    // a note only
-  }
+  } catch {}
 }
 
-/**
- * For `sideby handoff ready`: where a Handoff from the session running under `env` would go now, using the chain's
- * Accounts so far (or to `to` only); null when `env` is not a run sideby started with Auto Handoff.
- */
 export async function readyDecision(rt: Runtime, env: Env, to?: string): Promise<HandoffDecision | null> {
   const dir = env[HANDOFF_ENV.dir]
   const ref = env.SIDEBY_ACCOUNT

@@ -1,5 +1,3 @@
-// `sideby history` (spec §3.33): the four --json outputs match their schemas, errors are JSON with a code, and the exit
-// codes are 1 for an unknown session or project and 2 for a malformed command line.
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { Value } from 'typebox/value'
@@ -16,10 +14,6 @@ function sideby(h: FakeHome, args: string[], cwd?: string) {
   return runMain(args, { env: h.env, cwd })
 }
 
-/**
- * `sideby history <args>` in this process, with the fake HOME as process.env (cmdHistory builds its own Runtime).
- * main() exits 2 for the UsageError it may reject with and 1 for any other error.
- */
 async function inProcess(h: FakeHome, args: string[]): Promise<number> {
   const env = process.env
   process.env = { ...h.env } as NodeJS.ProcessEnv

@@ -120,7 +120,6 @@ describe('planHandoff', () => {
         ],
         NOW,
       )
-      // c: 7d 60/95 = 63.2; a: 7d 87/95 = 91.6; b: 5h 80/85 = 94.1, though b's fullest window (80) is below a's (87).
       assert.deepEqual(
         refs(p),
         ['c:ready', 'a:ready', 'b:ready'],
@@ -141,16 +140,13 @@ describe('planHandoff', () => {
       cand('key', none, { kind: 'api', login: 'not-needed' }),
     ]
     const plan = planHandoff('claude', all, NOW, { lastResort: true, includeApi: true })
-    // 008's 5-hour 86% is 101.2% of its limit of 85; main's weekly 97% is 102.1% of 95.
     assert.equal(plan.pick, 'claude:008')
     assert.deepEqual(plan.tight, { limit: 85, longLimit: 95 })
     assert.equal(plan.earliestReset, undefined)
     assert.deepEqual(refs(plan), ['008:full', 'main:full', '003:full', 'key:api'])
-    // Auto Handoff's plan (no lastResort) keeps the Takeover Limit: nothing full is picked.
     const auto = planHandoff('claude', all.slice(0, 3), NOW)
     assert.equal(auto.pick, null)
     assert.equal(auto.tight, undefined)
-    // An Account below the limit wins, unmarked; so does one without Quota data.
     const ready = planHandoff('claude', [...all, cand('lab', quota([84, 2]))], NOW, { lastResort: true })
     assert.deepEqual([ready.pick, ready.tight], ['claude:lab', undefined])
     const fresh = planHandoff('claude', [...all, cand('new', none)], NOW, { lastResort: true })
@@ -168,7 +164,6 @@ describe('planHandoff', () => {
       )
       assert.equal(plan.pick, null, 'never a window used up or signed out')
       assert.equal(plan.tight, undefined, 'never a window used up or signed out')
-      // Back once the used-up 5-hour window resets, not the weekly window that is only past the limit.
       assert.deepEqual(plan.earliestReset, { ref: 'claude:001', at: at(1) })
       const same = planHandoff(
         'claude',
@@ -247,7 +242,6 @@ describe('planHandoff and an Expired Login (ADR-0071)', () => {
 })
 
 describe('Room per Session (spec §3.13 "分摊选号", ADR-0083)', () => {
-  // 5h at `five`%, weekly at `seven`% resetting in `weekIn` hours.
   const q = (five: number, seven = 0, weekIn = 100) => quota([five, 2], [seven, weekIn])
 
   it('passes over the emptiest Account when it runs more sessions per room, counting its Same Login group and Pick Records not yet arrived', () => {
@@ -288,7 +282,6 @@ describe('Room per Session (spec §3.13 "分摊选号", ADR-0083)', () => {
       assert.equal(fresh.accounts.find((e) => e.ref === 'claude:a')?.liveSessions, 2)
       assert.equal(planHandoff('claude', [a, b], NOW, { picks: rec(150, 1) }).pick, 'claude:a', 'expired')
       assert.equal(planHandoff('claude', [a, b], NOW, { picks: rec(30, 0) }).pick, 'claude:a', 'arrived')
-      // A pick that waited for the lock reads its clock after the peer that wrote this one.
       assert.equal(
         planHandoff('claude', [a, b], NOW, { picks: rec(-1, 1) }).pick,
         'claude:b',
@@ -321,9 +314,7 @@ describe('Room per Session (spec §3.13 "分摊选号", ADR-0083)', () => {
     assert.equal(plan.pick, 'claude:soon')
     assert.equal(plan.reason, 'expiring')
     assert.deepEqual(plan.accounts[0]?.expiring, { label: '7d', usedPercent: 77, resetsAt: at(10) })
-    // A day and an hour away it is not expiring: room decides.
     assert.equal(planHandoff('claude', [roomy, cand('soon', q(10, 77, 25))], NOW).pick, 'claude:roomy')
-    // Under 10 points from its limit (93% of 95) a new Session would soon hand over again: room decides.
     const thin = planHandoff('claude', [roomy, cand('soon', q(10, 93, 10))], NOW)
     assert.equal(thin.pick, 'claude:roomy')
     assert.equal(thin.accounts.find((e) => e.ref === 'claude:soon')?.expiring, undefined)
@@ -371,7 +362,6 @@ describe('Room per Session (spec §3.13 "分摊选号", ADR-0083)', () => {
       await h.write('.claude-lab/.claude.json', JSON.stringify({ oauthAccount: { id: 'lab' } }), 0o600)
       await fakeHost(h, 'claude')
       const iso = (hours: number) => new Date(Date.now() + hours * 3600_000).toISOString()
-      // lab's weekly room resets within a day, so every pick goes there.
       for (const [name, seven, weekIn] of [
         ['main', 10, 100],
         ['lab', 60, 10],
@@ -414,7 +404,6 @@ describe('Room per Session (spec §3.13 "分摊选号", ADR-0083)', () => {
             windows: [{ label: '5h', windowMinutes: 300, usedPercent: five, resetsAt: iso(2) }],
           }),
         )
-      // lab was picked with 1 Session running; a second one has shown up since.
       await h.write(
         '.local/state/sideby/picks/records.json',
         JSON.stringify([{ ref: 'claude:lab', at: new Date().toISOString(), liveAtPick: 1 }]),
@@ -426,7 +415,6 @@ describe('Room per Session (spec §3.13 "分摊选号", ADR-0083)', () => {
         'claude:main',
         'an arrived record',
       )
-      // The older Session ends: the arrived record was dropped by that start, so lab counts its one Session only.
       live.set('claude:lab', 1)
       const plan = await rt.handoff('claude', { picks: 'read' })
       assert.equal(
@@ -444,7 +432,6 @@ describe('Room per Session (spec §3.13 "分摊选号", ADR-0083)', () => {
         '.local/state/sideby/picks/records.json',
         JSON.stringify([{ ref: 'claude:a', at: new Date().toISOString(), liveAtPick: 0 }]),
       )
-      // Another pick holds the lock for longer than this one waits.
       const release = await takeFileLock(join(state, 'picks', 'pick.lock'), {
         staleMs: 60_000,
         beatMs: 1_000,

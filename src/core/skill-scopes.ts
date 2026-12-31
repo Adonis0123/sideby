@@ -19,24 +19,17 @@ import { sha256 } from './fs-safe.ts'
 import { prefersChinese } from './leaf-util.ts'
 import type { SessionHookPart } from './session-hooks.ts'
 
-/** ADR-0106: one entry of config `skillScopes`. */
 export interface SkillScope {
   name: string
-  /** Absolute, or `~` / `~/…` for the home folder. */
   paths: string[]
   skills: string[]
 }
 
-/** ADR-0106: what a session in one folder gets. `project` is the git checkout's main root, when there is one. */
 export type ScopeVerdict =
   | { status: 'hide'; project: string; skills: string[]; scopes: string[] }
   | { status: 'show'; project?: string; why: string }
 
-/**
- * ADR-0106: a scope path with `~` taken as `home`, as its real path: links are resolved before `..`, the way the
- * system reads the path (`/tmp/..` is `/private` where `/tmp` leads to `/private/tmp`). Null when it does not exist or
- * is not absolute: such a path holds no Project.
- */
+/** WHY: links are resolved before `..`, as the system does: `/tmp/..` is `/private` if `/tmp` is a link. */
 export async function scopePath(p: string, home: string): Promise<string | null> {
   const full = p === '~' ? home : p.startsWith('~/') ? `${home}/${p.slice(2)}` : p
   return isAbsolute(full) ? realpath(full).catch(() => null) : null
@@ -52,7 +45,6 @@ async function scopeVerdictWithRoot(
 ): Promise<ScopeVerdict> {
   if (root.kind === 'unclear') return { status: 'show', why: root.why }
   if (root.kind === 'folder') return { status: 'show', why: `${root.folder} is not inside a git repository` }
-  // WHY: resolve each unique scope path once concurrently instead of sequentially per scope.
   const uniquePaths = [...new Set(scopes.flatMap((s) => s.paths))]
   const resolved = new Map(
     await Promise.all(uniquePaths.map(async (p) => [p, await scopePath(p, home)] as const)),
@@ -76,11 +68,6 @@ async function scopeVerdictWithRoot(
   return { status: 'hide', project: root.path, skills, scopes: names }
 }
 
-/**
- * ADR-0106: which skills a session sideby starts in `folder` hides. The Project is found the way Carried Trust finds
- * it (`trustRoot`, files only): a linked worktree counts as its main checkout, wherever the worktree lives. A skill
- * stays visible when any scope that lists it holds the Project; the rest of the listed skills are hidden, sorted.
- */
 export async function scopeVerdict(
   scopes: readonly SkillScope[],
   folder: string,
@@ -94,37 +81,26 @@ export async function scopeVerdict(
 export const REPO_SKILL_MODES = ['user-invocable-only', 'name-only', 'off'] as const
 export type RepoSkillMode = (typeof REPO_SKILL_MODES)[number]
 
-/** ADR-0107: one entry of config `repoSkills`. */
 export interface RepoSkills {
-  /** A repository's main checkout: absolute, or `~` / `~/…` for the home folder. */
   root: string
   keep: string[]
-  /** Default `user-invocable-only`. */
   others?: RepoSkillMode
   /** ADR-0108: skills listed less in this repository's sessions, each at its own mode, `keep` notwithstanding. */
   collapse?: Record<string, RepoSkillMode>
 }
 
-/** ADR-0108: how strict a mode is; where lists name one skill, the strictest wins. */
 const MODE_RANK: Record<RepoSkillMode, number> = { 'name-only': 1, 'user-invocable-only': 2, off: 3 }
 
-/** ADR-0108: the stricter of two modes. */
 export const stricterMode = (a: RepoSkillMode | undefined, b: RepoSkillMode): RepoSkillMode =>
   a !== undefined && MODE_RANK[a] >= MODE_RANK[b] ? a : b
 
-/** ADR-0107: the folders of a checkout whose subfolders are the skills the repository ships. */
 export const REPO_SKILL_FOLDERS: readonly string[] = ['.claude/skills', '.agents/skills']
 
-/** The skill names config `skillScopes` and `repoSkills` take; a folder named otherwise is no skill sideby lists. */
 export const SKILL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 
 const errCode = (err: unknown) => (err as NodeJS.ErrnoException).code
 
-/**
- * ADR-0107: the skills a checkout ships: the names of the folders, or links to folders, in its `.claude/skills` and
- * `.agents/skills`, sorted, no repeats. Only names are read, synchronously and one level deep. A missing folder ships
- * none; null when one cannot be read, so a Launch changes nothing.
- */
+/** WHY: null, not an empty list, when a folder cannot be read, so a Launch then changes nothing. */
 export function repoSkillNames(checkout: string): string[] | null {
   const out = new Set<string>()
   for (const f of REPO_SKILL_FOLDERS) {
@@ -150,7 +126,6 @@ export function repoSkillNames(checkout: string): string[] | null {
   return [...out].sort()
 }
 
-/** ADR-0107: the checkout a real folder inside a git checkout lies in: the nearest folder up that holds `.git`. */
 export async function checkoutOf(folder: string): Promise<string | null> {
   for (let d = folder; ; d = dirname(d)) {
     if (
@@ -214,11 +189,6 @@ async function repoVerdictWithRoot(
   }
 }
 
-/**
- * ADR-0107: which skills a session sideby starts in `folder` lists only on demand. The Project is found as for Skill
- * Scopes (`trustRoot`); an entry applies when its `root`, as a real path, is that Project exactly. The first such
- * entry wins.
- */
 export async function repoVerdict(
   list: readonly RepoSkills[],
   folder: string,
@@ -228,13 +198,10 @@ export async function repoVerdict(
   return repoVerdictWithRoot(list, await trustRoot(folder), home)
 }
 
-/** ADR-0107: what a session in one folder gets from both lists. `overrides` is sorted by skill name. */
 export interface SessionSkills {
   scope: ScopeVerdict
   repo: RepoVerdict
-  /** Claude Code's `skillOverrides`. */
   overrides: Record<string, RepoSkillMode>
-  /** The on-demand skills Skill Scopes do not already turn off. */
   onDemand: string[]
   /** ADR-0108: the skills the entry's `collapse` names, sorted. */
   collapsed: string[]
@@ -249,12 +216,6 @@ export interface SessionSkills {
   codexOff: string[]
 }
 
-/**
- * ADR-0107: Skill Scopes and `repoSkills` for one folder: the skills a scope hides are `off`, the on-demand ones take
- * their entry's `others`, and `off` wins where both name a skill. Either side failing leaves its skills visible.
- * ADR-0108: the entry's `collapse` joins in, the strictest mode winning wherever lists name one skill.
- * ADR-0143: so do `manual`, the folder names of the skills only the user calls, in every folder, git or not.
- */
 export async function sessionSkills(
   scopes: readonly SkillScope[],
   repos: readonly RepoSkills[],
@@ -333,7 +294,6 @@ export function modesForHost(
   return out
 }
 
-/** ADR-0107: one `repoSkills` entry as `sideby skills` and the Panel show it, read from its root's own checkout. */
 export interface RepoLayer {
   root: string
   others: RepoSkillMode
@@ -346,7 +306,6 @@ export interface RepoLayer {
   why?: string
 }
 
-/** ADR-0107: every `repoSkills` entry, in order, with what its root ships; `why` when that cannot be read. */
 export async function repoLayers(list: readonly RepoSkills[], home: string): Promise<RepoLayer[]> {
   return Promise.all(
     list.map(async (e): Promise<RepoLayer> => {
@@ -437,11 +396,6 @@ export function skillScopeHookPart(
   }
 }
 
-/**
- * ADR-0106, ADR-0107: the lines a Launch prints when the user's own `--settings` or `skills.config` leaves no room:
- * one for the skills scopes hide, one for the repository's on-demand skills, each only when there are some.
- * ADR-0108: one more for the skills the repository's `collapse` names. ADR-0143: and one for the manual skills.
- */
 export function skillScopeOwnLines(
   env: Env,
   own: string,

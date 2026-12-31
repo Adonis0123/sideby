@@ -1,5 +1,3 @@
-// The Panel's Session History endpoints (spec §3.33, ADR-0042): reading writes nothing, so a read-only Panel answers;
-// paths come back with `~`; bad input is refused with what to do; clearing the index is a write.
 import assert from 'node:assert/strict'
 import { createServer, request as httpRequest, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -105,7 +103,6 @@ describe('panel history endpoints', () => {
       )
       try {
         const hdr = { origin: `http://127.0.0.1:${port}`, 'x-sideby-token': handler.token }
-        // The first answer may come while the index is still being built; ask until it is in.
         let r = await post(port, '/api/history', hdr, { since: 'all' })
         for (let i = 0; i < 100 && (r.body.total as number) === 0; i++) {
           await new Promise((ok) => setTimeout(ok, 30))
@@ -118,7 +115,6 @@ describe('panel history endpoints', () => {
         assert.equal(s.sessionId, SID)
         assert.equal(s.cwd, '~/code/app')
         assert.equal(s.project, '~/code/app')
-        // What is pasted (the continue command, the reference for another AI) keeps real paths; what is shown does not.
         const { continueCommand: _cmd, reference: _ref, ...shown } = s
         assert.ok(
           !JSON.stringify({ ...r.body, sessions: [shown] }).includes(h.env.HOME!),

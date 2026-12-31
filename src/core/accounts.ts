@@ -24,15 +24,10 @@ export function accountDirOf(family: FamilyDef, home: string, name: string): str
   return join(home, ...family.layout.account.replace('<name>', name).split('/'))
 }
 
-/** Why a Main-only Family (ADR-0047) has no other Account, and what the user can do instead. */
 export function mainOnlyMessage(family: FamilyDef): string {
   return `${family.title} keeps one sign-in per computer, so sideby supports only its main account for now; run \`sideby run ${family.id}:main\` to use it`
 }
 
-/**
- * Shared validator for `FamilyDef.layout.{main,account}` across plugin validation, discovery and creation
- * (ADR-0090): uses `/` separators, rejects empty/`.`/`..` segments, and requires one `<name>` when `withName`.
- */
 export function layoutPathProblem(rel: unknown, opts: { withName?: boolean } = {}): string | undefined {
   if (typeof rel !== 'string' || !rel.trim()) return 'path must be non-empty'
   if (rel.includes('\\') || rel.startsWith('/') || /^[A-Za-z]:/.test(rel))
@@ -66,10 +61,6 @@ function splitLayout(family: FamilyDef): {
   }
 }
 
-/**
- * The Account for this Family and name, read from its directory: the one place an Account is built.
- * Whether it is an API Account follows the Secret File on disk (and `secretFileMeansApi` / `noApi`).
- */
 export async function accountAt(family: FamilyDef, home: string, name: string): Promise<Account> {
   const dir = accountDirOf(family, home, name)
   const secretFile = join(dir, 'proxy.env')
@@ -86,28 +77,20 @@ export async function accountAt(family: FamilyDef, home: string, name: string): 
   }
 }
 
-/**
- * A directory that merely matches the name pattern (for example `~/.claude-code-router`, another tool's
- * config) is not an Account: it must hold a Secret File or one of the Family's Shared Items, or be empty.
- */
 async function looksLikeAccount(family: FamilyDef, dir: string): Promise<boolean> {
   const markers = [
     ...(family.noApi ? [] : ['proxy.env']),
     ...(family.markers ?? family.sharedItems.map((i) => i.path)),
   ]
   for (const p of markers) if (await lstatOrNull(join(dir, p))) return true
-  // A freshly created Account may have nothing to share yet; another tool's directory is never empty.
   try {
+    // WHY: a new Account may share nothing yet; another tool's (`~/.claude-code-router`) is never empty.
     return (await readdir(dir)).length === 0
   } catch {
     return false
   }
 }
 
-/**
- * Discovers the Main Account (if its directory exists) and every `<prefix><name><suffix>` directory in HOME. A
- * Main-only Family (ADR-0047) has only its Main Account: HOME is not scanned for it.
- */
 export async function discoverAccounts(
   family: FamilyDef,
   home: string,
@@ -119,7 +102,7 @@ export async function discoverAccounts(
   if ((await statOrNull(main))?.isDirectory()) out.push(await accountAt(family, home, 'main'))
   if (!family.layout.account) return out
   const { parentRel, prefix, suffix, rest } = splitLayout(family)
-  // WHY: every parent directory along a nested `layout.account` (e.g. `~/.gemini`, ADR-0090) must be a real directory.
+  // WHY: no folder down to a non-main Account may be a link: a repair could write into the Main Account.
   let scanDir = home
   if (parentRel) {
     for (const seg of parentRel.split('/')) {
@@ -148,8 +131,6 @@ export async function discoverAccounts(
     const name = e.slice(prefix.length, e.length - suffix.length)
     if (!ACCOUNT_NAME.test(name) || name === 'main') continue
     if (ignore.has(`${family.id}:${name}`)) continue
-    // A non-main Account must be a real directory at every level: a symlinked `~/.claude-work` pointing at
-    // `~/.claude` would make every repair write into the Main Account. Only the Main Account may be a link.
     let dir = join(scanDir, e)
     if (!(await lstatOrNull(dir))?.isDirectory()) continue
     let nestedOk = true
@@ -173,7 +154,6 @@ export async function discoverAccounts(
 
 export class AccountRefError extends UserError {}
 
-/** Resolves `<family>:<name>`, an alias from the config, or a name unique across Families. */
 export function resolveRef(
   ref: string,
   accounts: readonly Account[],
@@ -194,7 +174,6 @@ export function resolveRef(
   throw new AccountRefError(`${ref} is ambiguous; use one of: ${hits.map((a) => a.ref).join(', ')}`)
 }
 
-/** Alias names per Account ref, sorted. An alias whose target matches no Account is left out. */
 export function aliasesByAccount(
   aliases: Readonly<Record<string, string>> | undefined,
   accounts: readonly Account[],
@@ -212,10 +191,6 @@ export function aliasesByAccount(
   return out
 }
 
-/**
- * The argument lists an Account may start with: its config `accounts.<ref>.args`, then each of its short commands'
- * own arguments. Doctor and the Panel read them to tell whether its sessions start in bypass permission mode.
- */
 export function startArgsOf(
   config: Pick<Config, 'accounts' | 'aliases' | 'families'>,
   accounts: readonly Account[],

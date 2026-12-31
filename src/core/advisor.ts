@@ -1,13 +1,6 @@
-// Advisor (spec §3.41, ADR-0074): Claude Code's advisor lets a session ask a stronger model for advice at key moments.
-// sideby reads two things of each Claude subscription Account's `settings.json` (grouped by the real file, as Remote
-// Control does, ADR-0017): the top-level `advisorModel`, and whether `env.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS` is
-// true, which makes Claude Code hide the advisor. Choosing a model writes `advisorModel` and, where that variable stands
-// in the way, removes it, in one confirmed write with one undo record. No other key or `env` entry is ever read into an
-// output, an error or the undo record; writes go through `writeIfUnchanged`, keep every other key and `env` entry, and
-// never create, replace or retarget a link. While config `advisor.unlock` is on, sideby also unlocks the advisor at
-// launch with one environment variable. API Accounts that share such a file keep the variable another way: the same
-// change turns config `claude.apiBetasOff` on, and sideby then sets it when it starts them (gateways often reject the
-// headers experimental features send).
+// WHY: ADR-0074. The settings file may hold secrets: only the key and `env` entry handled here may reach an
+// output, an error or the undo record. Gateways often reject the headers of experimental features, so API
+// Accounts that share the file must get the removed variable back at launch (`claude.apiBetasOff`).
 import { rm } from 'node:fs/promises'
 import type { Account, Env, ReadContext } from '../types.ts'
 import {
@@ -26,7 +19,6 @@ import { editConfigAdvisor, editConfigClaude } from './config.ts'
 import { UserError } from './errors.ts'
 
 export const ADVISOR_KEY = 'advisorModel'
-/** The aliases Claude Code's `/advisor` takes, in the order the Panel and the CLI show them. */
 export const ADVISOR_MODELS = ['fable', 'opus', 'sonnet'] as const
 export type AdvisorModel = (typeof ADVISOR_MODELS)[number]
 export type AdvisorChoice = AdvisorModel | 'off'
@@ -34,14 +26,8 @@ export const ADVISOR_CHOICES: readonly AdvisorChoice[] = [...ADVISOR_MODELS, 'of
 export const isAdvisorChoice = (v: unknown): v is AdvisorChoice =>
   typeof v === 'string' && (ADVISOR_CHOICES as readonly string[]).includes(v)
 
-/** Set at launch while config `advisor.unlock` is on: Claude Code then offers the advisor without waiting for Anthropic's rollout. */
 export const ADVISOR_UNLOCK_VAR = 'CLAUDE_CODE_ENABLE_EXPERIMENTAL_ADVISOR_TOOL'
-/**
- * Turns off every experimental feature of Claude Code, the advisor among them, also with `ADVISOR_UNLOCK_VAR` set
- * (tried with Claude Code 2.1.322 on 2026-11-13). Users often keep it in a settings file's `env`.
- */
 export const BETAS_VAR = 'CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS'
-/** Variables that make Claude Code hide the advisor whatever else is set. sideby never changes them in the shell. */
 export const ADVISOR_OFF_VARS = ['CLAUDE_CODE_DISABLE_ADVISOR_TOOL', BETAS_VAR] as const
 
 const TITLE: Record<AdvisorModel, string> = { fable: 'Fable', opus: 'Opus', sonnet: 'Sonnet' }
@@ -49,70 +35,38 @@ const RECORDS = 'advisor'
 const ENV_NOT_OBJECT =
   'settings.json has an `env` that is not a JSON object; fix it in the file, then try again'
 
-/**
- * A model alias: the advisor asks that model; `other`: a value sideby does not offer (a full model id, kept in `model`
- * when it looks like one); `off`: not set or empty; `missing`: the Account has no `settings.json`; `blocked`: see
- * `reason`.
- */
 export type AdvisorState = AdvisorModel | 'other' | 'off' | 'missing' | 'blocked'
 
 export interface AdvisorGroup {
-  /** The real settings file (canonical); for `missing`, where it would be. */
   file: string
-  /** Refs of the subscription Accounts whose `settings.json` is `file`, in discovery order. */
   accounts: string[]
   state: AdvisorState
-  /** For `other`: the model id the file names, when it is a plain model id (letters, digits, `.-_:@[]`). */
   model?: string
-  /**
-   * The file's `env` sets `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS` to a true value, so Claude Code turns off its
-   * experimental features there, the advisor among them. Choosing a model offers to remove it.
-   */
   betasOff?: true
-  /** That value as JSON (`"1"`, `"true"`, …), for a preview; only with `betasOff`. */
   betasValue?: string
-  /**
-   * Refs of the API Accounts that use this same file. Gateways often reject the headers experimental features send, so
-   * where the variable is removed for the advisor, config `claude.apiBetasOff` gives it to these at launch instead.
-   */
   apiAccounts?: string[]
-  /** For `blocked` and `missing`: why, as a code the Panel words in its language. */
   why?: SettingsProblem
-  /** For `blocked` and `missing`: why, and what to do. */
   reason?: string
-  /** sideby set it here and can put the earlier value back. */
   undo: boolean
-  /** With `undo`: the change turned config `claude.apiBetasOff` on for this file's API Accounts, and undo turns it back. */
   undoApiBetas?: true
-  /**
-   * With `undo`: undo changes `advisorModel`, back to this value as JSON, or `removed` when the file had none. Absent
-   * when the change kept the model the file already named (it only removed the `env` entry).
-   */
   undoModel?: string
-  /** With `undo`: undo puts `env.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS` back, with this value as JSON. */
   undoBetas?: string
 }
 
 export interface AdvisorStatus {
   groups: AdvisorGroup[]
-  /** Config `advisor.unlock`: sessions sideby starts get `CLAUDE_CODE_ENABLE_EXPERIMENTAL_ADVISOR_TOOL=1`. */
   unlock: boolean
-  /** Config `claude.apiBetasOff`: Claude API Accounts sideby starts get `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1`. */
   apiBetasOff: boolean
-  /** The variable in sideby's own environment that makes Claude Code hide the advisor, when one is set. */
   envOff?: string
 }
 
-/** The two sideby settings a change reads: config `advisor.unlock` and config `claude.apiBetasOff`. */
 export interface AdvisorConfigState {
   unlock: boolean
   apiBetasOff: boolean
 }
 
-/** What a preview showed of one file: a change refuses a file that no longer holds this (`AdvisorGroup` fields). */
 export type AdvisorSeen = Pick<AdvisorGroup, 'file' | 'state' | 'model' | 'betasValue'>
 
-/** Whether `obj` still holds what `seen` showed: the same `advisorModel` reading and the same true env entry. */
 function looksAsSeen(obj: Json, seen: AdvisorSeen): boolean {
   const now = stateOf(obj[ADVISOR_KEY])
   const betas = isObj(obj.env) ? obj.env[BETAS_VAR] : undefined
@@ -125,29 +79,20 @@ const CHANGED_SINCE =
 
 export interface AdvisorChange {
   ok: boolean
-  /** One line per group that was meant to change. */
   results: KeyResult[]
-  /** This change turned config `advisor.unlock` on. */
   unlocked: boolean
-  /** This change set config `claude.apiBetasOff` to this value (on with a change, back off with an undo). */
   apiBetas?: boolean
   message: string
 }
 
-/** What sideby keeps to undo one change of a settings file. Only `advisorModel` and the one `env` entry. */
 interface AdvisorRecord {
   file: string
-  /** `advisorModel` was there, with `previous`. */
   hadKey: boolean
   previous?: unknown
-  /** Where `advisorModel` stood among the top-level keys, when `off` removed it. */
   index?: number
-  /** The alias sideby wrote; absent when it removed the key (`removed`). */
   wrote?: string
   removed?: true
-  /** `env.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS` that sideby removed: its value and its place in `env`. */
   betas?: { previous: unknown; index: number }
-  /** The same change turned config `claude.apiBetasOff` on for this file's API Accounts; `previous` is its earlier value (null: not set). */
   apiBetas?: { previous: boolean | null }
   at: string
 }
@@ -164,21 +109,15 @@ function stateOf(v: unknown): { state: AdvisorState; model?: string } {
   return MODEL_ID.test(text) ? { state: 'other', model: text } : { state: 'other' }
 }
 
-/** Claude Code's own reading of an environment value as true. */
 function truthy(v: unknown): boolean {
   if (v === true) return true
   return typeof v === 'string' && ['1', 'true', 'yes', 'on'].includes(v.trim().toLowerCase())
 }
 
-/** The first variable of `ADVISOR_OFF_VARS` that `env` sets to a true value, or undefined. */
 export function advisorOffVar(env: Env): string | undefined {
   return ADVISOR_OFF_VARS.find((v) => truthy(env[v]))
 }
 
-/**
- * Unlocks the advisor in `env` for a Claude subscription Account's Launch: sets `ADVISOR_UNLOCK_VAR` unless the
- * environment already sets it or one of `ADVISOR_OFF_VARS`. Returns whether it set it.
- */
 export function unlockAdvisorEnv(env: Env, familyId: string, account: Pick<Account, 'kind'>): boolean {
   if (familyId !== 'claude' || account.kind === 'api') return false
   if (advisorOffVar(env) || env[ADVISOR_UNLOCK_VAR] !== undefined) return false
@@ -186,11 +125,6 @@ export function unlockAdvisorEnv(env: Env, familyId: string, account: Pick<Accou
   return true
 }
 
-/**
- * Config `claude.apiBetasOff` at a Claude API Account's Launch: sets `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1` unless
- * the environment already sets it. Runs before the Account's Secret File is read, so `proxy.env` still decides.
- * Returns whether it set it.
- */
 export function apiBetasEnv(env: Env, familyId: string, account: Pick<Account, 'kind'>): boolean {
   if (familyId !== 'claude' || account.kind !== 'api' || env[BETAS_VAR] !== undefined) return false
   env[BETAS_VAR] = '1'
@@ -199,7 +133,6 @@ export function apiBetasEnv(env: Env, familyId: string, account: Pick<Account, '
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
-/** Whether `obj` still holds what the record says sideby wrote (or still lacks the `advisorModel` it removed). */
 function holds(obj: Json, r: AdvisorRecord): boolean {
   return r.removed ? !Object.hasOwn(obj, ADVISOR_KEY) : same(obj[ADVISOR_KEY], r.wrote)
 }
@@ -214,7 +147,6 @@ async function readRecord(stateDir: string, file: string): Promise<AdvisorRecord
   return r as unknown as AdvisorRecord
 }
 
-/** What undo would change in `obj`, from the record of the change it undoes (`AdvisorGroup.undoModel` and on). */
 function undoParts(
   obj: Json,
   r: AdvisorRecord,
@@ -229,17 +161,12 @@ function undoParts(
   }
 }
 
-/** `obj` with `key` set to `value` at `index` among its keys (at the end without one), keeping the others' order. */
 function insertAt(obj: Json, key: string, value: unknown, index?: number): Json {
   const entries: [string, unknown][] = Object.entries(obj).filter(([k]) => k !== key)
   entries.splice(Math.min(index ?? entries.length, entries.length), 0, [key, value])
   return Object.fromEntries(entries)
 }
 
-/**
- * Every Claude subscription Account's advisor, grouped by the file it lives in, with the API Accounts that share each
- * file. Writes nothing. A file only API Accounts use is left out: the advisor needs a Claude login.
- */
 export async function advisorGroups(accounts: readonly Account[], ctx: ReadContext): Promise<AdvisorGroup[]> {
   const claude = accounts.filter((a) => a.family === 'claude')
   const api = new Set(claude.filter((a) => a.kind === 'api').map((a) => a.ref))
@@ -275,10 +202,6 @@ export async function advisorGroups(accounts: readonly Account[], ctx: ReadConte
   return out
 }
 
-/**
- * The groups, the two sideby settings and any variable in sideby's own environment that hides the advisor. Writes
- * nothing.
- */
 export async function advisorStatus(
   accounts: readonly Account[],
   ctx: ReadContext,
@@ -293,7 +216,6 @@ export async function advisorStatus(
   }
 }
 
-/** `account` when the advisor can be set for it; else a UserError that says what to do. */
 export function checkAdvisorAccount(account: Account): Account {
   if (account.family !== 'claude')
     throw new UserError(
@@ -306,7 +228,6 @@ export function checkAdvisorAccount(account: Account): Account {
   return account
 }
 
-/** The groups `account` (a ref) uses, or every group without one. */
 export function advisorScope<G extends { accounts: readonly string[] }>(
   groups: readonly G[],
   account?: string,
@@ -314,14 +235,7 @@ export function advisorScope<G extends { accounts: readonly string[] }>(
   return account ? groups.filter((g) => g.accounts.includes(account)) : [...groups]
 }
 
-/**
- * What choosing `to` changes, the one rule for the CLI, the Panel's server and its page: `todo`, the groups sideby can
- * write that do not hold `to` yet or, for a model, whose `env` turns experimental features off (also when they already
- * name it); `unlocks`, whether config `advisor.unlock` turns on (a model, while it is off, when some group has or gets
- * that model); and `apiBetas`, whether config `claude.apiBetasOff` turns on (while it is off, when the variable leaves
- * a file that API Accounts also use, so they keep it). Choosing the model the files already name is still a change
- * while either is set. Self-contained, so the Panel page runs this same function (page-script.ts).
- */
+// WHY: copied into the Panel page with `toString()`, so it may use nothing outside its own body.
 export function advisorPending<
   G extends { state: string; betasOff?: boolean; apiAccounts?: readonly string[] },
 >(
@@ -343,11 +257,6 @@ export function advisorPending<
   return { todo, unlocks, apiBetas }
 }
 
-/**
- * What choosing `to` would do in `scope` (`advisorPending`), with the groups whose
- * `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS` is removed with it, the API Accounts that use those files, and the groups
- * sideby cannot change. Nothing to do when there are no groups to write and no unlock.
- */
 export function advisorPlan<G extends { state: string; betasOff?: boolean; apiAccounts?: readonly string[] }>(
   scope: readonly G[],
   to: AdvisorChoice,
@@ -365,7 +274,6 @@ export function advisorPlan<G extends { state: string; betasOff?: boolean; apiAc
   }
 }
 
-/** What a change says when there is nothing to do: always `ok: false`, so the CLI exits 1. */
 export function advisorNothingToDo(
   action: AdvisorChoice | 'undo',
   scope: readonly AdvisorGroup[],
@@ -400,10 +308,6 @@ function doneMessage(to: AdvisorChoice, betas: boolean, api: string[]): string {
     .join(' ')
 }
 
-/**
- * Puts config `claude.apiBetasOff` back to `previous` (null: not set, which removes the key and an emptied section),
- * only while it still holds the `true` sideby wrote. Whether it changed it.
- */
 async function restoreApiBetas(configFile: string, previous: boolean | null): Promise<boolean> {
   const r = await editConfigClaude(configFile, (c) => {
     if (c.apiBetasOff !== true) return null
@@ -414,12 +318,6 @@ async function restoreApiBetas(configFile: string, previous: boolean | null): Pr
   return r.changed
 }
 
-/**
- * One settings file's change: `advisorModel` set to `to` (`off` removes it) and, for a model, a true
- * `env.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS` removed (the `env` object stays, even when empty), in one write. Leaves
- * an undo record of exactly those two entries, and of `apiBetas` (the earlier config `claude.apiBetasOff`) when the
- * same change turned that on for this file's API Accounts.
- */
 async function writeGroup(
   stateDir: string,
   g: AdvisorGroup,
@@ -461,7 +359,6 @@ async function writeGroup(
         const betas = dropBetas && isObj(obj.env) && truthy(obj.env[BETAS_VAR])
         if (stateOf(obj[ADVISOR_KEY]).state === to && !betas)
           return 'It was set that way meanwhile; nothing changed.'
-        // Read under the lock: the write must be the one the plan (or the Panel's preview) was made for.
         return looksAsSeen(obj, seen) ? null : CHANGED_SINCE
       },
     )
@@ -480,12 +377,6 @@ async function writeGroup(
   }
 }
 
-/**
- * Sets `advisorModel` to `to` (`off` removes the key) in every group of the scope that does not hold it yet, and for a
- * model removes a true `env.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS`, remembering how to undo it. Where that file also
- * serves API Accounts, config `claude.apiBetasOff` turns on first, so they never start without the variable. A model
- * also turns config `advisor.unlock` on when it is off, once a file was written or none needed it.
- */
 export async function setAdvisor(
   accounts: readonly Account[],
   ctx: ReadContext,
@@ -493,7 +384,6 @@ export async function setAdvisor(
   opts: AdvisorConfigState & {
     configFile: string
     account?: string
-    /** The files as a preview showed them; a file missing here or no longer like this is not written. */
     seen?: readonly AdvisorSeen[]
   },
 ): Promise<AdvisorChange> {
@@ -530,7 +420,6 @@ export async function setAdvisor(
       })
   }
   const results: KeyResult[] = written.map(({ betas: _b, api: _a, ...r }) => r)
-  // No file the API Accounts use lost the variable after all: the config goes back as it was.
   const apiOn = apiPrev !== undefined && written.some((r) => r.api)
   if (apiPrev && !apiOn) await restoreApiBetas(opts.configFile, apiPrev.previous).catch(() => false)
   let ok = results.every((r) => r.ok)
@@ -564,18 +453,10 @@ export async function setAdvisor(
   }
 }
 
-/** Groups sideby can put back: it wrote there and the key still holds what it wrote. */
 export function advisorGroupsToUndo(groups: readonly AdvisorGroup[]): AdvisorGroup[] {
   return groups.filter((g) => g.undo)
 }
 
-/**
- * Puts back what each file had before the last change, each entry at its old place, only while `advisorModel` still
- * holds what sideby wrote; a removed `env.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS` comes back only while it is still
- * absent. Then config `claude.apiBetasOff` goes back to its earlier value, when that change turned it on, it still
- * holds `true` and no file the API Accounts use still lacks the variable because of sideby. Leaves config
- * `advisor.unlock` as it is.
- */
 export async function undoAdvisor(
   accounts: readonly Account[],
   ctx: ReadContext,
@@ -588,7 +469,6 @@ export async function undoAdvisor(
   let apiPrev: boolean | null | undefined
   let apiBack = true
   for (const g of todo) {
-    // The record is read under the lock, so it is the one of the last change that finished.
     const box: { record?: AdvisorRecord } = {}
     let back = false
     const failed = await lockedSettingsChange(ctx.stateDir, g.file, async () => {
@@ -620,7 +500,6 @@ export async function undoAdvisor(
     })
     const record = box.record
     if (!record && !failed) continue
-    // The lock stayed held, so its record was not read: the file may still need config claude.apiBetasOff.
     if (!record) apiBack = false
     if (record?.apiBetas) {
       apiPrev ??= record.apiBetas.previous
@@ -628,7 +507,6 @@ export async function undoAdvisor(
     }
     results.push({ file: g.file, accounts: g.accounts, ok: !failed, message: failed ?? 'Put back.' })
   }
-  // A file sideby did not put back keeps its record: its API Accounts still need the variable from sideby.
   for (const g of groups)
     if (g.apiAccounts?.length && !todo.includes(g) && (await readRecord(ctx.stateDir, g.file))?.apiBetas)
       apiBack = false
@@ -659,10 +537,6 @@ export async function undoAdvisor(
   }
 }
 
-/**
- * Turns config `advisor.unlock` on or off. Off removes the key (and the section once it is empty). `ok: false` when it
- * already was, so the CLI exits 1.
- */
 export async function setAdvisorUnlock(
   configFile: string,
   on: boolean,
