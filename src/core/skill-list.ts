@@ -2,7 +2,7 @@
 // it. Read-only and bounded: the folders in `families/skill-hosts.ts`, one level deep, only the frontmatter of each
 // SKILL.md, the `exclude` list of the files the Host itself reads, and one optional hint file any tool may write
 // (`<config dir>/skill-hints.json`). No network, no Host started, nothing written. One bad skill never ends the list.
-import { type Dirent, constants as FS } from 'node:fs'
+import { type BigIntStats, type Dirent, constants as FS } from 'node:fs'
 import { lstat, open, readdir, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { type SkillHostRow, type SkillPlaces, skillHostOf } from '../families/skill-hosts.ts'
@@ -221,22 +221,25 @@ export function parseSkillHints(text: string): SkillHints {
   return { state: 'read', skills, ...(flowName ? { flowName } : {}), ...parseGuide(j) }
 }
 
+const fileVersion = (st: BigIntStats) => `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`
+
 /** WHY: a folder may hold anything, a FIFO included, so only a regular file is read, at most `max` bytes. */
-async function readHead(path: string, max: number, noLink = false): Promise<{ text: string; size: number }> {
+async function readHead(path: string, max: number, noLink = false) {
   const own = noLink ? await openRegularFile(path) : undefined
   if (own && !own.ok) throw own.error ?? Object.assign(new Error('not a file'), { code: 'EINVAL' })
   const fh = own?.handle ?? (await open(path, FS.O_RDONLY | (FS.O_NONBLOCK ?? 0)))
   try {
-    const st = await fh.stat()
+    const st = await fh.stat({ bigint: true })
     if (!st.isFile()) throw Object.assign(new Error('not a file'), { code: 'EINVAL' })
-    const buf = Buffer.alloc(Math.min(max, st.size))
+    const size = Number(st.size)
+    const buf = Buffer.alloc(Math.min(max, size))
     let n = 0
     while (n < buf.length) {
       const { bytesRead } = await fh.read(buf, n, buf.length - n, n)
       if (!bytesRead) break
       n += bytesRead
     }
-    return { text: buf.toString('utf8', 0, n), size: st.size }
+    return { text: buf.toString('utf8', 0, n), size, version: fileVersion(st) }
   } finally {
     await fh.close()
   }
@@ -308,14 +311,23 @@ interface Found extends SkillFront {
   linked?: true
 }
 
-function reader(problems: string[], home: string, noLinks = false) {
+type HeaderCache = { headers: Map<string, SkillFront>; insert?: string }
+const callName = (front: SkillFront, folder: string) =>
+  front.name && SKILL_NAME.test(front.name) ? front.name : folder
+
+function reader(problems: string[], home: string, noLinks = false, cache?: HeaderCache) {
   const roots = new Map<string, Promise<Found[]>>()
   const files = new Map<string, Promise<{ front: SkillFront; installedAt?: string }>>()
 
   async function readSkill(real: string, path: string) {
     let front: SkillFront = { front: false, manual: false, aiOnly: false }
     try {
-      front = parseSkillFront((await readHead(join(real, 'SKILL.md'), HEAD_BYTES, noLinks)).text)
+      const head = await readHead(join(real, 'SKILL.md'), HEAD_BYTES, noLinks)
+      front = parseSkillFront(head.text)
+      if (cache && front.front) {
+        cache.headers.set(head.version, front)
+        if (cache.headers.size > 2 * MAX_PER_FOLDER) cache.headers.delete(cache.headers.keys().next().value!)
+      }
       if (!front.front)
         problems.push(
           `${tildify(path, home)}/SKILL.md has no complete "---" header, so it shows without a hint`,
@@ -345,10 +357,15 @@ function reader(problems: string[], home: string, noLinks = false) {
       named.slice(0, MAX_PER_FOLDER).map(async (e): Promise<Found | null> => {
         const path = join(root, e.name)
         let linked = false
+        let header: SkillFront | undefined
         try {
-          const st = await (noLinks ? lstat : stat)(join(path, 'SKILL.md'))
+          const st = await (noLinks ? lstat : stat)(join(path, 'SKILL.md'), { bigint: true })
           linked = st.isSymbolicLink()
           if (!linked && !st.isFile()) return null
+          if (cache?.insert && st.ino !== 0n) {
+            header = cache.headers.get(fileVersion(st))
+            if (header && callName(header, e.name) !== cache.insert) return null
+          }
         } catch (err) {
           if (gone(err)) return null
         }
@@ -367,14 +384,14 @@ function reader(problems: string[], home: string, noLinks = false) {
           }
         let file = files.get(real)
         if (!file) {
-          file = readSkill(real, path)
+          file = header ? Promise.resolve({ front: header }) : readSkill(real, path)
           files.set(real, file)
         }
         const { front, installedAt } = await file
         return {
           ...front,
           folder: e.name,
-          call: front.name && SKILL_NAME.test(front.name) ? front.name : e.name,
+          call: callName(front, e.name),
           path,
           real,
           ...(installedAt ? { installedAt } : {}),
@@ -561,15 +578,15 @@ const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
 
 const byDay = (a: ListedSkill, b: ListedSkill) => byText(b.installedAt ?? '', a.installedAt ?? '')
 
-export async function listSkills(o: SkillListInput): Promise<SkillList> {
+export async function listSkills(o: SkillListInput, cache?: HeaderCache): Promise<SkillList> {
   const problems: string[] = []
-  const scan = reader(problems, o.home, o.noLinks)
+  const scan = reader(problems, o.home, o.noLinks, o.noLinks ? undefined : cache)
   const show = (p: string) => tildify(p, o.home)
   const hintPath = join(o.configDir, SKILL_HINT_FILE)
   const [{ checkout, dirs }, hints, files] = await Promise.all([
     foldersUp(o.dir),
-    readSkillHints(hintPath),
-    readWorkflows(join(o.configDir, 'workflows'), show, problems),
+    cache?.insert ? ({ state: 'missing', skills: new Map() } as SkillHints) : readSkillHints(hintPath),
+    cache?.insert ? [] : readWorkflows(join(o.configDir, 'workflows'), show, problems),
   ])
   if (hints.problem)
     problems.push(
@@ -608,6 +625,7 @@ export async function listSkills(o: SkillListInput): Promise<SkillList> {
     ])
     const excluded = new Set(off.flat())
     const add = (f: Found, fromProject: boolean) => {
+      if (cache?.insert && f.call !== cache.insert) return
       const state = inHost(row, f, excluded, o.session)
       const r = rows.get(f.call) ?? { first: f, all: [], project: false, in: new Map<string, SkillInHost>() }
       if (!r.all.some((x) => x.path === f.path)) r.all.push(f)

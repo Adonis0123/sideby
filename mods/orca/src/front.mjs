@@ -15,8 +15,8 @@ const ANSWER_MS = 2_000
 // WHY: Orca runs plugins in Electron or in a runtime of its own (1.4.323), which names this folder only in its environment.
 export const resourcesOf = ({ resourcesPath, env }) => resourcesPath || env.ORCA_APP_RESOURCES_PATH || ''
 
-// WHY: Codex shows a skill, and lets Enter pick it, only while the cursor touches its `$name` (ADR-0139).
-export const callText = (call) => (call.startsWith('$') ? call : `${call} `)
+// A space after $name closes the Codex picker. A slash command can only start at character zero (ADR-0173).
+export const callText = (call) => (call.startsWith('$') ? ` ${call}` : `${call} `)
 
 let client = null
 /** The tabs of one workspace on this computer's Orca, or null when it gives no answer. */
@@ -69,5 +69,6 @@ export function frontOf(snap, terminals) {
   if (!shown || typeof tab.terminal !== 'string' || !terminals.includes(tab.terminal))
     return { kind: 'other' }
   const asks = state === 'waiting' || state === 'blocked'
-  return { kind: 'terminal', terminal: tab.terminal, agent, asks, ...last }
+  const codexRun = tab.launchAgent === 'codex' && typeof tab.incarnationId === 'string' && tab.incarnationId
+  return { kind: 'terminal', terminal: tab.terminal, agent, asks, ...last, ...(codexRun ? { codexRun } : {}) }
 }

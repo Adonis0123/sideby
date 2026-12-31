@@ -1338,8 +1338,7 @@ async function defaultReadSessions(signal) {
   })
 }
 
-// ADR-0160: Orca's plugin API reads what a terminal printed, not the screen it shows, and a call may be typed only where
-// the screen shows an AI's input (ADR-0139). So the screen comes from Orca's documented CLI command.
+// ADR-0160, ADR-0173: on hosts without terminal.readScreen only the CLI can read the current frame.
 const defaultReadScreen = (terminal, signal) =>
   orcaResult(['terminal', 'read', '--terminal', terminal, '--screen'], 'terminal', signal)
 
@@ -2264,10 +2263,12 @@ function hidesSkill(s, family) {
 const skillFile = (origin) => (/[\\/]SKILL\.md$/.test(origin) ? origin : `${origin}/SKILL.md`)
 const folderOf = (path) => path.replace(/[\\/]SKILL\.md$/, '').replace(/[\\/][^\\/]+$/, '')
 const lookedInBy = (data, family) => data?.families?.find?.((f) => f.id === family)?.lookedIn
-/** The first of these copies in a folder this AI reads. WHY: where nobody says which it reads, a copy may be another AI's. */
-function ownFile(origins, reads) {
-  const its = Array.isArray(reads) && origins.find((x) => reads.includes(folderOf(x)))
-  return its ? skillFile(its) : undefined
+/** ADR-0173: only a tie within this AI's folders needs its own load order. */
+function ownFile(origins, reads, ordered = false) {
+  if (!Array.isArray(origins) || !Array.isArray(reads)) return undefined
+  const own = origins.filter((path) => typeof path === 'string' && path && reads.includes(folderOf(path)))
+  if (!ordered && own.length > 1) return ''
+  return own.length ? skillFile(own[0]) : undefined
 }
 const SKILL_FILE_MS = 2_000
 
@@ -2637,8 +2638,8 @@ export default function activate(orca) {
   // apart, whose count starts anew; a clock would not do, as it can be set back.
   const workerId = randomUUID().slice(0, 8)
   let frontReads = 0
-  const chatKeys = new Map()
-  let chatsSeen = 0
+  const inputKeys = new Map()
+  let inputsSeen = 0
 
   function stableOrderFor(key, fallbackMs) {
     const prev = seenChatOrder.get(key)
@@ -3975,7 +3976,7 @@ export default function activate(orca) {
   }
 
   /** ADR-0139: what is in front right now, the AI in it, and the folder of the workspace in front. */
-  async function lookFront() {
+  async function lookFront(forSkill = false) {
     const readSeq = ++frontReads
     if (!sideKnown()) await knowSide()
     const ctx = await orca.host
@@ -3991,13 +3992,27 @@ export default function activate(orca) {
     // WHY: the listing can be 30 s old, and where its program has ended a shell would get the keys.
     const found = inTerminal.get(front.terminal)
     const listed = found && (await isRunning(found.pid)) ? found : undefined
-    const family = normalizeFamily(front.agent ?? listed?.family)
-    const own = normalizeFamily(listed?.family) === family ? listed : undefined
     // WHY: the last path is of the workspace before this one until the next refresh is through.
     const same = lastPathOf === (ctx?.workspaceId ?? null)
     // WHY: a folder elsewhere can have the same path as one here, whose skills are not its own (ADR-0160).
     const away = same ? lastElsewhere || !lastWorkspacePath : await isAway(wsId)
     const folder = away ? '' : cwdFromWorktreeId(tabs?.worktree) || (same && lastWorkspacePath) || ''
+    // WHY: a restored Codex tab can have no status. A launch or title outlives the process and cannot authorize keys.
+    const restored =
+      forSkill &&
+      !away &&
+      front.codexRun &&
+      front.agent === undefined &&
+      !listed &&
+      orca.host.has?.('terminal.confirmCodex') &&
+      (
+        await hostCall('terminal.confirmCodex', {
+          terminalId: front.terminal,
+          incarnationId: front.codexRun,
+        })
+      )?.confirmed === true
+    const family = normalizeFamily(restored ? 'codex' : (front.agent ?? listed?.family))
+    const own = normalizeFamily(listed?.family) === family ? listed : undefined
     return {
       ...front,
       // WHY: Orca shows a workspace but does not say its tabs; the panel says so, or every click would quietly only copy.
@@ -4014,16 +4029,19 @@ export default function activate(orca) {
       readSeq,
     }
   }
-  /** WHY: Orca's own ids stay in the worker, so the panel gets a word that only says whether it is the same Chat. */
-  function chatKeyOf({ kind, place, tabId, pane }) {
-    if (kind !== 'chat') return ''
-    const chat = JSON.stringify([place, tabId, pane])
-    if (!chatKeys.has(chat)) {
-      chatKeys.set(chat, `${workerId}-${++chatsSeen}`)
-      if (chatKeys.size > MAX_SEEN_CHAT_ORDER) chatKeys.delete(chatKeys.keys().next().value)
+  /** WHY: the panel only needs to know whether this is still the same input. Orca's ids stay here. */
+  function inputKey(parts) {
+    const key = JSON.stringify(parts)
+    if (!inputKeys.has(key)) {
+      inputKeys.set(key, `${workerId}-${++inputsSeen}`)
+      if (inputKeys.size > MAX_SEEN_CHAT_ORDER) inputKeys.delete(inputKeys.keys().next().value)
     }
-    return chatKeys.get(chat)
+    return inputKeys.get(key)
   }
+  const chatKeyOf = ({ kind, place, tabId, pane }) =>
+    kind === 'chat' ? inputKey([kind, place, tabId, pane]) : ''
+  const terminalKeyOf = ({ kind, place, tabId, terminal, family, codexRun }) =>
+    kind === 'terminal' && terminal ? inputKey([kind, place, tabId, terminal, family, codexRun]) : ''
   /** What the panel hears about the place in front. */
   const inFrontOf = (at) => ({
     family: at.family,
@@ -4053,9 +4071,7 @@ export default function activate(orca) {
       const hosts = Object.entries(s.families ?? {}).filter(([, f]) => able(f))
       if (!hosts.length) return []
       const { name, hint, hintFrom, description, note, scene, installedAt, installedFrom } = s
-      const from = (Array.isArray(s.origins) ? s.origins : []).filter((x) => typeof x === 'string' && x)
-      // WHY: with several copies the first may be another AI's, so whose it is gets asked at the click ('').
-      const fileFor = (id) => (from.length > 1 ? '' : ownFile(from, lookedInBy(res.data, id)))
+      const fileFor = (id) => ownFile(s.origins, lookedInBy(res.data, id))
       hidden.set(
         name,
         new Map(['claude', 'agy'].filter((id) => hidesSkill(s, id)).map((id) => [id, fileFor(id)])),
@@ -4123,7 +4139,7 @@ export default function activate(orca) {
     return newestSkills
   }
   async function answerSkills(n) {
-    const at = await lookFront()
+    const at = await lookFront(true)
     const { folder, place } = at
     const paste = deps.platform === 'darwin' ? '⌘V' : 'Ctrl+V'
     const say = (list) => ({ paste, place, ...list })
@@ -4205,7 +4221,12 @@ export default function activate(orca) {
     shownSkills.clear()
     return { ok: true, changed: res.data?.changed !== false, list: await skillsNow() }
   })
-  orca.panels.handle('skills.front', async () => inFrontOf(await lookFront()))
+  let keyboardTurn = 0
+  orca.panels.handle('skills.front', async (input) => {
+    if (input?.atClick === true) keyboardTurn++
+    const at = await lookFront(true)
+    return input?.atClick === true ? { terminalKey: terminalKeyOf(at) } : inFrontOf(at)
+  })
   /** ADR-0139: why this place gets no keys, as the word the row shows; undefined where the call can be typed. */
   const noKeysIn = ({ kind, family, asks }) => {
     if (kind !== 'terminal') return kind === 'chat' ? 'paste' : 'copied'
@@ -4226,16 +4247,19 @@ export default function activate(orca) {
   /** ADR-0139: puts the call into the input of the AI in `front`; `say` is null once it is in. */
   async function typeSkill(name, front, since) {
     const { terminal, family, account, cwd } = front
-    const screen = await deps.readScreen(terminal, controller.signal).catch(() => null)
+    const screen = orca.host.has?.('terminal.readScreen')
+      ? await hostCall('terminal.readScreen', { terminalId: terminal })
+      : await deps.readScreen(terminal, controller.signal).catch(() => null)
     // WHY: the user may be in another terminal by now, and the keyboard stays where they are.
-    if (!screen) return { say: 'paste', front: await lookFront() }
+    if (screen?.source !== 'screen' || !Array.isArray(screen.tail))
+      return { say: 'paste', front: await lookFront() }
     const place = { family, account, cwd, screen }
     const got = await deps.addSkill({ name, terminal, ...place }, controller.signal).catch(() => null)
     const text = got?.data?.text
     if (!text) return { say: got?.data?.reason ?? 'paste', front: await lookFront() }
     // WHY: the user may have gone to another tab or to the Chat view while sideby looked, and nobody sees keys there.
-    const now = await lookFront()
-    const same = now.terminal === terminal && now.family === family
+    const now = await lookFront(true)
+    const same = now.terminal === terminal && now.family === family && now.codexRun === front.codexRun
     const no = noKeysIn(now) ?? (!same ? 'copied' : performance.now() - since > LATE_MS ? 'paste' : undefined)
     if (no) {
       unheld = deps.skillTyped({ terminal, typed: false }).catch(() => {})
@@ -4290,7 +4314,7 @@ export default function activate(orca) {
       .listSkills({ ...(folder ? { cwd: folder } : {}), family, all: true }, controller.signal)
       .then((res) => {
         const from = res?.data?.skills?.find((s) => s.name === name)?.origins
-        return ownFile(Array.isArray(from) ? from : [], lookedInBy(res?.data, family)) ?? ''
+        return ownFile(from, lookedInBy(res?.data, family), true) ?? ''
       })
       .catch(() => '')
     let timer
@@ -4301,16 +4325,14 @@ export default function activate(orca) {
     return Promise.race([own, late]).finally(() => clearTimeout(timer))
   }
   /**
-   * ADR-0169: one skill as a Chat takes it. WHY: the space behind it keeps Orca's skill list shut and the next word apart.
-   * Codex finds `$name` anywhere once a space parts it from the word before. Claude Code and Antigravity CLI run `/name`
-   * only at the very start of a message, so a skill they do not see themselves brings its file along.
+   * ADR-0169, ADR-0173: Codex finds `$name` once a space parts it from the word before.
+   * Claude Code and Antigravity CLI run `/name` only at the start, so a hidden skill brings its file along.
    */
   async function chatTextOf(name, family, known) {
     const calls = known.calls.get(name)
-    const own = calls[family]
-    if (own && family === 'codex') return ` ${own} `
+    const own = Object.hasOwn(calls, family) ? calls[family] : undefined
     const file = own ? await hiddenFileOf(name, family, known) : ''
-    return `${own ?? callOf(calls)} ${file ? `(${file}) ` : ''}`
+    return `${callText(own ?? callOf(calls))}${file ? `(${file}) ` : ''}`
   }
 
   // ADR-0139, ADR-0169: one click is one skill. The call goes to the AI's input in the terminal in front, or the panel
@@ -4327,9 +4349,9 @@ export default function activate(orca) {
       const family = left ? opts.originFamily : now.family || (sameChat ? opts.originFamily : '')
       const known = await knownIn(place, now)
       const calls = known?.calls.get(name)
-      const write = calls ? copyAs(n, await chatTextOf(name, family, known)) : Promise.resolve('not-copied')
       return async () => {
-        const got = await write
+        const text = calls ? await chatTextOf(name, family, known) : ''
+        const got = text ? await copyAs(n, text) : 'not-copied'
         const say = got !== 'copied' ? got : family && !calls[family] ? 'no-skill' : 'paste'
         return { say, family: now.family, copied: got === 'copied' }
       }
@@ -4338,15 +4360,24 @@ export default function activate(orca) {
       const finish = opts.mirror ? await copyForChat(at) : null
       return async () => ({ say: null, family: at.family, copied: Boolean((await finish?.())?.copied) })
     }
-    const left = opts.originPlace !== undefined && opts.originPlace !== at.place
+    const left =
+      (opts.originPlace !== undefined && opts.originPlace !== at.place) ||
+      (opts.terminalKey && opts.terminalKey !== terminalKeyOf(at))
     // WHY: what the panel tried to put in was meant for a Chat, and a click from another workspace must not type here.
-    if (left || at.kind === 'chat' || (opts.copyOnly && at.kind !== 'terminal')) return copyForChat(at)
+    if (left || at.kind === 'chat' || opts.copyOnly)
+      return opts.mirror ? copyForChat(at) : async () => ({ say: 'replaced', copied: false })
     const calls = (await knownIn(at.place, at))?.calls.get(name)
     if (!calls) return async () => ({ say: 'not-copied', copied: false })
-    const no = opts.copyOnly ? 'paste' : noKeysIn(at)
+    const no = noKeysIn(at)
     const { say, front, back = front } = no ? { say: no, front: at } : await typeSkill(name, at, since)
+    if (!opts.mirror)
+      return async () => ({
+        say: say === 'no-answer' ? say : 'replaced',
+        family: front.family,
+        copied: false,
+      })
     if (front.kind === 'chat') return copyForChat(front)
-    if (!opts.copyOnly) await backToTerminal(back)
+    await opts.focus(back)
     const { family } = front
     const write = copyAs(n, callText(calls[family] ?? callOf(calls)))
     return async () => {
@@ -4369,11 +4400,13 @@ export default function activate(orca) {
     const chatOnly = input?.inserted === true || input?.copyOnly === true
     const before = lastClick
     const name = typeof input?.name === 'string' ? input.name : ''
-    const at = lookFront()
+    const at = lookFront(!chatOnly)
     at.catch(() => {})
     const mine = { name, at, chatOnly, typed: null, done: null }
     lastClick = mine
-    const pair = run({ name, at, n: ++copies }, async () => {
+    const turn = ++keyboardTurn
+    const focus = (target) => turn === keyboardTurn && backToTerminal(target)
+    const pair = run({ name, at, n: ++copies, focus }, async () => {
       if (input?.again !== true || chatOnly) return null
       const [now, prev, prevTyped] = await Promise.all([
         at.catch(() => null),
@@ -4391,9 +4424,9 @@ export default function activate(orca) {
         now.place !== prev.place
       )
         return null
-      return before.name === name && before.done
-        ? () => before.done
-        : async () => ({ say: 'no-answer', copied: false })
+      if (before.name !== name || !before.done) return async () => ({ say: 'no-answer', copied: false })
+      if (turn === keyboardTurn) await focus(await lookFront())
+      return () => before.done
     })
     mine.typed = pair.typed
     mine.done = pair.done
@@ -4403,22 +4436,28 @@ export default function activate(orca) {
   // WHY: quick clicks land one after another, while slow clipboard helpers do not block the next terminal keystroke.
   let using = Promise.resolve()
   orca.panels.handle('skills.use', (input) =>
-    clicked(input, ({ name, at, n }, sameClick) => {
+    clicked(input, ({ name, at, n, focus }, sameClick) => {
       const word = (key, most) => (typeof input?.[key] === 'string' ? input[key].slice(0, most) : '')
       const opts = {
+        focus,
         inserted: input?.inserted === true,
         mirror: input?.mirror !== false,
         copyOnly: input?.copyOnly === true,
         originFamily: word('originFamily', 40),
         originChat: word('originChat', 40),
+        terminalKey: word('terminalKey', 40),
         // WHY: only looked up among the places listed before, never read as a folder. '' is a place too: no workspace.
         originPlace: typeof input?.originPlace === 'string' ? word('originPlace', 4_096) : undefined,
       }
       const since = performance.now()
-      const typed = using.then(async () => {
-        const same = await sameClick()
-        if (same) return { failed: false, finish: same }
-        const now = await at
+      // WHY: a Chat copy needs the current target, but never the screen or the lock of a previous terminal.
+      const previous = using
+      const typed = at.then(async (now) => {
+        if (now.kind === 'terminal' && !opts.inserted && !opts.copyOnly) {
+          await previous
+          const same = await sameClick()
+          if (same) return { failed: false, finish: same }
+        }
         const finish = await useSkill(name, now, since, n, opts)
         return {
           failed: false,
@@ -4431,7 +4470,7 @@ export default function activate(orca) {
           }),
         }
       })
-      using = typed.catch(() => {}).then(() => unheld)
+      using = Promise.all([previous, typed.catch(() => {})]).then(() => unheld)
       const done = typed.then(async (step) => {
         const res = await step.finish()
         if (res?.say === 'not-copied') step.failed = true
@@ -4444,15 +4483,18 @@ export default function activate(orca) {
   // ADR-0139: the other AI's form of the call, only copied; the keyboard goes back as after any click.
   // WHY: it waits for no slow terminal before it, and does not hold the terminal queue on clipboard writes.
   orca.panels.handle('skills.copy', (input) =>
-    clicked(input, ({ name, at: look, n }, sameClick) => {
+    clicked(input, ({ name, at: look, n, focus }, sameClick) => {
       const typed = (async () => {
         const same = await sameClick()
         if (same) return { failed: false, finish: same }
         const at = await look
-        const call = (await knownIn(at.place, at))?.calls.get(name)?.[input?.family]
+        const place = typeof input?.originPlace === 'string' ? input.originPlace : at.place
+        const calls = (await knownIn(place, at))?.calls.get(name)
+        const family = input?.family
+        const call = typeof family === 'string' && calls && Object.hasOwn(calls, family) && calls[family]
         if (!call) return { failed: true, finish: async () => ({ say: 'not-copied', copied: false }) }
         const write = copyAs(n, callText(call))
-        await backToTerminal(at)
+        if (place === at.place) await focus(at)
         return {
           failed: false,
           finish: async () => {

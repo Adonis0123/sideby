@@ -314,24 +314,24 @@ This workflow has the id `mine` and comes first in the list. Without `flowName`,
 
 In Orca, click a skill anywhere in the panel. What happens depends on what is in front:
 
-- **An AI in a terminal** of the workspace in front: the call, such as `/deploy`, appears at your cursor. sideby does not press Enter, and you go on typing. Click more skills to add more.
-- **An Orca Chat**: when your version of Orca offers `chat.insertInput` to the plugin, the skill goes straight into the Chat's input and focuses it; otherwise the call is copied, the row says so, and you [paste it into the Chat](#a-skill-in-a-chat). One click is one skill.
+- **An AI in a terminal** of the workspace in front: the call, such as `/deploy`, appears at your cursor. sideby does not press Enter, and you go on typing. Click more skills to add more. In a Codex terminal, sideby leaves a space after a unique plain skill name so you can keep typing. Duplicate names or names with a dot keep the picker open.
+- **An Orca Chat** with `chat.insertInput` enabled for the plugin gets the skill at the cursor. When the skill appears as a badge, keep typing. The click never sends your draft. [Some versions of Orca can only copy the call.](#a-skill-in-a-chat)
 - **Something else**, such as a file or a web page: the call is copied, and you paste it where you want it.
 
 When the AI is asking you something, or sideby finds no place to type, the call is copied and the row says why.
 
-Every click also copies the call. The row shows the form of the AI in front. A small grey `$` or `/` at its end copies the form another AI uses, such as `$deploy` for Codex. In Codex, press Enter to pick the skill from the list that opens.
+The row shows the form of the AI in front. A small grey `$` or `/` at its end copies the form another AI uses, such as `$deploy` for Codex.
 
 In the panel, a click on a call copies it.
 
 ### A skill in a Chat
 
-When the row says "Copied. Press ⌘V." (Ctrl+V on Windows and Linux), click into the Chat's input and paste. The copied text ends with a space, so no menu opens over the Chat and you can go on typing right away. For another skill, click it and paste again.
+Where Orca supports insertion, each click asks it to add the skill, even while it looks up the previous one. If Orca opens a list instead of showing a badge, select the matching skill. If the row says "Copied", only the call is on the clipboard. Paste it into your Chat. The last successful copy stays on the clipboard.
 
 Good to know:
 
 - Claude Code and Antigravity CLI start a `/name` skill only at the very start of a message. When the skill is in **Only when you call it** and that AI does not see it, sideby copies the path of its `SKILL.md` too (`/deploy (~/.agents/skills/deploy/SKILL.md)`), so the AI can find it behind a picture or other text. Paste any other skill at the start.
-- In Codex the copied text starts with a space of its own and works anywhere in the message.
+- A copied Codex call has a space before `$deploy` to separate it from your draft. There is no space after it, so Codex can suggest the skill.
 - If a skill shares its name with a built-in Chat command such as `/clear`, type your prompt after `/clear ` before pressing Enter: Orca trims trailing spaces on send and runs a bare `/clear` as a Chat command.
 
 On **Running** in Orca, a session that waits for your next prompt also offers up to three skills you use most at that point. One click there **sends** the skill to that session.
@@ -649,6 +649,6 @@ You need sideby 0.79.0 or later, two or more skills in your home folder, and the
 | Type a word from a step into the search box, such as "online" | The skill of that step |
 | Click into an AI in a terminal, then click a skill | The call appears at the cursor, and nothing is sent |
 | Click into a file, then click a skill | The row says "Copied" |
-| Click into an Orca Chat, then click a skill | Its call is in the input, or the row says "Copied. Press ⌘V." and a paste puts it there |
+| Click into an Orca Chat, then click a skill | With insertion enabled, a known skill appears at the cursor and you can keep typing. If Orca can only copy the call, the row says "Copied" |
 
 **Clean up**: delete `broken.json`, `ship2.json` and, if you do not want it, `ship.json`. Then run `sideby skills workflow auto --yes`.
