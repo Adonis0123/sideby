@@ -75,11 +75,7 @@ export default function drafts(side) {
       ...(some ? body : EMPTY),
     })
     // WHY: `sent` is what sideby was asked to keep; only its answer says that it does.
-    if (got.ok) {
-      d.kept = want
-      if (s) side.tell('kept', s)
-      return
-    }
+    if (got.ok) return want
     if (got.code === 'old') off = true
     // WHY: nobody asked for a save, so a failed one is not told; the next change, tab or leaving tries again.
     if (d.sent === want) d.sent = null
@@ -94,19 +90,17 @@ export default function drafts(side) {
     for (const d of records.values()) void put(d, true)
   }
   /**
-   * ADR-0170: sideby has answered that it keeps what this box holds now; an empty box that it keeps nothing of it. Not
-   * while it is asked for something else: that answer is still to come, and would stand in place of this one.
+   * ADR-0170: sideby is asked, now, to keep what this box holds, and has answered that it does. What it was asked
+   * before says nothing here: another page may have put its own words there since.
    */
-  function has(s) {
-    const d = recordOf(s)
-    return !off && d.kept !== undefined && d.kept === d.sent && d.kept === holds(d).want
-  }
   side.add('keeper', {
     id: 'drafts',
-    has,
     async now(s) {
-      if (!off && !has(s)) await put(recordOf(s), true)
-      return has(s)
+      if (off) return false
+      const d = recordOf(s)
+      d.sent = null
+      const kept = await put(d, true)
+      return kept !== undefined && kept === d.sent && kept === holds(d).want
     },
   })
 

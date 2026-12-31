@@ -5,7 +5,7 @@ export const MAX_QUESTION = 8_000
 
 /**
  * ADR-0170: what a question that waits does when its page learns how its side chat stands. `card`: `behind` the turn it
- * waits for, `at` when it was submitted, `account` and `tools` of who answers as its user saw them then, `held` why it
+ * waits for, `at` when it was submitted, `account`, `service` and `tools` of who answers as its user saw them, `held` why it
  * does not go by itself any more, `going` it is on its way. `now`: the newest turn of the side chat as sideby said it,
  * whether its tab is open, whether another question is on its way, who would answer, the time.
  *
@@ -24,6 +24,6 @@ export function settle(card, now) {
   if (!now.open) return 'closed'
   if (now.sending) return 'moved'
   const { who } = now
-  if (!who || who.account !== card.account || who.tools !== card.tools) return 'who'
+  if (!who || ['account', 'service', 'tools'].some((k) => who[k] !== card[k])) return 'who'
   return 'go'
 }

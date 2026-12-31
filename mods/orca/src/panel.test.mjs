@@ -4585,6 +4585,14 @@ const QUEUE_WANT = {
     [1, 0, 'going', 'card+kept'],
     [0, 0, 'held stopped', 'card+kept'],
   ],
+  // WHY: the Account under the box has the same name and stands for another service by then, with a key of its own.
+  sameRef: [
+    [0, 0, 'none', 'box'],
+    [0, 0, 'held who', 'card+kept'],
+    [0, 0, 'held who', 'card+kept'],
+    [1, 0, 'going', 'card+kept'],
+    [0, 0, 'held stopped', 'card+kept'],
+  ],
   // WHY: ADR-0163: the session got a wider mode since: it goes, and sideby holds it to the mode it read itself.
   mode: [
     [0, 0, 'none', 'box'],
@@ -4662,6 +4670,24 @@ const QUEUE_WANT = {
     [1, 0, 'held reload', 'card+kept'],
     [0, 0, 'held reload', 'card+kept'],
   ],
+  // WHY: another page put its words into the box sideby keeps, and this page last asked it to keep these very ones:
+  // Edit asks anew, and only that answer lets what sideby kept of the card go. `theirBox`: sideby's box is the other's.
+  editTheirs: [
+    [0, 0, 'none', 'box+theirBox'],
+    [0, 0, 'waits', 'card+kept+theirBox'],
+    [0, 0, 'none', 'box'],
+    [1, 0, 'going', 'card+kept+theirBox'],
+    [0, 0, 'none', 'box'],
+  ],
+  // WHY: while sideby is asked to keep the question, the box is emptied and the same words are typed anew: a box that
+  // was touched since Enter is its user's, and sideby's answer takes nothing out of it.
+  retyped: [
+    [0, 0, 'none', 'box'],
+    [0, 0, 'waits', 'card+kept+box'],
+    [0, 0, 'waits', 'card+kept+box'],
+    [1, 0, 'going', 'card+kept+box'],
+    [0, 0, 'held stopped', 'card+kept+box'],
+  ],
   // WHY: another page's question waits in this side chat already: Enter leaves the words in the box and says why.
   full: [
     [0, 0, 'held reload', 'box+theirs'],
@@ -4705,7 +4731,7 @@ const QUEUE_WANT = {
   // WHY: the same words are typed again while the question waits: it goes, and the box keeps its own.
   twin: [
     [0, 0, 'none', 'box'],
-    [0, 0, 'held early', 'card+kept'],
+    [0, 0, 'held early', 'card+kept+box'],
     [1, 0, 'none', 'box+asked'],
     [1, 0, 'going', 'card+kept+box'],
     [0, 0, 'held stopped', 'card+kept+box'],
@@ -4769,7 +4795,7 @@ async function queueAt(state, world = null) {
     hold: null,
     asks: [],
     // WHY: who answers as sideby itself reads it, which is not what a page remembers.
-    core: { account: 'claude:main', tools: true },
+    core: { account: 'claude:main', service: 'claude', tools: true },
     fails: {},
   }
   const chat = () => ({
@@ -4788,8 +4814,8 @@ async function queueAt(state, world = null) {
     const whole = () => last.id === p.after.turn && last.status === 'done' && !last.stopAsked
     const mine = () =>
       kept?.queued === p.queued && kept.behind === p.after.turn && kept.question === p.question
-    if (p.after && !(whole() && mine() && kept.account === w.core.account))
-      return { ok: false, code: 'queue-held' }
+    const who = () => kept.account === w.core.account && kept.service === w.core.service
+    if (p.after && !(whole() && mine() && who())) return { ok: false, code: 'queue-held' }
     const id = `t${w.turns.length + 1}`
     const from = p.queued ? { queued: p.queued } : {}
     const turn = sideTurn({ id, question: p.question, askedAt: new Date().toISOString(), ...from })
@@ -4809,9 +4835,9 @@ async function queueAt(state, world = null) {
     }
     if (now && now.queued !== d.queued && now.queued !== replaces) return { ok: false, code: 'queue-full' }
     const last = w.turns.at(-1)
-    const same = expect?.account === w.core.account && expect.tools === w.core.tools
+    const same = ['account', 'service', 'tools'].every((k) => expect?.[k] === w.core[k])
     const armed = last.status === 'answering' && same
-    const read = armed ? { behind: last.id, account: w.core.account } : {}
+    const read = armed ? { behind: last.id, account: w.core.account, service: w.core.service } : {}
     w.disk.set('next', { ...d, savedAt: new Date().toISOString(), ...read })
     w.id ??= d.queued
     return { ok: true, id: 'c1', kept: true, armed }
@@ -4821,7 +4847,7 @@ async function queueAt(state, world = null) {
       list: () => w.slow ?? { ok: true, drafts: [], can: { wait: true }, chats: world ? [chat()] : [] },
       accounts: () => w.accounts,
       show() {
-        const { behind: _b, account: _a, ...next } = w.disk.get('next') ?? {}
+        const { behind: _b, account: _a, service: _v, ...next } = w.disk.get('next') ?? {}
         return {
           ok: true,
           events: true,
@@ -4908,14 +4934,15 @@ async function queueAt(state, world = null) {
         ours.test(side.input.value) && 'box',
         w.turns.some((x) => ours.test(x.question)) && 'asked',
         next?.question === 'theirs' && 'theirs',
+        w.disk.get('box')?.question === 'beta' && 'theirBox',
       ].filter(Boolean)
       const waited = mine.filter((p) => p.after)
       // WHY: ADR-0170: what went by itself names the answer it waited for and the question sideby keeps, and no mode:
-      // that is sideby's to read. It is for the Account its user saw.
+      // that is sideby's to read. It is for the Account, of the service, its user saw.
       for (const p of waited)
         assert.deepEqual(
-          [p.chat, p.question, p.after, p.queued, p.expect.account, p.expect.tools],
-          ['c1', 'and then?', { turn: 't1' }, w.id, 'claude:main', true],
+          [p.chat, p.question, p.after, p.queued, p.expect.account, p.expect.service, p.expect.tools],
+          ['c1', 'and then?', { turn: 't1' }, w.id, 'claude:main', 'claude', true],
         )
       return [waited.length, mine.length - waited.length, shows, words.join('+') || 'nowhere']
     },
@@ -5050,6 +5077,12 @@ const QUEUE_EVENTS = {
     await queueAgain(q)
     await q.end('done')
   },
+  async sameRef(q) {
+    const accounts = q.w.accounts.accounts.map((a) => (a.ref === 'claude:main' ? { ...a, api: true } : a))
+    q.w.accounts = { ...q.w.accounts, accounts, source: { ...q.w.accounts.source, api: true } }
+    await queueAgain(q)
+    await q.end('done')
+  },
   async tools(q) {
     q.w.accounts = { ...q.w.accounts, accounts: SIDE_ACCOUNTS.accounts }
     await queueAgain(q)
@@ -5101,6 +5134,16 @@ const QUEUE_EVENTS = {
     await q.press('.f-queue-edit')
     await q.side.wait(1_200)
     return queueReload(q)
+  },
+  async editTheirs(q) {
+    q.w.disk.set('box', { question: 'beta', savedAt: new Date().toISOString() })
+    await q.press('.f-queue-edit')
+    await q.side.wait(1_200)
+  },
+  async retyped(q) {
+    q.type('')
+    q.type('and then?')
+    await q.side.tick()
   },
   async full(q) {
     if (q.w.letGo || !q.w.disk.has('next')) q.w.disk.set('next', QUEUE_THEIRS)

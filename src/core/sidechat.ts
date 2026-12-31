@@ -976,8 +976,8 @@ async function beginSide(
   const chose = Boolean(input.account || input.model || input.effort)
   const own = await sessionChoice(target.family, target.transcript).catch(() => ({}))
   const { pin, account } = await whoFor(rt, prefs, source, input)
-  // WHY: ADR-0170: it goes to the Account it was submitted under, or not by itself.
-  if (input.after && waiting && waiting.account !== account.ref)
+  // WHY: ADR-0170: it goes to the Account it was submitted under, while that is still the same service, or not by itself.
+  if (input.after && waiting && (waiting.account !== account.ref || waiting.service !== serviceOf(account)))
     throw queueHeld(before!.id, 'Another account would answer this question now than when it was given')
   const base = await baseChoice(rt, account, source, own)
   const given = {
@@ -1850,11 +1850,11 @@ export interface SideDraftInput {
   queued?: string
   /** ADR-0170: the id of the one it was edited from: that one goes for this one, in the same hold. */
   replaces?: string
-  /** ADR-0170: for one that waits, how an ask would say who answers, and what its user sees (`account`, `tools`). */
+  /** ADR-0170: for one that waits, how an ask would say who answers, and what its user sees of that (`expect`). */
   account?: string
   follow?: boolean
   tools?: boolean
-  expect?: Pick<SideExpect, 'account' | 'tools'>
+  expect?: Pick<SideExpect, 'account' | 'service' | 'tools'>
   session?: string
   sessionAccount?: string
   question: string
@@ -1871,7 +1871,7 @@ export interface SideDraftInput {
 export async function saveSideDraft(
   rt: Runtime,
   input: SideDraftInput,
-  deps: Pick<SideDeps, 'live' | 'procs'> = {},
+  deps: Pick<SideDeps, 'live' | 'procs'> & { read?: ReturnType<typeof readWaiting> } = {},
 ): Promise<{ id?: string; kept: boolean; armed?: boolean }> {
   const bad = (what: string) => fail('bad-value', `This draft was not kept: ${what}`)
   const { question, quotes = [], files = [], skills = [], chat } = input
@@ -1917,23 +1917,7 @@ export async function saveSideDraft(
     if (!(await st.saveDraft(draft))) throw gone(id)
     return { id, kept: true }
   }
-  // WHY: ADR-0170: read by sideby itself and now, not taken from what a page remembers; in any doubt it is only kept.
-  const stamp = await getSide(rt, id)
-    .then(async (now) => {
-      const behind = now.turns.at(-1)
-      if (behind?.status !== 'answering') return undefined
-      const { account, place } = await readNow(
-        rt,
-        now,
-        { ...input, tools: input.expect?.tools === true },
-        deps,
-      )
-      const seen = input.expect?.account === account.ref && input.expect.tools === place.can
-      return seen
-        ? { behind: behind.id, account: account.ref, tools: place.can, mode: place.mode }
-        : undefined
-    })
-    .catch(() => undefined)
+  const stamp = await (deps.read ?? readWaiting(rt, input, deps))
   const saved = await st.saveDraft({ ...draft, queued: queued!, ...stamp }, true, replaces)
   if (saved === 'other')
     throw fail(
@@ -1946,7 +1930,7 @@ export async function saveSideDraft(
 
 async function shownDraft(rt: Runtime, stored: StoredDraft): Promise<SideDraft> {
   // WHY: ADR-0170: what sideby read for a question that waits is its own record, and is shown to nobody.
-  const { session: _s, files, behind: _b, account: _a, tools: _t, mode: _m, ...draft } = stored
+  const { session: _s, files, behind: _b, account: _a, service: _v, tools: _t, mode: _m, ...draft } = stored
   const kept = new SideFiles(rt.paths.stateDir)
   const seen = await Promise.all(
     (files ?? []).map((f) =>
@@ -2029,8 +2013,8 @@ async function waitingAs(
     throw queueHeld(id, 'This question was asked already, here or from another page')
   if (!input.after) return undefined
   const kept = await st.next(id).catch(() => undefined)
-  if (!kept || kept.queued !== input.queued || kept.behind !== input.after.turn || !kept.account)
-    throw queueHeld(id)
+  const read = kept?.account && kept.service
+  if (!kept || kept.queued !== input.queued || kept.behind !== input.after.turn || !read) throw queueHeld(id)
   return kept
 }
 
@@ -2042,6 +2026,30 @@ export interface SideWaitDeps extends Pick<SideDeps, 'live' | 'procs' | 'signal'
   waiting?: (turn: string) => void
   sleep?: (ms: number, signal?: AbortSignal) => Promise<unknown>
   now?: () => number
+}
+
+/**
+ * ADR-0170: what a question that waits is kept with: read by sideby itself and now, not taken from what a page
+ * remembers; in any doubt nothing, and it is only kept. A caller whose save has to wait its turn reads before that wait.
+ */
+export async function readWaiting(
+  rt: Runtime,
+  input: SideDraftInput,
+  deps: Pick<SideDeps, 'live' | 'procs'> = {},
+): Promise<Pick<StoredDraft, 'behind' | 'account' | 'service' | 'tools' | 'mode'> | undefined> {
+  try {
+    const { chat, expect: sees } = input
+    if (!chat || !sees) return undefined
+    const now = await getSide(rt, chat)
+    const behind = now.turns.at(-1)
+    if (behind?.status !== 'answering') return undefined
+    const { account, place } = await readNow(rt, now, { ...input, tools: sees.tools === true }, deps)
+    const service = serviceOf(account)
+    if (sees.account !== account.ref || sees.service !== service || sees.tools !== place.can) return undefined
+    return { behind: behind.id, account: account.ref, service, tools: place.can, mode: place.mode }
+  } catch {
+    return undefined
+  }
 }
 
 /**

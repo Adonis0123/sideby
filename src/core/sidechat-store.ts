@@ -623,39 +623,47 @@ export class SidechatStore {
   /**
    * WHY: ADR-0150: `failed` is the error when the answer could not be saved; the live file is then kept. ADR-0170: `turn`
    * is the end as it was published. A stop is taken under the chat's lock and only while the turn is answered, so the
-   * hold that publishes the end knows of every stop that was taken, however the Host ended.
+   * hold that publishes the end knows of every stop that was taken, however the Host ended. A stop once seen stays
+   * seen, and a look that fails counts as one: in doubt nothing goes behind this answer by itself.
    */
   async finish(id: string, turn: SideTurn): Promise<{ turn: SideTurn; failed?: unknown }> {
-    const dir = (await this.folder('chats', true))!
-    let said = turn
-    const look = async () => {
-      const asked = await exists(join(dir, `${id}.${turn.id}.stop`)).catch(() => false)
-      said = asked ? { ...turn, stopAsked: true } : turn
-      return said
+    let dir: string | null | undefined
+    let asked = false
+    const end = (): SideTurn => (asked ? { ...turn, stopAsked: true } : turn)
+    const look = async (): Promise<SideTurn> => {
+      asked ||= await (async () => {
+        dir ??= await this.folder('chats', false)
+        return dir !== null && (await exists(join(dir, `${id}.${turn.id}.stop`)))
+      })().catch(() => true)
+      return end()
     }
-    const live = (end: SideTurn) => this.writeLive(id, { turn: turn.id, answer: end.answer, end })
-    await this.locked(join(dir, `${id}.lock`), async () => live(await look())).catch(() =>
-      live(turn).catch(() => {}),
-    )
+    const live = () => this.writeLive(id, { turn: turn.id, answer: turn.answer, end: end() })
+    await (async () => {
+      dir = (await this.folder('chats', true))!
+      await this.locked(join(dir, `${id}.lock`), async () => {
+        await look()
+        await live()
+      })
+    })().catch(() => live().catch(() => {}))
     let failed: unknown
     for (let i = 0; i < 3; i++)
       try {
         if (i) await new Promise((r) => setTimeout(r, 100))
         await this.update(id, async (now) => {
           if (!now) return undefined
-          const end = await look()
+          const said = await look()
           return {
             ...now,
             updatedAt: new Date().toISOString(),
-            turns: now.turns.map((t) => (t.id === turn.id ? end : t)),
+            turns: now.turns.map((t) => (t.id === turn.id ? said : t)),
           }
         })
         await this.clearLive(id, turn.id).catch(() => {})
-        return { turn: said }
+        return { turn: end() }
       } catch (err) {
         failed = err
       }
-    return { turn: said, failed }
+    return { turn: end(), failed }
   }
 
   /** ADR-0170: whether a stop was taken for `turn`: its mark while the end is being published, the saved turn after. */

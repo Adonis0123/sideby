@@ -17,11 +17,13 @@ export interface StoredDraft {
   savedAt: string
   /**
    * ADR-0170: only of a question that waits. `queued`: the id its page gave it. What sideby itself read when it was
-   * kept, and only then: `behind` the turn it waits for, `account` who answers, `tools` and `mode` what the answer may do.
+   * kept, and only then: `behind` the turn it waits for, `account` who answers and `service` whose service that is,
+   * `tools` and `mode` what the answer may do.
    */
   queued?: string
   behind?: string
   account?: string
+  service?: string
   tools?: boolean
   mode?: string
 }
@@ -60,7 +62,7 @@ const isDraft = (v: unknown, id: string): v is StoredDraft =>
   each(v.quotes, text) &&
   each(v.files, (x) => has(x, 'id', 'name')) &&
   each(v.skills, (x) => has(x, 'name')) &&
-  ['queued', 'behind', 'account', 'mode'].every((k) => v[k] === undefined || text(v[k])) &&
+  ['queued', 'behind', 'account', 'service', 'mode'].every((k) => v[k] === undefined || text(v[k])) &&
   (v.tools === undefined || typeof v.tools === 'boolean')
 
 export class SideDrafts {

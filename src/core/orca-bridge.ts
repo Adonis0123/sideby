@@ -59,6 +59,7 @@ import {
   listSide,
   listSideDrafts,
   readSideFile,
+  readWaiting,
   removeSide,
   replySide,
   type SideAsk,
@@ -1447,9 +1448,11 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
           follow: next && params.follow === true ? true : undefined,
         }
         const draft = Object.fromEntries(Object.entries(given).filter(([, v]) => v != null))
-        const known = shown?.listed.sessions ?? liveCache.listed?.sessions
+        const input = draft as unknown as SideDraftInput
+        // WHY: ADR-0170: read when the request comes: behind an earlier save the session's mode could have changed.
+        const read = next ? readWaiting(rt, input, sideLive()) : undefined
         return draftTurn(str(params, 'chat') ?? str(params, 'id'), () =>
-          saveSideDraft(rt, draft as unknown as SideDraftInput, known ? { live: known } : {}),
+          saveSideDraft(rt, input, { ...sideLive(), ...(read ? { read } : {}) }),
         )
       }
 

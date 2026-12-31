@@ -3449,11 +3449,7 @@ function drafts(side2) {
       ...about,
       ...some ? body : EMPTY
     });
-    if (got.ok) {
-      d.kept = want;
-      if (s) side2.tell("kept", s);
-      return;
-    }
+    if (got.ok) return want;
     if (got.code === "old") off = true;
     if (d.sent === want) d.sent = null;
     d.long = got.code === "draft-too-long";
@@ -3466,16 +3462,14 @@ function drafts(side2) {
   const flush = () => {
     for (const d of records.values()) void put(d, true);
   };
-  function has(s) {
-    const d = recordOf(s);
-    return !off && d.kept !== void 0 && d.kept === d.sent && d.kept === holds(d).want;
-  }
   side2.add("keeper", {
     id: "drafts",
-    has,
     async now(s) {
-      if (!off && !has(s)) await put(recordOf(s), true);
-      return has(s);
+      if (off) return false;
+      const d = recordOf(s);
+      d.sent = null;
+      const kept = await put(d, true);
+      return kept !== void 0 && kept === d.sent && kept === holds(d).want;
     }
   });
   function restore(draft, slot) {
@@ -15994,7 +15988,7 @@ function settle(card, now) {
   if (!now.open) return "closed";
   if (now.sending) return "moved";
   const { who } = now;
-  if (!who || who.account !== card.account || who.tools !== card.tools) return "who";
+  if (!who || ["account", "service", "tools"].some((k) => who[k] !== card[k])) return "who";
   return "go";
 }
 
@@ -16019,8 +16013,9 @@ function queue(side2) {
     const off = !can || !sub || chats2.get(s.id)?.stale || turn?.status !== "answering";
     if (off || s.sending || side2.asking.stoppingNow(s)) return null;
     const a = side2.answerer.answerer(s, sub.session);
-    return a ? { behind: turn.id, account: a.ref, tools: Boolean(a.tools), a } : null;
+    return a ? { behind: turn.id, ...whoOf(a), a } : null;
   }
+  const whoOf = (a) => ({ account: a.ref, service: a.service, tools: Boolean(a.tools) });
   const redraw = () => side2.now.shown && side2.composer.drawComposer();
   const tell = (what) => {
     side2.kit.live.textContent = t.queueSaid[what];
@@ -16044,7 +16039,7 @@ function queue(side2) {
       ...side2.draft.wireOf(asks),
       ...account ? { account } : {},
       ...follow ? { follow } : {},
-      expect: { account: a.ref, tools: Boolean(a.tools) }
+      expect: whoOf(a)
     });
   }
   const unkeep = (chat, id) => void ask("draft", { chat, next: true, queued: id, question: "" });
@@ -16071,7 +16066,7 @@ function queue(side2) {
     if (cards.has(s)) return say(s, "queueOne");
     const asks = side2.draft.inBox(s);
     if (asks.question.length > MAX_QUESTION) return say(s, "long");
-    const wait = { id: newId(), asks, stopped: false };
+    const wait = { id: newId(), asks, stopped: false, touched: false };
     pending.set(s, wait);
     notes.delete(s);
     redraw();
@@ -16086,12 +16081,7 @@ function queue(side2) {
       return;
     }
     edits.delete(s);
-    const box = side2.draft.inBox(s);
-    const more = box.question.startsWith(wait.asks.question);
-    if (more && side2.draft.sameAsk({ ...wait.asks, question: box.question }, box)) {
-      side2.draft.take(s);
-      s.draft = box.question.slice(wait.asks.question.length).trimStart();
-    }
+    if (!wait.touched && side2.draft.sameAsk(wait.asks, side2.draft.inBox(s))) side2.draft.take(s);
     s.early = false;
     const card = { id: wait.id, asks: wait.asks, at: Date.now(), ...now };
     const seen = judge(s, card);
@@ -16135,7 +16125,7 @@ function queue(side2) {
       turn: lastTurn(s.id),
       open: Boolean(sub),
       sending: Boolean(s.sending),
-      who: a ? { account: a.ref, tools: Boolean(a.tools) } : null,
+      who: a ? whoOf(a) : null,
       at: Date.now()
     });
   }
@@ -16173,10 +16163,7 @@ function queue(side2) {
     edits.set(s, card.id);
     side2.shell.draw();
     side2.composer.input.focus({ preventScroll: true });
-    void side2.get("keeper", "drafts")?.now(s).then(() => boxKept(s));
-  }
-  function boxKept(s) {
-    if (edits.has(s) && !pending.has(s) && side2.get("keeper", "drafts")?.has(s)) settled(s);
+    void side2.get("keeper", "drafts")?.now(s).then((ok3) => ok3 && edits.get(s) === card.id && !pending.has(s) && settled(s));
   }
   function remove(s) {
     const card = cards.get(s);
@@ -16253,8 +16240,13 @@ function queue(side2) {
     Object.assign(to, side2.draft.draftOf(card.asks));
     side2.files.loadThumbs(to);
   });
-  side2.on("kept", boxKept);
+  const touched = (s) => {
+    const wait = pending.get(s);
+    if (wait) wait.touched = true;
+  };
+  side2.on("boxed", touched);
   side2.on("typed", (s) => {
+    touched(s);
     if (notes.delete(s)) redraw();
   });
   side2.on("tab", () => notes.clear());
@@ -18470,8 +18462,7 @@ var MOMENTS = [
   "stopping",
   "gone",
   "unsent",
-  "refused",
-  "kept"
+  "refused"
 ];
 function createRegistry() {
   const parts = new Map(PLACES.map((x) => [x, []]));

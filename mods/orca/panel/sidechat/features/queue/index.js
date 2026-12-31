@@ -15,8 +15,8 @@ export default function queue(side) {
   const { ask, answering, chats, current, lastTurn, slotOf, slots, subjects } = side.state
   /**
    * WHY: by tab, and only here: `id` the one it was submitted with, `asks` the question as `side.draft.inBox` gave it,
-   * `at` when it was submitted, `behind` the turn it waits for, `account` and `tools` of who answers as its user saw them
-   * then, `held` why it does not go by itself ('' while it waits, which it does only when sideby read the same as its
+   * `at` when it was submitted, `behind` the turn it waits for, `account`, `service` and `tools` of who answers as its
+   * user saw them then, `held` why it does not go by itself ('' while it waits, which it does only when sideby read the same as its
    * user saw), `going` while it is on its way to sideby, `busy` while sideby is asked to keep it anew.
    */
   const cards = new Map()
@@ -47,9 +47,11 @@ export default function queue(side) {
     const off = !can || !sub || chats.get(s.id)?.stale || turn?.status !== 'answering'
     if (off || s.sending || side.asking.stoppingNow(s)) return null
     const a = side.answerer.answerer(s, sub.session)
-    return a ? { behind: turn.id, account: a.ref, tools: Boolean(a.tools), a } : null
+    return a ? { behind: turn.id, ...whoOf(a), a } : null
   }
 
+  /** WHY: an Account can come to stand for another service under the same name, so both are looked at, always. */
+  const whoOf = (a) => ({ account: a.ref, service: a.service, tools: Boolean(a.tools) })
   const redraw = () => side.now.shown && side.composer.drawComposer()
   const tell = (what) => {
     side.kit.live.textContent = t.queueSaid[what]
@@ -78,7 +80,7 @@ export default function queue(side) {
       ...side.draft.wireOf(asks),
       ...(account ? { account } : {}),
       ...(follow ? { follow } : {}),
-      expect: { account: a.ref, tools: Boolean(a.tools) },
+      expect: whoOf(a),
     })
   }
   const unkeep = (chat, id) => void ask('draft', { chat, next: true, queued: id, question: '' })
@@ -114,7 +116,7 @@ export default function queue(side) {
     if (asks.question.length > MAX_QUESTION) return say(s, 'long')
     // WHY: an id stands for the words it was given with, on every page. What an edited card left with sideby goes
     // for the new question in one hold there, so nothing is given up before the new words are kept.
-    const wait = { id: newId(), asks, stopped: false }
+    const wait = { id: newId(), asks, stopped: false, touched: false }
     pending.set(s, wait)
     notes.delete(s)
     redraw()
@@ -132,13 +134,10 @@ export default function queue(side) {
       return
     }
     edits.delete(s)
-    // WHY: the words go from the box only now, and only if they still begin it: anything else typed since stays.
-    const box = side.draft.inBox(s)
-    const more = box.question.startsWith(wait.asks.question)
-    if (more && side.draft.sameAsk({ ...wait.asks, question: box.question }, box)) {
-      side.draft.take(s)
-      s.draft = box.question.slice(wait.asks.question.length).trimStart()
-    }
+    // WHY: the words go from the box only now, and only from a box that nothing was done to since they were given:
+    // what is typed, taken out or put in meanwhile is its user's, also when it reads the same. It may then stand
+    // twice, never nowhere.
+    if (!wait.touched && side.draft.sameAsk(wait.asks, side.draft.inBox(s))) side.draft.take(s)
     s.early = false
     const card = { id: wait.id, asks: wait.asks, at: Date.now(), ...now }
     // WHY: what happened while sideby was asked counts as if the card had stood there. An answer that ended whole
@@ -197,7 +196,7 @@ export default function queue(side) {
       turn: lastTurn(s.id),
       open: Boolean(sub),
       sending: Boolean(s.sending),
-      who: a ? { account: a.ref, tools: Boolean(a.tools) } : null,
+      who: a ? whoOf(a) : null,
       at: Date.now(),
     })
   }
@@ -238,18 +237,16 @@ export default function queue(side) {
     drop(s, card)
     Object.assign(s, side.draft.draftOf(card.asks))
     side.files.loadThumbs(s)
-    // WHY: what sideby keeps of the card goes only once it has said that it keeps the box; until then the words may
-    // stand twice, never nowhere.
+    // WHY: what sideby keeps of the card goes only for its answer to a save of this box that is asked for now: what
+    // this page remembers of an earlier save says nothing, another page may have put its words there since. Without
+    // that answer the words may stand twice, never nowhere.
     edits.set(s, card.id)
     side.shell.draw()
     side.composer.input.focus({ preventScroll: true })
     void side
       .get('keeper', 'drafts')
       ?.now(s)
-      .then(() => boxKept(s))
-  }
-  function boxKept(s) {
-    if (edits.has(s) && !pending.has(s) && side.get('keeper', 'drafts')?.has(s)) settled(s)
+      .then((ok) => ok && edits.get(s) === card.id && !pending.has(s) && settled(s))
   }
   function remove(s) {
     const card = cards.get(s)
@@ -338,8 +335,13 @@ export default function queue(side) {
     Object.assign(to, side.draft.draftOf(card.asks))
     side.files.loadThumbs(to)
   })
-  side.on('kept', boxKept)
+  const touched = (s) => {
+    const wait = pending.get(s)
+    if (wait) wait.touched = true
+  }
+  side.on('boxed', touched)
   side.on('typed', (s) => {
+    touched(s)
     if (notes.delete(s)) redraw()
   })
   side.on('tab', () => notes.clear())

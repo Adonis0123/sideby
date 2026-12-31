@@ -42,7 +42,7 @@ Keep state inside the function, never at module level: one page can hold two vie
 | `icon` | a shape for `side.kit.icon(id)` | `{ id, path }`, 24 by 24, drawn as a line |
 | `problem` | what can be done about an error code; its words are `errors.<code>` in `text.js` | `{ id: code, cures: [names, the best first] }` |
 | `cure` | a button of a problem | `{ id: name, make(s, err), asks? }`; `make` returns `[label, run]`, or nothing when it cannot help now. `asks`: it asks again, so it waits for files on their way |
-| `keeper` | who keeps what a box holds | `{ id, has(s), now(s) }`; `has` is true while sideby has answered that it keeps what the box of `s` holds now, an empty box too. `now` asks for that first and resolves to the same. Whoever moved words into a box asks it before it gives up their other copy |
+| `keeper` | who keeps what a box holds | `{ id, now(s) }`; `now` asks sideby, at that moment, to keep what the box of `s` holds, and resolves to true only when sideby answered that it does and the box still holds the same. Whoever moved words into a box asks it before it gives up their other copy |
 
 | Moment | Said with | When |
 | --- | --- | --- |
@@ -55,7 +55,6 @@ Keep state inside the function, never at module level: one page can hold two vie
 | `sent` | `s, turn, quiet` | sideby took the question; `quiet` is the id of the one that waited, when it was that |
 | `unsent` | `s, quiet` | a question on its way was taken back or refused, and `s.sending` is empty again; said at once, before anything else is read |
 | `refused` | `s, error` | sideby refused a question; `error` is what the problem card shows (`error.quiet`: the id of the one that waited) |
-| `kept` | `s` | sideby answered that it keeps what it was last given of the box of `s`; `keeper` says whether that is what the box holds now |
 | `closed` | `s` | the user closed a side chat that was not asked yet; its box is gone |
 | `ended` | `chat, turn` | an answer ended, however it did; `turn` is undefined for a chat that was never opened here |
 | `stopping` | `s` | the user asked for the answer of `s`, or its question on the way, to stop; said at once, before anything is known of how that went, and maybe twice |

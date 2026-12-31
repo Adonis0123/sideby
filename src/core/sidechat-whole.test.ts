@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { EventEmitter, once } from 'node:events'
-import { appendFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import fsp, { appendFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { it } from 'node:test'
@@ -1448,7 +1449,7 @@ it('a question that waited is taken once, only behind the newest answer that end
     const st = new SidechatStore(t.rt.paths.stateDir)
     const dir = join(t.rt.paths.stateDir, 'sidechat')
     const [one, two, three, other] = [newId(), newId(), newId(), newId()]
-    const sees = { account: 'claude:main', tools: true }
+    const sees = { account: 'claude:main', service: 'claude', tools: true }
     const keeps = (queued: string, question: string, more: object = {}) =>
       saveSideDraft(t.rt, {
         ...{ session: SID, sessionAccount: 'claude:main', chat, next: true, queued, question },
@@ -1456,16 +1457,35 @@ it('a question that waited is taken once, only behind the newest answer that end
       })
     const waited = (turn: string, queued: string, more: Partial<SideInput> = {}) =>
       t.start({ chat, question: 'and then?', after: { turn, mode: 'bypassPermissions' }, queued, ...more })
-    // WHY: what a page shows is not what sideby reads: kept, and only its user sends it.
-    assert.equal(
-      (await keeps(one, 'and then?', { expect: { ...sees, account: 'claude:work' } })).armed,
-      false,
-    )
+    // WHY: what a page shows is not what sideby reads, by Account or by service: kept, and only its user sends it.
+    for (const shown of [{ account: 'claude:work' }, { service: 'api claude:main' }])
+      assert.equal((await keeps(one, 'and then?', { expect: { ...sees, ...shown } })).armed, false)
     // WHY: the session is in `plan` when the question is given, whatever a page still shows, and wider again later.
+    // It is read when the page's request comes, also while an earlier save of the box still waits for the side chat.
     await mode('plan')
-    assert.equal((await keeps(one, 'and then?')).armed, true)
+    const bridge = createOrcaBridgeHandler({ getRuntime: async () => t.rt, env: h.env })
+    const about = { session: SID, sessionAccount: 'claude:main', chat, question: 'and then?' }
+    const { promise: free, resolve: letGo } = Promise.withResolvers<void>()
+    const { promise: looked, resolve: look } = Promise.withResolvers<void>()
+    const held = st['draftLocked'](chat, () => free)
+    const { stat } = fsp
+    fsp.stat = (async (...a: Parameters<typeof stat>) => {
+      if (String(a[0]) === h.path('work')) look()
+      return stat(...a)
+    }) as typeof stat
+    syncBuiltinESMExports()
+    let boxed = false
+    const box = bridge.handle('sidechat.draft', about).finally(() => (boxed = true))
+    const next1 = { ...about, next: true, queued: one, follow: true, expect: sees }
+    const card = bridge.handle('sidechat.draft', next1) as Promise<{ armed?: boolean }>
+    await looked
+    fsp.stat = stat
+    syncBuiltinESMExports()
+    assert.equal(boxed, false, 'read before the save in front of it is through')
     await mode('bypassPermissions')
-    await saveSideDraft(t.rt, { session: SID, sessionAccount: 'claude:main', chat, question: 'and then?' })
+    letGo()
+    await Promise.all([held, box])
+    assert.equal((await card).armed, true)
     const refused = async (say: string, ask: () => Promise<unknown>) => {
       const before = await snapshot(dir)
       await assert.rejects(ask(), { code: 'queue-held' }, say)
@@ -1495,6 +1515,12 @@ it('a question that waited is taken once, only behind the newest answer that end
       waited(t1.id, one, { account: 'claude:work' }),
     )
     await refused('with other words than sideby keeps', () => waited(t1.id, one, { question: 'and now?' }))
+    // WHY: the same reference can come to name another service: what sideby read then is not what would answer now.
+    const record = join(dir, 'drafts', `${chat}.next.json`)
+    const read = await readFile(record, 'utf8')
+    await writeFile(record, JSON.stringify({ ...JSON.parse(read), service: 'api claude:main' }))
+    await refused('to another service under the same Account', () => waited(t1.id, one))
+    await writeFile(record, read)
 
     // WHY: two pages with a card behind one answer, or one request that arrives twice.
     const both = await Promise.allSettled([1, 2].map(() => waited(t1.id, one)))
@@ -1545,8 +1571,23 @@ it('a question that waited is taken once, only behind the newest answer that end
     const fourth = await t.go({ chat, question: 'fourth' }, { flushMs: 60_000 })
     assert.equal((await keeps(three, 'after a stop')).armed, true)
     assert.equal((await stopSide(t.rt, chat)).stopped, true)
+    // WHY: the disk fails while the end is published, once for the folder and each time for the stop's mark: the end
+    // is said all the same, as for any question, and what could not be looked at counts as a stop.
+    const { lstat } = fsp
+    let folders = 0
+    fsp.lstat = (async (...a: Parameters<typeof lstat>) => {
+      const at = String(a[0])
+      if (at.endsWith('.stop') || (at.endsWith('/chats') && !folders++))
+        throw Object.assign(new Error('EIO'), { code: 'EIO' })
+      return lstat(...a)
+    }) as typeof lstat
+    syncBuiltinESMExports()
     ok()
-    const t4 = await fourth.done
+    const t4 = await fourth.done.finally(() => {
+      fsp.lstat = lstat
+      syncBuiltinESMExports()
+    })
+    assert.ok(folders > 0, 'the folder was looked at, and failed once')
     assert.deepEqual(
       [t4.status, t4.stopAsked, (await getSide(t.rt, chat)).turns.at(-1)?.stopAsked],
       ['done', true, true],
