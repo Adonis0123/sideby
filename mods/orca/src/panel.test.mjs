@@ -3957,13 +3957,16 @@ test('the close key closes the side chat in front as its × does, and takes no k
   assert.deepEqual([press(), tabs(), press()], [true, ['New side chat'], false])
 })
 
-// ADR-0169: every state of a waiting question at every event. What a cell must be is written here from the spec
+// ADR-0170: every state of a waiting question at every event. What a cell must be is written here from the spec
 // (§3.64 item 25), not read from the code: [asks with `after`, asks without, the card, where the words are]. `kept`:
-// sideby has them as the question that waits, so a page that starts again shows them.
-const QUEUE_STATES = ['none', 'waits', 'going', 'held']
+// sideby has them as the question that waits, so a page that starts again shows them; `theirs`: it has another page's
+// instead. `saving`: Enter was pressed, and sideby has not answered yet that it keeps the question; its answer comes
+// after the event.
+const QUEUE_STATES = ['none', 'saving', 'waits', 'going', 'held']
 const QUEUE_WANT = {
   done: [
     [0, 0, 'none', 'box'],
+    [0, 0, 'held early', 'card+kept'],
     [1, 0, 'none', 'asked'],
     [1, 0, 'going', 'card+kept'],
     [0, 0, 'held stopped', 'card+kept'],
@@ -3971,11 +3974,13 @@ const QUEUE_WANT = {
   failed: [
     [0, 0, 'none', 'box'],
     [0, 0, 'held failed', 'card+kept'],
+    [0, 0, 'held failed', 'card+kept'],
     [1, 0, 'going', 'card+kept'],
     [0, 0, 'held stopped', 'card+kept'],
   ],
   stopped: [
     [0, 0, 'none', 'box'],
+    [0, 0, 'held stopped', 'card+kept'],
     [0, 0, 'held stopped', 'card+kept'],
     [1, 0, 'going', 'card+kept'],
     [0, 0, 'held stopped', 'card+kept'],
@@ -3984,12 +3989,14 @@ const QUEUE_WANT = {
   stop: [
     [0, 0, 'none', 'box'],
     [0, 0, 'held stopped', 'card+kept'],
+    [0, 0, 'held stopped', 'card+kept'],
     [1, 0, 'none', 'asked'],
     [0, 0, 'held stopped', 'card+kept'],
   ],
   // WHY: ADR-0163: the answer asks for a yes, the user says no, and it ends whole: a no is not a stop.
   permission: [
     [0, 0, 'none', 'box'],
+    [0, 0, 'held early', 'card+kept'],
     [1, 0, 'none', 'asked'],
     [1, 0, 'going', 'card+kept'],
     [0, 0, 'held stopped', 'card+kept'],
@@ -3997,6 +4004,7 @@ const QUEUE_WANT = {
   // WHY: the page starts again, then the answer ends whole: a page that was not given the question only shows it.
   reload: [
     [0, 0, 'none', 'box'],
+    [0, 0, 'held reload', 'card+kept+box'],
     [0, 0, 'held reload', 'card+kept'],
     [1, 0, 'held reload', 'card+kept'],
     [0, 0, 'held reload', 'card+kept'],
@@ -4004,6 +4012,7 @@ const QUEUE_WANT = {
   // WHY: another page with the same side chat asked first, so sideby refuses this one.
   peer: [
     [0, 0, 'none', 'box'],
+    [0, 0, 'held early', 'card+kept'],
     [1, 0, 'held refused', 'card+kept'],
     [1, 0, 'held refused', 'card+kept'],
     [0, 0, 'held stopped', 'card+kept'],
@@ -4012,30 +4021,35 @@ const QUEUE_WANT = {
   elsewhere: [
     [0, 0, 'none', 'box'],
     [0, 0, 'held moved', 'card+kept'],
+    [0, 0, 'held moved', 'card+kept'],
     [1, 0, 'going', 'card+kept'],
     [0, 0, 'held stopped', 'card+kept'],
   ],
   // WHY: another side chat, another session or another view is in front, or the page is hidden, when the answer ends: it goes, and the front stays.
   tab: [
     [0, 0, 'none', 'box'],
+    [0, 0, 'held early', 'card+kept'],
     [1, 0, 'none', 'asked'],
     [1, 0, 'going', 'card+kept'],
     [0, 0, 'held stopped', 'card+kept'],
   ],
   session: [
     [0, 0, 'none', 'box'],
+    [0, 0, 'held early', 'card+kept'],
     [1, 0, 'none', 'asked'],
     [1, 0, 'going', 'card+kept'],
     [0, 0, 'held stopped', 'card+kept'],
   ],
   away: [
     [0, 0, 'none', 'box'],
+    [0, 0, 'held early', 'card+kept'],
     [1, 0, 'none', 'asked'],
     [1, 0, 'going', 'card+kept'],
     [0, 0, 'held stopped', 'card+kept'],
   ],
   hidden: [
     [0, 0, 'none', 'box'],
+    [0, 0, 'held early', 'card+kept'],
     [1, 0, 'none', 'asked'],
     [1, 0, 'going', 'card+kept'],
     [0, 0, 'held stopped', 'card+kept'],
@@ -4043,6 +4057,7 @@ const QUEUE_WANT = {
   // WHY: its own tab was closed: nothing is asked for a side chat the user put away.
   closed: [
     [0, 0, 'none', 'box'],
+    [0, 0, 'held early', 'card+kept'],
     [0, 0, 'held closed', 'card+kept'],
     [1, 0, 'going', 'card+kept'],
     [0, 0, 'held stopped', 'card+kept'],
@@ -4051,25 +4066,30 @@ const QUEUE_WANT = {
   service: [
     [0, 0, 'none', 'box'],
     [0, 0, 'held who', 'card+kept'],
+    [0, 0, 'held who', 'card+kept'],
     [1, 0, 'going', 'card+kept'],
     [0, 0, 'held stopped', 'card+kept'],
   ],
   tools: [
     [0, 0, 'none', 'box'],
     [0, 0, 'held who', 'card+kept'],
+    [0, 0, 'held who', 'card+kept'],
     [1, 0, 'going', 'card+kept'],
     [0, 0, 'held stopped', 'card+kept'],
   ],
-  // WHY: another Account of the same service, with the same tools, stands under the box by then: it goes, for that one.
+  // WHY: another Account of the same service, with the same tools, stands under the box by then: it goes to no other
+  // Account than the one it was given under.
   account: [
     [0, 0, 'none', 'box'],
-    [1, 0, 'none', 'asked'],
+    [0, 0, 'held who', 'card+kept'],
+    [0, 0, 'held who', 'card+kept'],
     [1, 0, 'going', 'card+kept'],
     [0, 0, 'held stopped', 'card+kept'],
   ],
-  // WHY: ADR-0163: the session got a wider mode since: it goes, and names the mode its user saw.
+  // WHY: ADR-0163: the session got a wider mode since: it goes, and sideby holds it to the mode it read itself.
   mode: [
     [0, 0, 'none', 'box'],
+    [0, 0, 'held early', 'card+kept'],
     [1, 0, 'none', 'asked'],
     [1, 0, 'going', 'card+kept'],
     [0, 0, 'held stopped', 'card+kept'],
@@ -4077,12 +4097,14 @@ const QUEUE_WANT = {
   // WHY: 31 minutes passed when the answer ends whole.
   late: [
     [0, 0, 'none', 'box'],
+    [0, 0, 'held early', 'card+kept'],
     [0, 0, 'held late', 'card+kept'],
     [1, 0, 'going', 'card+kept'],
     [0, 0, 'held stopped', 'card+kept'],
   ],
   // WHY: Enter with words in the box: one question waits, and a second one is never asked in its place.
   enter: [
+    [0, 0, 'waits', 'card+kept'],
     [0, 0, 'waits', 'card+kept'],
     [0, 0, 'waits', 'card+kept+box'],
     [1, 0, 'going', 'card+kept+box'],
@@ -4091,6 +4113,7 @@ const QUEUE_WANT = {
   // WHY: ADR-0150: Enter held down, the key repeats: nobody pressed it for this.
   repeat: [
     [0, 0, 'none', 'box'],
+    [0, 0, 'waits', 'card+kept'],
     [0, 0, 'waits', 'card+kept+box'],
     [1, 0, 'going', 'card+kept+box'],
     [0, 0, 'held stopped', 'card+kept+box'],
@@ -4098,12 +4121,14 @@ const QUEUE_WANT = {
   send: [
     [0, 0, 'none', 'box'],
     [0, 0, 'waits', 'card+kept'],
+    [0, 0, 'waits', 'card+kept'],
     [1, 0, 'going', 'card+kept'],
     [0, 1, 'none', 'asked'],
   ],
-  // WHY: Edit puts the words back, and what sideby kept of them goes once the box is kept; never over other words.
+  // WHY: Edit puts the words back, and what sideby kept of them goes once it said that it keeps the box; never over other words.
   edit: [
     [0, 0, 'none', 'box'],
+    [0, 0, 'waits', 'card+kept'],
     [0, 0, 'none', 'box'],
     [1, 0, 'going', 'card+kept'],
     [0, 0, 'none', 'box'],
@@ -4111,17 +4136,125 @@ const QUEUE_WANT = {
   editOver: [
     [0, 0, 'none', 'box'],
     [0, 0, 'waits', 'card+kept+box'],
+    [0, 0, 'waits', 'card+kept+box'],
     [1, 0, 'going', 'card+kept+box'],
     [0, 0, 'held stopped', 'card+kept+box'],
   ],
   remove: [
     [0, 0, 'none', 'box'],
+    [0, 0, 'waits', 'card+kept'],
     [0, 0, 'none', 'nowhere'],
     [1, 0, 'going', 'card+kept'],
     [0, 0, 'none', 'nowhere'],
   ],
+  // WHY: sideby cannot keep the question, and the page starts again before the answer ends: the words are still the box's.
+  unkept: [
+    [0, 0, 'none', 'box'],
+    [0, 0, 'none', 'box'],
+    [0, 0, 'held reload', 'card+kept+box'],
+    [1, 0, 'held reload', 'card+kept+box'],
+    [0, 1, 'held reload', 'card+kept+asked'],
+  ],
+  // WHY: sideby cannot keep the box that Edit filled, and the page starts again: what it kept of the card is still there.
+  editUnkept: [
+    [0, 0, 'none', 'box'],
+    [0, 0, 'held reload', 'card+kept+box'],
+    [0, 0, 'held reload', 'card+kept'],
+    [1, 0, 'held reload', 'card+kept'],
+    [0, 0, 'held reload', 'card+kept'],
+  ],
+  // WHY: another page's question waits in this side chat already: Enter leaves the words in the box and says why.
+  full: [
+    [0, 0, 'held reload', 'box+theirs'],
+    [0, 0, 'held reload', 'box+theirs'],
+    [0, 0, 'waits', 'card+kept+box'],
+    [1, 0, 'going', 'card+kept+box'],
+    [0, 1, 'held stopped', 'card+kept+asked'],
+  ],
+  // WHY: what sideby keeps is another page's question by now: Remove and Edit here take only this page's own away, and
+  // the end of the answer sends neither.
+  usurped: [
+    [0, 0, 'none', 'box+theirs'],
+    [0, 0, 'waits', 'card+theirs'],
+    [0, 0, 'none', 'theirs'],
+    [1, 0, 'going', 'card+theirs'],
+    [0, 0, 'none', 'theirs'],
+  ],
+  usurpedEdit: [
+    [0, 0, 'none', 'box+theirs'],
+    [0, 0, 'waits', 'card+theirs'],
+    [0, 0, 'none', 'box+theirs'],
+    [1, 0, 'going', 'card+theirs'],
+    [0, 0, 'none', 'box+theirs'],
+  ],
+  usurpedDone: [
+    [0, 0, 'none', 'box+theirs'],
+    [0, 0, 'held early', 'card+theirs'],
+    [1, 0, 'held refused', 'card+theirs'],
+    [1, 0, 'held refused', 'card+theirs'],
+    [0, 0, 'held stopped', 'card+theirs'],
+  ],
+  // WHY: elsewhere the answer ended and the very same words were asked, before this page heard of either: words that
+  // read the same are not this question.
+  same: [
+    [0, 0, 'none', 'box+asked'],
+    [0, 0, 'held moved', 'card+kept+asked'],
+    [0, 0, 'held moved', 'card+kept+asked'],
+    [1, 0, 'going', 'card+kept+asked'],
+    [0, 0, 'held stopped', 'card+kept+asked'],
+  ],
+  // WHY: the same words are typed again while the question waits: it goes, and the box keeps its own.
+  twin: [
+    [0, 0, 'none', 'box'],
+    [0, 0, 'held early', 'card+kept'],
+    [1, 0, 'none', 'box+asked'],
+    [1, 0, 'going', 'card+kept+box'],
+    [0, 0, 'held stopped', 'card+kept+box'],
+  ],
+  // WHY: sideby refuses the question that waited, the read after it is slow, and another question is sent by hand
+  // meanwhile: that one's success is not this card's. While it is not kept yet, Enter after the end asks the box.
+  tooMany: [
+    [0, 1, 'none', 'asked'],
+    [0, 1, 'held moved', 'card+kept+asked'],
+    [1, 1, 'held refused', 'card+kept+asked'],
+    [1, 1, 'held refused', 'card+kept+asked'],
+    [0, 1, 'held stopped', 'card+kept+asked'],
+  ],
+  // WHY: sideby took the question and its answer never reached the page: the turn that carries its id says so.
+  lost: [
+    [0, 0, 'none', 'box'],
+    [0, 0, 'held early', 'card+kept'],
+    [1, 0, 'none', 'asked'],
+    [1, 0, 'none', 'asked'],
+    [0, 0, 'held stopped', 'card+kept'],
+  ],
+  // WHY: another page that shows this very question sent it: it is asked once, and no page shows it any more.
+  peerSent: [
+    [0, 0, 'none', 'box'],
+    [0, 0, 'none', 'asked'],
+    [0, 0, 'none', 'asked'],
+    [1, 0, 'none', 'asked'],
+    [0, 0, 'none', 'asked'],
+  ],
+  // WHY: sideby reads another Account than the page shows when the question is given: it is kept, and only its user sends it.
+  unsure: [
+    [0, 0, 'held who', 'card+kept'],
+    [0, 0, 'waits', 'card+kept'],
+    [0, 0, 'waits', 'card+kept+box'],
+    [1, 0, 'going', 'card+kept+box'],
+    [0, 1, 'held stopped', 'card+kept+asked'],
+  ],
+  // WHY: sideby itself would give it to another Account when the answer ends than when it was given: it refuses.
+  coreWho: [
+    [0, 0, 'none', 'box'],
+    [0, 0, 'held early', 'card+kept'],
+    [1, 0, 'held refused', 'card+kept'],
+    [1, 0, 'held refused', 'card+kept'],
+    [0, 0, 'held stopped', 'card+kept'],
+  ],
 }
-/** WHY: one page with a side chat whose answer is being written, and a sideby that takes a waiting question as ADR-0169 says. */
+const QUEUE_THEIRS = { question: 'theirs', queued: 'f'.repeat(16), savedAt: '2026-01-01T00:00:00.000Z' }
+/** WHY: one page with a side chat whose answer is being written, and a sideby that takes a waiting question as ADR-0170 says. */
 async function queueAt(state, world = null) {
   const w = world ?? {
     turns: [sideTurn({ askedAt: new Date(Date.now() - 5_000).toISOString() })],
@@ -4133,10 +4266,12 @@ async function queueAt(state, world = null) {
     },
     // WHY: what sideby answers to the question that waited is held back by this: the state `going`.
     reply: null,
+    // WHY: and what it answers to keeping the question that waits by this: the state `saving`.
+    hold: null,
     asks: [],
-    // WHY: who stands under the box, and from which question on it is another one.
-    who: 'claude:main',
-    before: Number.POSITIVE_INFINITY,
+    // WHY: who answers as sideby itself reads it, which is not what a page remembers.
+    core: { account: 'claude:main', tools: true },
+    fails: {},
   }
   const chat = () => ({
     id: 'c1',
@@ -4148,29 +4283,62 @@ async function queueAt(state, world = null) {
   })
   const taken = (p) => {
     const last = w.turns.at(-1)
-    if (p.after && !(last.id === p.after.turn && last.status === 'done'))
+    const kept = w.disk.get('next')
+    if (p.queued && w.fails.ask) return { ok: false, code: w.fails.ask }
+    if (p.queued && w.turns.some((x) => x.queued === p.queued)) return { ok: false, code: 'queue-held' }
+    const whole = () => last.id === p.after.turn && last.status === 'done' && !last.stopAsked
+    const mine = () =>
+      kept?.queued === p.queued && kept.behind === p.after.turn && kept.question === p.question
+    if (p.after && !(whole() && mine() && kept.account === w.core.account))
       return { ok: false, code: 'queue-held' }
     const id = `t${w.turns.length + 1}`
-    const turn = sideTurn({ id, question: p.question, askedAt: new Date().toISOString() })
+    const from = p.queued ? { queued: p.queued } : {}
+    const turn = sideTurn({ id, question: p.question, askedAt: new Date().toISOString(), ...from })
     w.turns.push(turn)
-    if (w.disk.get('next')?.question === p.question) w.disk.delete('next')
-    return { ok: true, chat: chat(), turn: { ...turn } }
+    if (p.queued && kept?.queued === p.queued) w.disk.delete('next')
+    return w.fails.lost && p.queued
+      ? { ok: false, code: 'lost' }
+      : { ok: true, chat: chat(), turn: { ...turn } }
+  }
+  const keeps = ({ expect, replaces, ...d }) => {
+    assert.match(d.queued, /^[0-9a-f]{16}$/)
+    const now = w.disk.get('next')
+    if (w.fails.next) return { ok: false, code: w.fails.next }
+    if (!d.question) {
+      if (now?.queued === d.queued) w.disk.delete('next')
+      return { ok: true, id: 'c1', kept: false }
+    }
+    if (now && now.queued !== d.queued && now.queued !== replaces) return { ok: false, code: 'queue-full' }
+    const last = w.turns.at(-1)
+    const same = expect?.account === w.core.account && expect.tools === w.core.tools
+    const armed = last.status === 'answering' && same
+    const read = armed ? { behind: last.id, account: w.core.account } : {}
+    w.disk.set('next', { ...d, savedAt: new Date().toISOString(), ...read })
+    w.id ??= d.queued
+    return { ok: true, id: 'c1', kept: true, armed }
   }
   const side = await mountSide(
     {
-      list: () => ({ ok: true, drafts: [], can: { wait: true }, chats: world ? [chat()] : [] }),
+      list: () => w.slow ?? { ok: true, drafts: [], can: { wait: true }, chats: world ? [chat()] : [] },
       accounts: () => w.accounts,
-      show: () => ({
-        ok: true,
-        events: true,
-        chat: { ...chat(), turns: w.turns.map((x) => ({ ...x })) },
-        ...(w.disk.has('box') ? { draft: w.disk.get('box') } : {}),
-        ...(w.disk.has('next') ? { next: w.disk.get('next') } : {}),
-      }),
-      draft(_, { session: _s, sessionAccount: _a, next, ...d }) {
-        const key = next ? 'next' : 'box'
-        if (d.question) w.disk.set(key, { ...d, savedAt: new Date().toISOString() })
-        else w.disk.delete(key)
+      show() {
+        const { behind: _b, account: _a, ...next } = w.disk.get('next') ?? {}
+        return {
+          ok: true,
+          events: true,
+          chat: { ...chat(), turns: w.turns.map((x) => ({ ...x })) },
+          ...(w.disk.has('box') ? { draft: w.disk.get('box') } : {}),
+          ...(w.disk.has('next') ? { next } : {}),
+        }
+      },
+      draft(_, { session: _s, sessionAccount: _a, next, account: _c, follow: _f, ...d }) {
+        if (next) {
+          const got = keeps(d)
+          return w.hold && d.question ? w.hold.then((other) => other ?? got) : got
+        }
+        if (w.fails.box) return { ok: false, code: w.fails.box }
+        if (d.question) w.disk.set('box', { ...d, savedAt: new Date().toISOString() })
+        else w.disk.delete('box')
         return { ok: true, id: 'c1', kept: Boolean(d.question) }
       },
       ask(_, p) {
@@ -4179,7 +4347,11 @@ async function queueAt(state, world = null) {
         if (w.asks.length === 1) return { ok: true, chat: chat(), turn: { ...w.turns[0] } }
         return w.reply ? w.reply.then(() => taken(p)) : taken(p)
       },
-      stop: () => ({ ok: true, stopped: true }),
+      stop() {
+        const last = w.turns.at(-1)
+        if (last.status === 'answering') last.stopAsked = true
+        return { ok: true, stopped: true }
+      },
       reply: () => ({ ok: true, taken: true }),
     },
     world?.kept,
@@ -4199,6 +4371,12 @@ async function queueAt(state, world = null) {
       for (const fn of side.input.listeners.get('keydown')) fn(ev)
       await side.tick()
     },
+    /** WHY: Enter as a user who has nothing in the box left to send would press it. */
+    async more() {
+      if (side.input.value === '') q.type('more')
+      await q.enter()
+      await side.wait(100)
+    },
     hear: (ev) => side.heard.get('sidechat.progress')({ chat: 'c1', turn: 't1', n: ++n, ...ev }),
     /** WHY: the answer that is being written ends, in what sideby has and then as its event. */
     async end(status = 'done') {
@@ -4210,30 +4388,35 @@ async function queueAt(state, world = null) {
       $(sel)?.click()
       await side.tick()
     },
+    /** WHY: sideby's answer to keeping the question arrives: as it was when asked, or as `other` says. */
+    async settle(other) {
+      const give = w.letGo
+      Object.assign(w, { hold: null, letGo: null })
+      give?.(other)
+      if (give) await side.wait(300)
+    },
     read() {
       const mine = w.asks.slice(1)
       const card = $('.f-queue-card')
       const line = card?.querySelector('.f-queue-line').textContent ?? ''
       const held = card?.getAttribute('data-held')
       const shows = !card ? 'none' : held ? `held ${held}` : /Sending/.test(line) ? 'going' : 'waits'
+      const ours = /and then\?|more/
+      const next = w.disk.get('next')
       const words = [
-        card && /and then\?/.test(card.querySelector('.f-queue-q').textContent) && 'card',
-        w.disk.has('next') && 'kept',
-        /and then\?|more/.test(side.input.value) && 'box',
-        w.turns.some((x) => /and then\?|more/.test(x.question)) && 'asked',
+        card && ours.test(card.querySelector('.f-queue-q').textContent) && 'card',
+        next && ours.test(next.question) && 'kept',
+        ours.test(side.input.value) && 'box',
+        w.turns.some((x) => ours.test(x.question)) && 'asked',
+        next?.question === 'theirs' && 'theirs',
       ].filter(Boolean)
       const waited = mine.filter((p) => p.after)
-      // WHY: ADR-0169: what went by itself names the answer it waited for, and who and which mode its user saw.
+      // WHY: ADR-0170: what went by itself names the answer it waited for and the question sideby keeps, and no mode:
+      // that is sideby's to read. It is for the Account its user saw.
       for (const p of waited)
         assert.deepEqual(
-          [p.chat, p.question, p.after, p.expect.account, p.expect.tools],
-          [
-            'c1',
-            'and then?',
-            { turn: 't1', mode: 'plan' },
-            w.asks.indexOf(p) < w.before ? 'claude:main' : w.who,
-            true,
-          ],
+          [p.chat, p.question, p.after, p.queued, p.expect.account, p.expect.tools],
+          ['c1', 'and then?', { turn: 't1' }, w.id, 'claude:main', true],
         )
       return [waited.length, mine.length - waited.length, shows, words.join('+') || 'nowhere']
     },
@@ -4243,8 +4426,9 @@ async function queueAt(state, world = null) {
   q.type('and then?')
   await side.wait(700)
   if (state === 'none') return q
+  if (state === 'saving') w.hold = new Promise((give) => (w.letGo = give))
   await q.enter()
-  if (state === 'waits') return q
+  if (state === 'saving' || state === 'waits') return q
   if (state === 'going') {
     w.reply = new Promise((take) => (w.take = take))
     await q.end('done')
@@ -4262,6 +4446,19 @@ const queueFront = async (q, session) => {
   await queueAgain(q)
   // WHY: an offer that folded away is still in the page, where nobody can press it.
   if (q.$('.k-fold').classList.contains('open')) await q.press('.c-offer .btn')
+  await q.side.wait(300)
+}
+/** WHY: ADR-0165: a page that goes keeps its boxes as they are first; the next one is given back to be read. */
+const queueReload = async (q) => {
+  for (const fn of q.side.windowListeners.get('pagehide')) fn({})
+  await q.side.tick()
+  const next = await queueAt('', { ...q.w, kept: q.side.prefs() })
+  await next.side.wait(300)
+  return next
+}
+/** WHY: the page hears that something happened to its side chat elsewhere, and reads it again. */
+const queueRead = async (q) => {
+  q.side.heard.get('sidechat.lost')({ chats: ['c1'] })
   await q.side.wait(300)
 }
 /** WHY: each event, done to a page in any state; one that makes another page gives that one back to be read. */
@@ -4285,11 +4482,7 @@ const QUEUE_EVENTS = {
     await q.end('done')
   },
   async reload(q) {
-    // WHY: ADR-0165: a page that goes keeps its boxes as they are first.
-    for (const fn of q.side.windowListeners.get('pagehide')) fn({})
-    await q.side.tick()
-    const next = await queueAt('', { ...q.w, kept: q.side.prefs() })
-    await next.side.wait(300)
+    const next = await queueReload(q)
     await next.end('done')
     // WHY: a page that started again cannot place the end it hears, and reads the side chat a moment later.
     await next.side.wait(1_000)
@@ -4304,8 +4497,7 @@ const QUEUE_EVENTS = {
   async elsewhere(q) {
     Object.assign(q.w.turns[0], { status: 'done', answer: 'ok' })
     q.w.turns.push(sideTurn({ id: 't2', question: 'theirs', askedAt: '2' }))
-    q.side.heard.get('sidechat.lost')({ chats: ['c1'] })
-    await q.side.wait(300)
+    await queueRead(q)
   },
   async tab(q) {
     const fresh = q.side.root
@@ -4355,7 +4547,6 @@ const QUEUE_EVENTS = {
   async account(q) {
     const work = { ref: 'claude:work', label: 'claude:work', family: 'claude', canAnswer: true, tools: true }
     const accounts = [...q.w.accounts.accounts, work]
-    Object.assign(q.w, { who: work.ref, before: q.w.asks.length })
     q.w.accounts = { ...q.w.accounts, accounts, pin: { account: work.ref }, next: work.ref }
     await queueAgain(q)
     await q.end('done')
@@ -4379,11 +4570,7 @@ const QUEUE_EVENTS = {
       Date.now = now
     }
   },
-  async enter(q) {
-    if (q.side.input.value === '') q.type('more')
-    await q.enter()
-    await q.side.wait(100)
-  },
+  enter: (q) => q.more(),
   async repeat(q) {
     if (q.side.input.value === '') q.type('more')
     await q.enter({ repeat: true })
@@ -4391,17 +4578,100 @@ const QUEUE_EVENTS = {
   send: (q) => q.press('.f-queue-send'),
   async edit(q) {
     await q.press('.f-queue-edit')
-    await q.side.wait(1_200)
+    await q.side.wait(300)
   },
   async editOver(q) {
     q.type('more')
     await q.press('.f-queue-edit')
-    await q.side.wait(1_200)
+    await q.side.wait(300)
   },
   remove: (q) => q.press('.f-queue-drop'),
+  async unkept(q) {
+    q.w.fails.next = 'busy'
+    if (q.w.letGo) {
+      q.w.disk.delete('next')
+      await q.settle({ ok: false, code: 'busy' })
+    } else await q.more()
+    await q.side.wait(700)
+    return queueReload(q)
+  },
+  async editUnkept(q) {
+    // WHY: the box that the question left empty is kept as empty first, so that nothing of the words is the box's.
+    await q.side.wait(700)
+    q.w.fails.box = 'busy'
+    await q.press('.f-queue-edit')
+    await q.side.wait(1_200)
+    return queueReload(q)
+  },
+  async full(q) {
+    if (q.w.letGo || !q.w.disk.has('next')) q.w.disk.set('next', QUEUE_THEIRS)
+    await q.settle({ ok: false, code: 'queue-full' })
+    await q.more()
+    await q.side.wait(300)
+  },
+  async usurped(q) {
+    q.w.disk.set('next', QUEUE_THEIRS)
+    await q.press('.f-queue-drop')
+  },
+  async usurpedEdit(q) {
+    q.w.disk.set('next', QUEUE_THEIRS)
+    await q.press('.f-queue-edit')
+    await q.side.wait(300)
+  },
+  async usurpedDone(q) {
+    q.w.disk.set('next', QUEUE_THEIRS)
+    q.w.take?.()
+    await q.end('done')
+  },
+  async same(q) {
+    Object.assign(q.w.turns[0], { status: 'done', answer: 'ok' })
+    const askedAt = new Date(Date.now() - 3_000).toISOString()
+    q.w.turns.push(sideTurn({ id: 't2', question: 'and then?', askedAt }))
+    await queueRead(q)
+  },
+  async twin(q) {
+    q.type('and then?')
+    await q.side.wait(700)
+    await q.end('done')
+  },
+  async tooMany(q) {
+    q.w.fails.ask = 'too-many'
+    q.w.slow = new Promise((give) => (q.w.fast = give))
+    q.w.take?.()
+    await q.end('done')
+    await q.more()
+    q.w.fast({ ok: true, drafts: [], can: { wait: true }, chats: [] })
+    await q.side.wait(100)
+  },
+  async lost(q) {
+    q.w.fails.lost = true
+    q.w.take?.()
+    await q.end('done')
+    await q.side.wait(300)
+  },
+  async peerSent(q) {
+    const kept = q.w.disk.get('next')
+    Object.assign(q.w.turns[0], { status: 'done', answer: 'ok' })
+    if (kept) {
+      const asked = { id: 't2', question: kept.question, queued: kept.queued, status: 'done', answer: 'x' }
+      q.w.turns.push(sideTurn({ ...asked, askedAt: new Date().toISOString() }))
+      q.w.disk.delete('next')
+    }
+    q.w.take?.()
+    await queueRead(q)
+  },
+  async unsure(q) {
+    q.w.core.account = 'claude:work'
+    await q.more()
+  },
+  async coreWho(q) {
+    q.w.core.account = 'claude:work'
+    q.w.take?.()
+    await q.end('done')
+  },
 }
 
-test('a question that waits goes once, and only behind the answer that ended whole: every state at every event (ADR-0169)', async () => {
+test('a question that waits goes once, and only behind the answer that ended whole: every state at every event (ADR-0170)', async () => {
   const names = Object.keys(QUEUE_EVENTS)
   assert.deepEqual(
     Object.keys(QUEUE_WANT).sort(),
@@ -4414,7 +4684,9 @@ test('a question that waits goes once, and only behind the answer that ended who
       const want = QUEUE_WANT[event][i]
       assert.ok(want, `${event} while ${state} has no cell`)
       const q = await queueAt(state)
-      const got = ((await QUEUE_EVENTS[event](q)) ?? q).read()
+      const after = (await QUEUE_EVENTS[event](q)) ?? q
+      await after.settle()
+      const got = after.read()
       if (JSON.stringify(got) !== JSON.stringify(want))
         wrong.push(`${event} while ${state}: ${JSON.stringify(got)}, not ${JSON.stringify(want)}`)
     }

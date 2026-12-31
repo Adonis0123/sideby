@@ -38,12 +38,13 @@ export function createAsking(side) {
       if (!s.draft.trim()) s.draft = asks.question
       return send(s.id, side.draft.inBox(s), only)
     }
-    return send(s.id, side.draft.stillIn(s, asks), only, Boolean(asks.quiet))
+    return send(s.id, side.draft.stillIn(s, asks), only, asks.quiet ?? false)
   }
   /**
    * ADR-0150: every question goes through here: typed, an example, asked again, a follow-up, to another account.
-   * ADR-0169: `quiet`: one that waited above the box. Nobody pressed a key for this moment, so nothing the user has in
-   * hand moves: the box, an open list, the place they scrolled to. Refused, it never comes back into the box.
+   * ADR-0170: `quiet`: one that waited above the box, by its id. Nobody pressed a key for this moment, so nothing the
+   * user has in hand moves: the box, an open list, the place they scrolled to. Refused, it never comes back into the
+   * box. What happens to it is told with that id (`sent`, `unsent`, `refused`), so only its own card is touched.
    */
   async function send(id, asks, only = null, quiet = false) {
     const s = slotOf(id)
@@ -75,7 +76,7 @@ export function createAsking(side) {
     }
     // WHY: before anything is waited for: what is stored about the box can change once it is empty.
     const more = side.all('ask').flatMap((x) => {
-      const value = x.of(s, Boolean(mine.typed))
+      const value = x.of(s, Boolean(mine.typed), mine)
       return value === undefined ? [] : [[x.id, value]]
     })
     if (!quiet) side.menus.closePop()
@@ -174,7 +175,7 @@ export function createAsking(side) {
     if (got.chat.questions > side.sync.countOf(chats.get(s.id))) void side.sync.load(s.id)
     else if (side.sync.early.has(s.id) || side.sync.owed.has(s.id)) side.sync.catchUp(s.id)
     side.shell.draw()
-    side.tell('sent', s, got.turn)
+    side.tell('sent', s, got.turn, mine.quiet)
     if (s.stopWanted) void stopChat(s, got.turn.id)
     void side.answerer.readAnswerers(session)
   }
@@ -187,6 +188,7 @@ export function createAsking(side) {
     s.stopWanted = false
     const free = !quiet && !s.draft.trim()
     if (free) Object.assign(s, side.draft.joined(s, back), { full: false })
+    side.tell('unsent', s, quiet)
     side.shell.draw()
     return free
   }
@@ -197,8 +199,9 @@ export function createAsking(side) {
     if (FIX[got.code] && slots.get(s.id) === s) side.now.trouble = got.code
     const { code, error: message, command, was, choice } = got
     s.error = { code, message, command, was, choice, question, ...items, account, accountLabel, back }
-    // WHY: ADR-0169: asked again from its card, it goes the same way.
-    if (quiet) s.error.quiet = true
+    // WHY: ADR-0170: asked again from its card, it goes the same way.
+    if (quiet) s.error.quiet = quiet
+    side.tell('refused', s, s.error)
     side.shell.draw()
   }
 

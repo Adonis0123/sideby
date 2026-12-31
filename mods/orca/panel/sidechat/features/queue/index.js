@@ -1,33 +1,39 @@
-import { fill, isDraft } from '../../rules.js'
+import { fill, isDraft, namedChoice } from '../../rules.js'
 import { MAX_QUESTION, settle } from './when.js'
 
-/** WHY: after the half second in which the box, which has the words again, is kept (`features/drafts/when.js`). */
-const UNKEEP_MS = 1_000
-
 /**
- * ADR-0169: while an answer is written, one more question can be given. It waits above the box and goes once, when that
+ * ADR-0170: while an answer is written, one more question can be given. It waits above the box and goes once, when that
  * answer ended whole. Its user submitted it; the end of the answer only says when it goes. Whatever else happens, a stop,
  * a failure, a reload, a refusal, it stays in sight and goes only when its user presses Send on it.
+ *
+ * A card is there only for a question sideby said it keeps, and is known by the id it was given when it was submitted.
+ * Only two things take a card away without its user: sideby taking this card's own request, or a turn that says it was
+ * asked from this id. Words that read the same say nothing.
  */
 export default function queue(side) {
   const { el, text: t } = side.host
-  const { ask, answerers, answering, chats, current, lastTurn, slotOf, slots, subjects, whosKey } = side.state
+  const { ask, answering, chats, current, lastTurn, slotOf, slots, subjects } = side.state
   /**
-   * WHY: by tab, and only here: `asks` the question as `side.draft.inBox` gave it, `at` when it was submitted, `behind` the
-   * turn it waits for, `service`, `tools` and `mode` of who would have answered then, `held` why it goes by itself no
-   * more ('' while it waits), `going` while it is on its way to sideby.
+   * WHY: by tab, and only here: `id` the one it was submitted with, `asks` the question as `side.draft.inBox` gave it,
+   * `at` when it was submitted, `behind` the turn it waits for, `account` and `tools` of who answers as its user saw them
+   * then, `held` why it does not go by itself ('' while it waits, which it does only when sideby read the same as its
+   * user saw), `going` while it is on its way to sideby, `busy` while sideby is asked to keep it anew.
    */
   const cards = new Map()
+  /** WHY: submitted, and sideby has not said yet that it keeps it: the words are still in the box, and only there. */
+  const pending = new Map()
   const notes = new Map()
-  const unkeeps = new Map()
-  /** WHY: what sideby kept is shown once, by a page that knows nothing of it yet; after that this page knows better. */
-  const known = new WeakSet()
-  // ADR-0169: a sideby from before this says nothing of it in its list; Enter then does what it always did.
+  /** WHY: ids this page took out of sight itself. What sideby may still keep under one is not shown here again. */
+  const done = new Set()
+  /** WHY: Edit moved a card's words into the box; what sideby keeps of it goes only once the box is kept, or was sent. */
+  const edits = new Map()
+  // ADR-0170: a sideby from before this says nothing of it in its list; Enter then does what it always did.
   let can = false
   /** WHY: the one request that may say `after`: set and taken back around the call that makes it, never across a wait. */
   let armed = null
-  let n = 0
 
+  const newId = () =>
+    [...crypto.getRandomValues(new Uint8Array(8))].map((x) => x.toString(16).padStart(2, '0')).join('')
   const subOf = (s) => [...subjects.values()].find((x) => x.tabs.includes(s.id))
   const busy = (s) => Boolean(s.sending || answering(s.id))
   const sendable = (s, a) => Boolean(s.draft.trim()) && !side.draft.held(s) && !side.say.blind(s, a)
@@ -41,11 +47,7 @@ export default function queue(side) {
     const off = !can || !sub || chats.get(s.id)?.stale || turn?.status !== 'answering'
     if (off || s.sending || side.asking.stoppingNow(s)) return null
     const a = side.answerer.answerer(s, sub.session)
-    if (!a) return null
-    const tools = Boolean(a.tools)
-    // WHY: with tools and a mode nobody said, the strictest one stands in, so the answer never gets a wider one.
-    const mode = tools ? (answerers.get(whosKey(sub.session))?.mode ?? 'default') : undefined
-    return { behind: turn.id, service: a.service, tools, mode }
+    return a ? { behind: turn.id, account: a.ref, tools: Boolean(a.tools), a } : null
   }
 
   const redraw = () => side.now.shown && side.composer.drawComposer()
@@ -57,34 +59,42 @@ export default function queue(side) {
     side.kit.live.textContent = what === 'long' ? t.errors['too-long'].join(t.fullStop) : t[what]
     redraw()
   }
-  function keep(s, card) {
-    clearTimeout(unkeeps.get(s))
-    unkeeps.delete(s)
+  /**
+   * ADR-0170: sideby is asked to keep the question, with how an ask would say who answers, so that it reads that itself
+   * and now. Its answer says whether it keeps it (`kept`) and whether it may go by itself (`armed`).
+   */
+  function keep(s, id, asks, a, replaces) {
     const kept = chats.get(s.id)?.session
     const about =
       side.places.aboutOf(s) ?? (kept && { session: kept.sessionId, sessionAccount: kept.account })
-    void ask('draft', {
+    const { account, follow } = namedChoice(a)
+    return ask('draft', {
       chat: s.id,
       next: true,
+      queued: id,
+      ...(replaces ? { replaces } : {}),
       ...about,
-      question: card.asks.question,
-      ...side.draft.wireOf(card.asks),
+      question: asks.question,
+      ...side.draft.wireOf(asks),
+      ...(account ? { account } : {}),
+      ...(follow ? { follow } : {}),
+      expect: { account: a.ref, tools: Boolean(a.tools) },
     })
   }
-  const unkeep = (id) => void ask('draft', { chat: id, next: true, question: '' })
-  function put(s, card) {
-    known.add(s)
-    notes.delete(s)
-    cards.set(s, { uid: ++n, held: '', going: false, ...card })
+  const unkeep = (chat, id) => void ask('draft', { chat, next: true, queued: id, question: '' })
+  /** WHY: what an edited card left with sideby is given up for what stands in the box, or went from it, now. */
+  function settled(s) {
+    const id = edits.get(s)
+    edits.delete(s)
+    if (id) unkeep(s.id, id)
   }
-  function drop(s) {
+  const put = (s, card) => void cards.set(s, { held: '', going: false, busy: false, ...card })
+  /** WHY: out of sight by this page's own doing: asked, edited or removed. */
+  function drop(s, card) {
+    done.add(card.id)
     cards.delete(s)
     notes.delete(s)
-    redraw()
-  }
-  /** WHY: the problem of a question that went from here is its card's: taken back with it, nothing asks it again. */
-  function unsay(s, card) {
-    if (s.error?.quiet && side.draft.sameAsk(s.error, card.asks)) s.error = null
+    if (s.error?.quiet === card.id) s.error = null
   }
   function hold(card, why) {
     card.held = why
@@ -92,118 +102,160 @@ export default function queue(side) {
     redraw()
   }
 
-  /** WHY: N1, N2: the one way a question comes to wait: its user pressed Enter or the button for it. */
+  /**
+   * WHY: N1, N2: the one way a question comes to wait: its user pressed Enter or the button for it. Its words stay in
+   * the box until sideby says that it keeps them, so there is never a moment in which only this page has them.
+   */
   function submit(s) {
     const now = stands(s)
-    if (!now) return
+    if (!now || pending.has(s)) return
     if (cards.has(s)) return say(s, 'queueOne')
     const asks = side.draft.inBox(s)
     if (asks.question.length > MAX_QUESTION) return say(s, 'long')
-    side.draft.take(s)
+    // WHY: an id stands for the words it was given with, on every page. What an edited card left with sideby goes
+    // for the new question in one hold there, so nothing is given up before the new words are kept.
+    const wait = { id: newId(), asks, stopped: false }
+    pending.set(s, wait)
+    notes.delete(s)
+    redraw()
+    void keep(s, wait.id, asks, now.a, edits.get(s))
+      .catch(() => ({ ok: false }))
+      .then((got) => kept(s, wait, now, got))
+  }
+  function kept(s, wait, { a: _a, ...now }, got) {
+    pending.delete(s)
+    if (slots.get(s.id) !== s) return
+    if (!got.ok || got.kept !== true) {
+      say(s, got.code === 'queue-full' ? 'queueFull' : 'queueUnkept')
+      // WHY: the one that waits already may be another page's; read, it is shown here too.
+      if (got.code === 'queue-full') void side.sync.load(s.id)
+      return
+    }
+    edits.delete(s)
+    // WHY: the words go from the box only now, and only if they still begin it: anything else typed since stays.
+    const box = side.draft.inBox(s)
+    const more = box.question.startsWith(wait.asks.question)
+    if (more && side.draft.sameAsk({ ...wait.asks, question: box.question }, box)) {
+      side.draft.take(s)
+      s.draft = box.question.slice(wait.asks.question.length).trimStart()
+    }
     s.early = false
-    put(s, { asks, at: Date.now(), ...now })
-    keep(s, cards.get(s))
-    tell('waits')
+    const card = { id: wait.id, asks: wait.asks, at: Date.now(), ...now }
+    // WHY: what happened while sideby was asked counts as if the card had stood there. An answer that ended whole
+    // meanwhile does not send it: nobody saw it wait, so its user sends it.
+    const seen = judge(s, card)
+    const held =
+      (wait.stopped && 'stopped') ||
+      (seen === 'go' && 'early') ||
+      (seen !== 'wait' && seen) ||
+      (got.armed === true ? '' : 'who')
+    notes.delete(s)
+    put(s, { ...card, held })
+    if (held) side.kit.live.textContent = t.queueHeld[held]
+    else tell('waits')
     side.shell.draw()
-    side.composer.input.focus({ preventScroll: true })
+    if (s === current()) side.composer.input.focus({ preventScroll: true })
+    look(s)
   }
 
   /**
-   * ADR-0169: the one place a waiting question leaves from. `after`: it goes by itself, so sideby is told which answer
-   * it waited for and judges that again; without it the user pressed Send, and it is a question like any other.
+   * ADR-0170: the one place a waiting question leaves from. `after`: it goes by itself, so sideby is told which answer
+   * it waited for and judges that again, from what it kept itself; without it the user pressed Send. Either way the
+   * request names the id, and sideby takes it only while it still keeps that one.
    */
   async function release(s, card, after) {
     Object.assign(card, { going: true, held: '', stopped: false })
-    armed = after ? { s, after: { turn: card.behind, ...(card.mode ? { mode: card.mode } : {}) } } : null
-    const sent = side.asking.send(s.id, card.asks, null, true)
+    armed = after ? { s, after: { turn: card.behind } } : null
+    const sent = side.asking.send(s.id, card.asks, null, card.id)
     armed = null
     redraw()
-    // WHY: whatever went wrong with it, it was not taken: it is held from here on, and never goes by itself again.
     await sent.catch(() => {})
+    // WHY: whatever became of it is said at once (`sent`, `unsent`, `refused`); this is for a send that never began.
+    if (cards.get(s) !== card || !card.going) return
     card.going = false
-    // WHY: taken, it went at `sent`; removed with its side chat, its words have moved.
-    if (cards.get(s) !== card) return
-    const err = s.error?.quiet && side.draft.sameAsk(s.error, card.asks) ? s.error : null
-    hold(card, err ? 'refused' : card.stopped ? 'stopped' : 'closed')
-    // WHY: an answer that was lost, or one given to another page first, may mean that sideby has this very question:
-    // the side chat is read, and `look` says so.
-    if (['lost', 'queue-held'].includes(err?.code)) void side.sync.load(s.id)
+    hold(card, card.stopped ? 'stopped' : 'closed')
   }
-  /**
-   * WHY: H5: this side chat's newest question is the one that waits here, asked since: by another page, or asked again.
-   * One that was read from what sideby kept names no turn; it is told by sideby's own two times.
-   */
-  const isIt = (card, turn) =>
-    Boolean(turn) &&
-    turn.id !== card.behind &&
-    (Boolean(card.behind) || Date.parse(turn.askedAt) >= card.at) &&
-    side.draft.sameAsk(card.asks, { question: turn.question, ...side.draft.itemsOf(turn) })
 
   function look(s) {
     const card = cards.get(s)
     if (!card) return
-    if (!card.going && isIt(card, lastTurn(s.id))) {
-      unsay(s, card)
-      cards.delete(s)
-      notes.delete(s)
+    // WHY: H5: a turn says that it was asked from this very question: by another page, or by a request whose answer
+    // was lost. What a page that did not know kept of it since goes too.
+    if (!card.going && chats.get(s.id)?.turns.some((x) => x.queued === card.id)) {
+      drop(s, card)
+      unkeep(s.id, card.id)
       return void side.shell.draw()
     }
+    const next = judge(s, card)
+    if (next === 'go') void release(s, card, true)
+    else if (next !== 'wait' && next !== 'keep') hold(card, next)
+  }
+  function judge(s, card) {
     const sub = subOf(s)
     const a = sub && side.answerer.answerer(s, sub.session)
-    const next = settle(card, {
+    return settle(card, {
       turn: lastTurn(s.id),
       open: Boolean(sub),
       sending: Boolean(s.sending),
-      who: a ? { service: a.service, tools: Boolean(a.tools) } : null,
+      who: a ? { account: a.ref, tools: Boolean(a.tools) } : null,
       at: Date.now(),
     })
-    if (next === 'go') void release(s, card, true)
-    else if (next !== 'wait' && next !== 'keep') hold(card, next)
   }
 
   /** WHY: H1, H2: the user sends a question that is held: now, or behind the answer that is being written. */
   function sendNow(s) {
     const card = cards.get(s)
-    if (!card?.held || card.going) return
+    if (!card?.held || card.going || card.busy) return
     side.composer.input.focus({ preventScroll: true })
     if (!busy(s)) return void release(s, card, false)
     const now = stands(s)
     if (!now) return
-    Object.assign(card, { held: '', at: Date.now(), ...now })
+    // WHY: it waits anew, so sideby reads anew who answers and what that answer may do, and keeps it under the same id.
+    card.busy = true
     notes.delete(s)
-    tell('waits')
     redraw()
+    const { a, ...seen } = now
+    void keep(s, card.id, card.asks, a)
+      .catch(() => ({ ok: false }))
+      .then((got) => {
+        card.busy = false
+        if (cards.get(s) !== card) return
+        if (!got.ok || got.kept !== true) return say(s, 'queueUnkept')
+        const turn = lastTurn(s.id)
+        const still = turn?.id === seen.behind && turn.status === 'answering'
+        if (got.armed === true && still) {
+          Object.assign(card, { held: '', at: Date.now(), ...seen })
+          tell('waits')
+        } else hold(card, still ? 'who' : 'early')
+        redraw()
+      })
   }
   /** WHY: W7: back into the box, which must be empty: the words there are the user's too. */
   function edit(s) {
     const card = cards.get(s)
-    if (!card || card.going) return
+    if (!card || card.going || card.busy) return
     if (!side.draft.boxEmpty(s)) return say(s, 'queueEditBusy')
-    cards.delete(s)
-    notes.delete(s)
-    unsay(s, card)
+    drop(s, card)
     Object.assign(s, side.draft.draftOf(card.asks))
     side.files.loadThumbs(s)
-    // WHY: only once the box is kept, and never in a hurry on leaving: the words may then stand twice, never nowhere.
-    unkeeps.set(
-      s,
-      setTimeout(() => {
-        unkeeps.delete(s)
-        unkeep(s.id)
-      }, UNKEEP_MS),
-    )
+    // WHY: what sideby keeps of the card goes only once it has said that it keeps the box; until then the words may
+    // stand twice, never nowhere.
+    edits.set(s, card.id)
     side.shell.draw()
     side.composer.input.focus({ preventScroll: true })
+    void side
+      .get('keeper', 'drafts')
+      ?.now(s)
+      .then(() => boxKept(s))
+  }
+  function boxKept(s) {
+    if (edits.has(s) && !pending.has(s) && side.get('keeper', 'drafts')?.has(s)) settled(s)
   }
   function remove(s) {
     const card = cards.get(s)
-    if (!card || card.going) return
-    cards.delete(s)
-    notes.delete(s)
-    unsay(s, card)
-    clearTimeout(unkeeps.get(s))
-    unkeeps.delete(s)
-    unkeep(s.id)
+    if (!card || card.going || card.busy) return
+    drop(s, card)
+    unkeep(s.id, card.id)
     for (const k of side.all('item'))
       for (const x of card.asks[k.id] ?? [])
         if (!x.id || !s[k.id].some((y) => y.id === x.id)) k.dropped?.(s, x)
@@ -215,19 +267,21 @@ export default function queue(side) {
     can = got.can?.wait === true
   })
   side.on('loaded', (s, got) => {
-    if (!known.has(s)) {
-      known.add(s)
-      const { next } = got
-      // WHY: W5: whatever the answer does now, a page that was not given the question only shows it. The first side
-      // chats are read before `opened` says what this sideby can do; one that kept a question can.
-      if (next && !cards.has(s))
-        put(s, {
-          asks: { question: next.question, ...side.draft.itemsOf(next) },
-          at: Date.parse(next.savedAt) || Date.now(),
-          behind: '',
-          held: 'reload',
-        })
-    }
+    const { next } = got
+    // WHY: W5: whatever the answer does now, a page that was not given the question only shows it. The first side
+    // chats are read before `opened` says what this sideby can do; one that kept a question can.
+    const mine = next?.queued && edits.get(s) === next.queued
+    // WHY: its user removed or sent it here, and sideby was not reached then: it would wait unseen and keep others out.
+    if (next?.queued && done.has(next.queued) && !mine) unkeep(s.id, next.queued)
+    const fresh = next?.queued && !done.has(next.queued) && !mine
+    if (fresh && !cards.has(s) && !pending.has(s))
+      put(s, {
+        id: next.queued,
+        asks: { question: next.question, ...side.draft.itemsOf(next) },
+        at: Date.parse(next.savedAt) || Date.now(),
+        behind: '',
+        held: 'reload',
+      })
     // WHY: the read is still being taken in; the end it may bring is said first.
     queueMicrotask(() => look(s))
   })
@@ -235,17 +289,37 @@ export default function queue(side) {
     const s = slots.get(chat.id)
     if (s) look(s)
   })
-  side.on('sent', (s) => {
-    known.add(s)
+  side.on('sent', (s, _turn, quiet) => {
     const card = cards.get(s)
-    // WHY: S1: sideby took it, and removed what it kept of it in the same hold.
-    if (card?.going) {
+    // WHY: S1: sideby took this very request, and what it kept of the question in the same hold.
+    if (card && quiet === card.id) {
       tell('sent')
-      return drop(s)
+      drop(s, card)
+      return redraw()
     }
+    // WHY: a question went from the box, with what an edited card had put there. One that went from elsewhere left
+    // the box as it was, and that is not kept yet.
+    if (!quiet && side.draft.boxEmpty(s)) settled(s)
     look(s)
   })
+  side.on('unsent', (s, quiet) => {
+    const card = cards.get(s)
+    if (!card?.going || quiet !== card.id) return
+    card.going = false
+    hold(card, card.stopped ? 'stopped' : 'closed')
+  })
+  side.on('refused', (s, error) => {
+    const card = cards.get(s)
+    if (!card || error.quiet !== card.id) return
+    card.going = false
+    hold(card, 'refused')
+    // WHY: an answer that was lost, or one given to another page first, may mean that sideby has this very question:
+    // the side chat is read, and `look` says so.
+    if (['lost', 'queue-held'].includes(error.code)) void side.sync.load(s.id)
+  })
   side.on('stopping', (s) => {
+    const wait = pending.get(s)
+    if (wait) wait.stopped = true
     const card = cards.get(s)
     if (!card || card.held) return
     // WHY: W4: at once, not when the stop has worked: an answer that ends whole a moment later must not send it.
@@ -254,8 +328,8 @@ export default function queue(side) {
   })
   side.on('gone', (s, sub) => {
     const card = cards.get(s)
-    clearTimeout(unkeeps.get(s))
-    unkeeps.delete(s)
+    pending.delete(s)
+    edits.delete(s)
     if (!card) return
     cards.delete(s)
     notes.delete(s)
@@ -264,18 +338,23 @@ export default function queue(side) {
     Object.assign(to, side.draft.draftOf(card.asks))
     side.files.loadThumbs(to)
   })
+  side.on('kept', boxKept)
   side.on('typed', (s) => {
     if (notes.delete(s)) redraw()
   })
   side.on('tab', () => notes.clear())
 
   side.add('ask', { id: 'after', of: (s) => (armed?.s === s ? armed.after : undefined) })
+  side.add('ask', {
+    id: 'queued',
+    of: (s, _typed, mine) => (mine?.quiet && cards.get(s)?.id === mine.quiet ? mine.quiet : undefined),
+  })
   side.add('problem', { id: 'queue-held', cures: [] })
   side.add('key', {
     id: 'queue',
     order: 80,
     take(ev, s) {
-      // WHY: ADR-0169: only a press made for it, by a key that went down now; any other Enter is the Send key's.
+      // WHY: ADR-0170: only a press made for it, by a key that went down now; any other Enter is the Send key's.
       if (ev.key !== 'Enter' || ev.shiftKey || ev.repeat || !s) return false
       if (!sendable(s, side.answerer.answerer(s)) || !stands(s)) return false
       ev.preventDefault()
@@ -302,6 +381,8 @@ export default function queue(side) {
     draw(s, a) {
       const off = !sendable(s, a) || !stands(s)
       if (slot.hidden !== off) slot.hidden = off
+      const on = pending.has(s)
+      if ((next.getAttribute('aria-busy') === 'true') !== on) next.setAttribute('aria-busy', String(on))
     },
   })
 
@@ -316,13 +397,22 @@ export default function queue(side) {
     const note = notes.get(s)
     const after = busy(s)
     const free = side.draft.boxEmpty(s)
-    const about = card && [card.uid, card.held, card.going, after, after && Boolean(stands(s)), free]
+    const about = card && [
+      card.id,
+      card.held,
+      card.going,
+      card.busy,
+      after,
+      after && Boolean(stands(s)),
+      free,
+    ]
     const key = JSON.stringify([s.uid, about, note])
     if (node._key === key) return
     const moves = node._of === s
     Object.assign(node, { _key: key, _of: s })
     const rows = () => {
       const marks = card ? marksOf(card.asks) : []
+      const idle = card?.going || card?.busy
       const act = (name, label, run, off, why = '') =>
         side.kit.textButton(label, () => (off ? why && say(s, why) : run(s)), {
           class: `c-act f-queue-${name}`,
@@ -349,14 +439,9 @@ export default function queue(side) {
               'div',
               { class: 'f-queue-acts' },
               card.held &&
-                act(
-                  'send',
-                  after ? t.queueSendAfter : t.queueSend,
-                  sendNow,
-                  card.going || (after && !stands(s)),
-                ),
-              act('edit', t.queueEdit, edit, card.going || !free, card.going ? '' : 'queueEditBusy'),
-              act('drop', t.queueDrop, remove, card.going),
+                act('send', after ? t.queueSendAfter : t.queueSend, sendNow, idle || (after && !stands(s))),
+              act('edit', t.queueEdit, edit, idle || !free, idle ? '' : 'queueEditBusy'),
+              act('drop', t.queueDrop, remove, idle),
             ),
           ),
         note &&

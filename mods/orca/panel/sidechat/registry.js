@@ -14,6 +14,7 @@ const PLACES = [
   'icon',
   'problem',
   'cure',
+  'keeper',
 ]
 const MOMENTS = [
   'shown',
@@ -28,6 +29,9 @@ const MOMENTS = [
   'closed',
   'stopping',
   'gone',
+  'unsent',
+  'refused',
+  'kept',
 ]
 
 /** WHY: made anew for each view: one page can hold two, and what one adds must not show in the other. */
