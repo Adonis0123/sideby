@@ -48,6 +48,17 @@ The **Sessions** tab lists what every account is running right now, one row per 
 
 Under the title, a row shows what the session asks, or how its last reply starts. A session you already answered no longer counts as needing you. **New reply** marks a finished reply you have not looked at (Claude Code and Antigravity CLI, and any tool in an Orca terminal). A reply you read in Orca is read here too. **Mark all read** clears them, with Undo; jumping to the session clears its own, and the **…** menu makes one unread again. The **Next** button above the list, or the N key, switches Orca to the session that needs you, then to the next new reply. What needs you stays until you answer it. The Orca plugin's list and `sideby sessions` show the same.
 
+### Which session you are looking at in Orca
+
+In the [Orca plugin](../../mods/orca/README.md), **Running** has a **Current** line above **Next**. It names the session in the tab you have open in Orca: an AI in a terminal, a Chat, or a chat of an Orca bot.
+
+- Its row in the list has the same green word and a green edge. When the row is folded away, filtered out or further down, click the line to go to it.
+- The line follows within about a second when you change tabs. The list does not scroll or change its order.
+- A new reply stays new while its session is only open in front of you. Orca decides when you have read it.
+- **No AI in this tab** means a plain shell, a file or a web page is open. **Orca does not say which tab is open here** shows for a workspace in WSL, or when Orca does not answer.
+
+This panel in the browser has no such line, because it cannot see your Orca tabs.
+
 **Copy for AI** copies a short note another AI can follow: which account, where the session works and where its record is (only paths, never the conversation). The button turns into a check mark for a moment. Its **…** menu copies the session id or the command that resumes the session in its account (for a Claude Code session, `sideby resume claude -- --resume <id>`). When the session runs in an Orca terminal, the same menu has **Go to its Orca tab**, which brings that tab to the front; a Claude Code session there also has **Restart session**: after you confirm, sideby types `/exit` in that tab and starts the same session again with the same account and settings, so it loads a new plugin, setting or sideby version. It only does this when the session is idle with nothing typed in its input box, and otherwise says why not. If the browser does not allow copying, the text shows selected, ready for ⌘C or Ctrl+C. `sideby sessions` lists the same sessions in a terminal (`--group project` puts them under the same headings), and you can ask your AI, for example "Copy cc002's current session for another AI."
 
 When you split work across sessions with a local orchestrator such as the `agent-dispatch` skill, a session that works for one of its Runs shows a chip **Run: <title>**. Click it to open that Run's board in your browser; hover to see which part of the Run the session does and, after **+N**, the other Runs it also works for. sideby shows it only when the orchestrator lists the session and its board file is in the orchestrator's own folder. A read-only panel leaves it out. You can also ask your AI "Which run is cc002 working on?"

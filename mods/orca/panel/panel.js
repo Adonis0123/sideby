@@ -22020,6 +22020,8 @@ var INDEX_POLL_MS = 2200;
 var AGE_TICK_MS = 15e3;
 var POPOVER_EXIT_MS = 115;
 var LIVE_HOLD_MS = 5 * 6e4;
+var FRONT_ASK_MS = 1e3;
+var FRONT_LOST_MS = 5e3;
 var KEPT_PREFS_MS = 800;
 var SIDEBY_URL = "https://github.com/Adonis0123/sideby";
 var INSTALL_COMMAND = "npm install -g sideby";
@@ -22180,6 +22182,10 @@ var STR = ZH ? {
   idle: "空闲",
   sleeping: "休眠",
   currentTag: "当前",
+  nowTip: "你现在在 Orca 里看的就是它，点一下在列表里找到它",
+  nowNoAi: "这个标签页里没有 AI",
+  nowNew: "这个会话还没进列表",
+  nowCutOff: "Orca 没说这里打开的是哪个标签页",
   outsideOrca: "Orca 外部",
   dirGone: "目录已删",
   msgs: (n) => `${n} 条`,
@@ -22425,6 +22431,10 @@ var STR = ZH ? {
   idle: "Idle",
   sleeping: "Sleeping",
   currentTag: "Current",
+  nowTip: "This is what you are looking at in Orca. Click to find it in the list",
+  nowNoAi: "No AI in this tab",
+  nowNew: "This session is not in the list yet",
+  nowCutOff: "Orca does not say which tab is open here",
   outsideOrca: "Outside Orca",
   dirGone: "Folder gone",
   msgs: (n) => `${n} msgs`,
@@ -23091,6 +23101,13 @@ var state = {
   liveShown: [],
   liveFold: /* @__PURE__ */ new Map(),
   liveHeads: [],
+  /** ADR-0172: the tab in front in Orca, and the group each row stands in, to find that row. */
+  front: null,
+  frontAsked: false,
+  frontAgain: false,
+  frontOld: false,
+  frontLost: 0,
+  liveIn: /* @__PURE__ */ new Map(),
   touchedAt: 0,
   scopeFold: {},
   asleepOpen: /* @__PURE__ */ new Set(),
@@ -23757,7 +23774,21 @@ function buildShell() {
     title: STR.nextTip,
     onclick: () => goNext()
   });
-  const searchArea = el("div", { class: "sb-search-area" }, searchBox, liveFilters, histFilters, nextBar);
+  const nowBar = el("button", {
+    class: "now-bar",
+    type: "button",
+    title: STR.nowTip,
+    onclick: () => showFrontRow()
+  });
+  const searchArea = el(
+    "div",
+    { class: "sb-search-area" },
+    searchBox,
+    liveFilters,
+    histFilters,
+    nowBar,
+    nextBar
+  );
   const projPane = el("aside", { class: "sb-proj-pane", "aria-label": STR.allProjects });
   const listPane = el("main", { class: "sb-list-pane", role: "list" });
   const readerPane = el("section", { class: "sb-reader-pane", "aria-label": STR.viewConv });
@@ -23922,6 +23953,7 @@ function buildShell() {
     searchFilterBtn,
     searchFilterBadge,
     nextBar,
+    nowBar,
     liveFilters,
     scopeAll,
     scopeAllN,
@@ -24012,7 +24044,10 @@ function setMode(mode) {
   const back = state.tab;
   if (back) showTab("");
   if (state.mode === mode) {
-    if (back) renderHeader();
+    if (back) {
+      renderHeader();
+      askFront();
+    }
     return;
   }
   freshLive();
@@ -24025,6 +24060,7 @@ function setMode(mode) {
   renderFilters();
   renderList(true);
   renderReader(false);
+  askFront();
   if (mode === "history" && !state.history && !state.historyLoading) {
     void loadHistory(false);
     void loadProjects();
@@ -24499,6 +24535,56 @@ function nextRow() {
   const { next, sessions } = state.snapshot;
   return next ? sessions.find((s) => s.sessionId === next.sessionId && s.seenRef === next.ref) : void 0;
 }
+function frontRow() {
+  const at2 = state.mode === "live" && state.front?.row;
+  if (!at2) return void 0;
+  const found = (state.snapshot.sessions || []).filter(
+    (s) => s.sessionId === at2.sessionId && (s.seenRef || "") === (at2.ref || "")
+  );
+  return found.length === 1 ? found[0] : void 0;
+}
+var isFront = (s) => s === frontRow();
+var watchesFront = () => state.mode === "live" && !state.tab && !document.hidden && !state.snapshot.missing && !(state.closed && state.query.trim()) && !(state.readerOpen && !isWide2());
+function askFront(why = "") {
+  if (why === "jump") state.frontOld = state.frontAsked;
+  if (!watchesFront()) return;
+  if (state.frontAsked) {
+    if (why !== "tick") state.frontAgain = true;
+    return;
+  }
+  state.frontAsked = true;
+  const done = (got) => {
+    const { frontAgain: again, frontOld: old } = state;
+    Object.assign(state, { frontAsked: false, frontAgain: false, frontOld: false });
+    state.frontLost = got?.kind ? 0 : state.frontLost + 1;
+    const now = got?.kind ? got : state.frontLost >= 3 ? { row: null, kind: "other", cutOff: true } : null;
+    if (now && !old && watchesFront() && JSON.stringify(now) !== JSON.stringify(state.front)) {
+      state.front = now;
+      renderNow(isLiveViewOnly());
+      renderList(false, true);
+    }
+    if (again) askFront();
+  };
+  orca.plugin.request("sessions.front", {}, { timeoutMs: FRONT_LOST_MS }).then(done, () => done(null));
+}
+function showFrontRow() {
+  const s = frontRow();
+  if (!s) return;
+  if (!matchesLive(s, [])) setLiveScope("all");
+  const at2 = state.liveIn.get(groupRowId(s));
+  if (at2?.folded) {
+    if (state.liveBy === "project") setLiveFold(at2.key, false);
+    else {
+      prefs.collapsed[at2.key] = false;
+      savePrefs();
+    }
+  }
+  renderList(true, true);
+  const row = findRowEl(`${s.account || ""}\0${s.sessionId}`);
+  if (!row) return;
+  row.scrollIntoView({ block: "center", behavior: calm() ? "auto" : "smooth" });
+  row.focus({ preventScroll: true });
+}
 function goNext() {
   const s = nextRow();
   if (!s) {
@@ -24529,6 +24615,7 @@ async function doOpenLive(session) {
   const target = typeof session === "object" ? { ...session } : null;
   state.busyKey = `open:${sessionId}`;
   state.jumpingKey = key;
+  state.frontOld = state.frontAsked;
   keepPlace(target);
   syncRowClassesInPlace();
   renderReader(false);
@@ -24547,6 +24634,7 @@ async function doOpenLive(session) {
     }
     const folder = typeof session === "object" && session?.cwd ? shortFolder(session.cwd) : "";
     toast(res.kind === "tab" ? STR.switchedTab : STR.switchedWs(folder));
+    askFront("jump");
   } catch (err) {
     toast(err instanceof Error ? err.message : "Could not switch in Orca.");
   } finally {
@@ -24569,6 +24657,7 @@ async function doOpenOrResumeHistory(rawRow, surface, jumpOnly = false) {
   const target = match ? { ...match } : null;
   state.busyKey = row.key;
   if (isJump) state.jumpingKey = row.key;
+  state.frontOld = state.frontAsked;
   keepPlace(target);
   syncRowClassesInPlace();
   renderList(true);
@@ -24598,6 +24687,7 @@ async function doOpenOrResumeHistory(rawRow, surface, jumpOnly = false) {
           res.switched ? res.kind === "workspace" ? STR.switchedWs(place) : STR.switchedTab : surface === "chat" ? STR.openChat : STR.started
         );
       }
+      askFront("jump");
       return;
     }
     if (res?.code === "ended") {
@@ -24938,6 +25028,30 @@ function renderIndexStrip() {
     ]);
   }
 }
+function renderNow(liveOnly) {
+  const bar = els.nowBar;
+  bar.hidden = !liveOnly || !state.snapshot.sessions.length;
+  const s = frontRow();
+  const { front } = state;
+  const title = s ? s.title || s.label : !front ? "" : front.cutOff ? STR.nowCutOff : front.ai || front.kind === "chat" || front.row ? STR.nowNew : STR.nowNoAi;
+  const where = s ? s.bot ? s.place : livePlace(s, false) : front?.workspace || "";
+  const place = where === title ? "" : where;
+  const sig = JSON.stringify([Boolean(s), title, place, s?.family, s?.account]);
+  if (bar._sig === sig) return;
+  bar._sig = sig;
+  bar.disabled = !s;
+  bar.classList.toggle("is-none", !s);
+  bar.replaceChildren(
+    ...[
+      el("span", { class: "now-word", text: STR.currentTag }),
+      s ? familyBadge(s.family, s.account) : null,
+      el("span", { class: "next-title", text: title }),
+      place ? el("span", { class: "next-why", text: place }) : null
+    ].filter(Boolean)
+  );
+  bar.setAttribute("aria-label", [`${STR.currentTag}: ${title}`, place].filter(Boolean).join(", "));
+  bar.title = [title, place, s ? STR.nowTip : ""].filter(Boolean).join("\n");
+}
 function renderNext(liveOnly) {
   const s = nextRow();
   els.nextBar.hidden = !liveOnly || !state.snapshot.sessions.length;
@@ -25003,6 +25117,7 @@ function renderFilters() {
   els.scopeAttnN.textContent = String(attnCount);
   els.scopeAttn.classList.toggle("on", state.liveScope === "attn");
   els.liveByLabel.textContent = byProject ? STR.grpProject : STR.grpStatus;
+  renderNow(liveOnly);
   renderNext(liveOnly);
   els.chipHere.hidden = !ws;
   if (ws) {
@@ -25268,6 +25383,7 @@ function buildLiveRow(s, words2, inProject) {
   const jumping = state.jumpingKey === key;
   const copied = state.copiedKey === `live:${s.sessionId}`;
   const busy = state.busyKey === `open:${s.sessionId}` || state.busyKey === key;
+  const front = state.front ? isFront(s) : s.isCurrent;
   const isSleeping = String(s.sessionId || "").startsWith("sleeping:");
   const abnormalBinding = s.bindingState === "bound-missing" || s.bindingState === "bound-disabled" || s.bindingState === "unbound" || s.bindingState === "pre-existing";
   const acctText = !abnormalBinding ? s.accountBadge || s.account : s.account;
@@ -25279,7 +25395,6 @@ function buildLiveRow(s, words2, inProject) {
     }) : null,
     s.bot && !inProject ? el("span", { class: "s-badge neutral", text: "Bot" }) : null,
     livePlace(s, inProject) ? el("span", { class: "s-meta-proj", text: livePlace(s, inProject), title: s.cwd }) : null,
-    s.isCurrent ? el("span", { class: "s-badge brand", text: STR.currentTag }) : null,
     !s.openKind && s.status !== "sleeping" ? el("span", { class: "s-status-quiet", text: STR.outsideOrca }) : null,
     statusSignal(s),
     s.waitingFor?.more ? el("span", { class: "s-status-quiet", text: STR.moreWaiting(s.waitingFor.more) }) : null
@@ -25304,7 +25419,7 @@ function buildLiveRow(s, words2, inProject) {
       },
       svgIcon("tag", 12)
     ) : null,
-    wide && s.openKind && !s.isCurrent ? el("button", {
+    wide && s.openKind && !front ? el("button", {
       key: "jump",
       class: "act-pill act-jump",
       type: "button",
@@ -25367,12 +25482,13 @@ function buildLiveRow(s, words2, inProject) {
   const said = sessionSaid(s);
   const age = said?.at ? el("span", { class: "s-time", "data-age": said.at, text: whenLabel(said.at) }) : null;
   const fresh = s.unread ? el("span", { class: "s-new", "aria-hidden": "true", text: STR.newWord }) : null;
-  const jumpHint = !age && s.openKind && !s.isCurrent ? el("span", { class: "s-jump-hint", "aria-hidden": "true", text: "↗" }) : null;
+  const jumpHint = !age && s.openKind && !front ? el("span", { class: "s-jump-hint", "aria-hidden": "true", text: "↗" }) : null;
   return el(
     "div",
     {
-      class: `s-row is-live${selected ? " selected" : ""}${jumping ? " jumping" : ""}${s.unread ? " unread" : ""}`,
+      class: `s-row is-live${selected ? " selected" : ""}${jumping ? " jumping" : ""}${s.unread ? " unread" : ""}${front ? " is-front" : ""}`,
       role: "listitem",
+      ...front ? { "aria-current": "true" } : {},
       tabindex: "0",
       "data-key": key,
       onclick: () => {
@@ -25401,6 +25517,7 @@ function buildLiveRow(s, words2, inProject) {
         { class: "s-title", title: s.title || s.label },
         ...highlightNodes(s.title || s.label, words2)
       ),
+      front ? el("span", { class: "s-badge s-front", text: STR.currentTag }) : null,
       fresh,
       age,
       jumpHint,
@@ -25697,15 +25814,16 @@ function syncFoldAll() {
 }
 function projectHead(g, folded) {
   const { name, marks } = groupWords(g, ZH ? "zh" : "en");
+  const here = frontRow() ? [...g.rows, ...g.asleep].some(isFront) : g.here;
   const head = el(
     "button",
     {
-      class: `grp-head grp-proj${g.here ? " grp-here" : ""}`,
+      class: `grp-head grp-proj${here ? " grp-here" : ""}`,
       type: "button",
       title: g.kind === "project" ? g.key.slice("project:".length) : void 0,
       "data-group": g.key,
       "aria-expanded": String(!folded),
-      "aria-label": [name, g.here ? STR.currentTag : "", ...marks.map((m) => m.text)].filter(Boolean).join(", "),
+      "aria-label": [name, here ? STR.currentTag : "", ...marks.map((m) => m.text)].filter(Boolean).join(", "),
       onclick: () => toggleLive(g.key, !folded)
     },
     el(
@@ -25713,7 +25831,7 @@ function projectHead(g, folded) {
       { class: "grp-left" },
       el("span", { class: "grp-chev" }, svgIcon("chevDown", 12)),
       el("span", { class: "grp-title", text: name }),
-      g.here ? el("span", { class: "s-badge brand", text: STR.currentTag }) : null
+      here ? el("span", { class: "s-badge brand", text: STR.currentTag }) : null
     ),
     el(
       "span",
@@ -25771,15 +25889,16 @@ function projectNodes(list2, words2) {
   ]);
   for (const [i, g] of groups.entries()) {
     const { folded } = state.liveHeads[i];
+    for (const s of [...g.rows, ...g.asleep]) state.liveIn.set(groupRowId(s), { key: g.key, folded });
     nodes.push(projectHead(g, folded));
     if (folded) continue;
     const inProject = g.kind !== "asleep";
     for (const s of g.rows) nodes.push(buildLiveRow(s, words2, inProject));
-    const stuck = g.kind === "asleep" ? [] : g.asleep.filter((s) => s.canRebind && s.isCurrent);
+    const open = g.kind === "asleep" || !g.rows.length || state.asleepOpen.has(g.key);
+    const stuck = g.kind === "asleep" ? [] : g.asleep.filter((s) => !open && isFront(s) || s.canRebind && s.isCurrent);
     for (const s of stuck) nodes.push(buildLiveRow(s, words2, inProject));
     const asleep = g.asleep.filter((s) => !stuck.includes(s));
     if (!asleep.length) continue;
-    const open = g.kind === "asleep" || !g.rows.length || state.asleepOpen.has(g.key);
     if (g.kind !== "asleep" && g.rows.length) {
       const more = el(
         "button",
@@ -25838,6 +25957,8 @@ function drawList(force, ease = false) {
     state.liveLoaded,
     state.snapshot.workspaceName,
     state.snapshot.sessions,
+    Boolean(state.front),
+    state.front?.row,
     state.snapshot.error,
     [...chipSent],
     isWide2(),
@@ -25852,6 +25973,7 @@ function drawList(force, ease = false) {
   const onPage = new Map([...els.listPane.children].map((n) => [n.getAttribute("data-key"), n]));
   const nodes = [];
   state.liveHeads = [];
+  state.liveIn.clear();
   if (state.mode === "live" && !hasQuery) {
     if (!state.liveLoaded && !liveAll.length) {
       for (let i = 0; i < 4; i++) {
@@ -25980,6 +26102,7 @@ function drawList(force, ease = false) {
     for (const g of groups2) {
       const stored = prefs.collapsed[g.key];
       const folded = stored === void 0 ? g.defaultFold : Boolean(stored);
+      for (const s of g.items) state.liveIn.set(groupRowId(s), { key: g.key, folded });
       const head = el(
         "button",
         {
@@ -28006,6 +28129,7 @@ function applySnapshot(snapshot, force = false) {
   if (performance.now() - state.touchedAt > LIVE_HOLD_MS) state.liveShown = [];
   renderList(force);
   if (!document.hidden && !state.snapshot.missing) start.keepFresh();
+  askFront();
   const menuKey = JSON.stringify([
     state.snapshot.orcaChat,
     state.snapshot.workspacePath,
@@ -28284,6 +28408,8 @@ async function init() {
     });
   }
   setInterval(tickAges, AGE_TICK_MS);
+  setInterval(() => askFront("tick"), FRONT_ASK_MS);
+  root.addEventListener("pointerenter", () => askFront());
   if (typeof ResizeObserver === "function") {
     let wasWide = isWide2();
     const ro = new ResizeObserver(() => {

@@ -4412,3 +4412,94 @@ test('a project keeps its Orca name, a remote workspace is not here, and only a 
   })
   assert.deepEqual((await tab.rows()).slice(1), ['s1 notes bot'], 'also when it has a terminal of its own')
 })
+
+test('the row of the tab in front is named: a terminal, a chat at work or asleep, of a bot too, and else none (ADR-0172)', async () => {
+  const chat = (orcaSessionId, x = {}) => ({
+    orcaSessionId,
+    kind: 'chat',
+    agent: 'antigravity',
+    state: 'done',
+    hostId: 'local',
+    worktreeId: 'folder:f1',
+    workspace: 'ranger',
+    title: orcaSessionId,
+    updatedAt: Date.now() - 60_000,
+    ...x,
+  })
+  const run = (sessionId, x = {}) => ({
+    ...SAMPLE_RAW[1],
+    sessionId,
+    account: 'agy:work',
+    family: 'agy',
+    pid: process.pid,
+    status: 'idle',
+    ...x,
+  })
+  const marked = []
+  let tab
+  main.setWorkerDepsForTest({
+    readSessions: async () => ({
+      sessions: [
+        run('own-of-live', { orcaSessionId: '1111aaaa-live', unread: true }),
+        run('in-terminal', { orcaTerminal: 'term_a' }),
+        run('twin-1', { orcaTerminal: 'term_b' }),
+        run('twin-2', { orcaTerminal: 'term_b' }),
+      ],
+      error: null,
+    }),
+    readOrcaCliAgents: async () => [
+      chat('1111aaaa-live'),
+      chat('2222bbbb-asleep'),
+      chat('bot-group-member-3333cccc'),
+      chat('bot-group-member-4444cccc'),
+    ],
+    readOrcaChats: async () => null,
+    readOrcaBots: async () => ['ranger'],
+    markSeen: async (items) => marked.push(...items),
+    readTabs: async () =>
+      tab && { activeTabId: 't', activeTabType: tab.type, tabs: [{ id: 't', isActive: true, ...tab }] },
+    pollIntervalMs: 0,
+  })
+  activeWorker = await mountWorker(main, {
+    host: mockHost({
+      results: {
+        'workspace.readContext': {
+          workspaceId: 'folder:f1',
+          branch: 'main',
+          displayName: 'ranger',
+          terminals: [{ id: 'term_a' }, { id: 'term_b' }, { id: 'term_c' }],
+        },
+        'workspace.list': { workspaces: [], truncated: false },
+        'agents.list': { agents: [] },
+      },
+    }),
+  })
+  const { sessions } = await activeWorker.request('sessions.list')
+  const asleep = sessions.find((s) => s.sessionId.startsWith('sleeping:2222'))
+  assert.ok(asleep.bot)
+  const at = async (now) => {
+    tab = now
+    return activeWorker.request('sessions.front')
+  }
+  const bot = (sessionId) => ({ type: 'agent-session', agent: 'antigravity', sessionId })
+  const terminal = (id) => ({ type: 'terminal', terminal: id, parentLayout: {} })
+  assert.equal((await at(bot('1111aaaa-live'))).row.sessionId, 'own-of-live')
+  assert.equal((await at(bot('2222bbbb-asleep'))).row.sessionId, asleep.sessionId)
+  assert.equal((await at(terminal('term_a'))).row.sessionId, 'in-terminal')
+  assert.equal((await at(terminal('term_b'))).row, null, 'two sessions claim it')
+  assert.equal((await at(bot('3333cccc-new'))).row, null)
+  assert.equal((await at(bot('bot-group-member-4444cccc'))).row, null, 'its row id is that of another chat')
+  const agentStatus = { agentType: 'antigravity', providerSession: { id: 'in-terminal' } }
+  assert.equal((await at({ ...terminal('term_c'), agentStatus })).row, null, 'it goes on in term_a')
+  agentStatus.providerSession.id = 'own-of-live'
+  assert.equal((await at({ ...terminal('term_c'), agentStatus })).row, null, 'it goes on in a chat')
+  assert.deepEqual(await at(terminal('term_c')), {
+    row: null,
+    kind: 'terminal',
+    ai: false,
+    workspace: 'ranger',
+    cutOff: false,
+  })
+  assert.equal((await at(null)).cutOff, true)
+  assert.deepEqual(marked, [], 'to be in front is not to be read')
+})

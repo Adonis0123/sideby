@@ -45,6 +45,7 @@ Run this only when the user asked to switch to a session ("切到 cc002 那个�
 - `sideby sessions next --json` does the same for the session that needs the user, else for the newest new reply. Only when the user asked to be taken there: it moves what is on their screen. `next.why` says which (`needs-you`, `new-reply`), `left` how many more wait; say both. `next: null` means no running session waits (a chat Orca put to sleep shows only in the Orca plugin). To only tell them who waits, read `sideby sessions --json`.
 - Exit 1 with `code: "not-in-orca"`: the session runs outside Orca (another terminal app). Tell the user to switch to that app, or offer `sideby sessions copy`.
 - In Orca, the **sideby Sessions** sidebar has the same as an **Open** (or **Workspace**) button on each row.
+- For "我现在在哪个终端", "which chat am I looking at": point the user to the **Current** line above **Next** in the sidebar's **Running** tab. A click on it finds the row. There is no command for it, so do not guess from `sideby sessions`.
 
 ## Tell a session something (Messages)
 

@@ -1501,6 +1501,22 @@ button:active:not(:disabled) {
   --tint: var(--sb-active);
 }
 
+.s-row.is-front {
+  --tint: var(--sb-brand-soft);
+}
+
+.s-row.is-front::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 4px;
+  background: var(--sb-brand-bar);
+}
+
+.s-row.is-front:hover {
+  --tint: var(--sb-brand-soft-strong);
+}
+
 .s-row.selected {
   --tint: var(--sb-selected);
   box-shadow: inset 2px 0 0 var(--sb-brand-bar);
@@ -1630,6 +1646,62 @@ button:active:not(:disabled) {
   margin-left: -4px;
 }
 
+/* ADR-0172: the filled word is the same on this line and on its row, and nothing else in the list is filled with it. */
+.now-word,
+.s-badge.s-front {
+  flex-shrink: 0;
+  background: var(--sb-primary);
+  color: var(--sb-primary-fg);
+  font-weight: 600;
+}
+
+.now-word {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  line-height: 15px;
+}
+
+.now-bar {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px 0 4px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--sb-fg);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.now-bar[hidden] {
+  display: none;
+}
+
+.now-bar:hover {
+  background: var(--sb-hover);
+}
+
+.now-bar:focus-visible {
+  outline: 2px solid var(--sb-ring);
+  outline-offset: -2px;
+}
+
+.now-bar.is-none {
+  background: transparent;
+  color: var(--sb-muted-fg);
+  cursor: default;
+}
+
+.now-bar.is-none .now-word {
+  background: var(--sb-muted);
+  color: var(--sb-muted-fg);
+}
+
 .next-bar {
   width: 100%;
   height: 32px;
@@ -1694,7 +1766,8 @@ button:active:not(:disabled) {
   white-space: nowrap;
 }
 
-.next-bar.is-clear .next-title {
+.next-bar.is-clear .next-title,
+.now-bar.is-none .next-title {
   font-weight: 400;
 }
 
@@ -1731,6 +1804,15 @@ button:active:not(:disabled) {
   .s-new + .s-time {
     display: none;
   }
+}
+
+/* WHY: the actions that show with the pointer stand at the right edge, so the word stays beside the title. */
+.s-row.is-front .s-title {
+  flex: 0 1 auto;
+}
+
+.s-front {
+  margin-right: auto;
 }
 
 /* ADR-0131: heavier without being wider, so the title keeps its place when the reply is read. */

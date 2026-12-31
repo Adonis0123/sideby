@@ -2585,6 +2585,8 @@ export default function activate(orca) {
   let openChats
   let agentsKnown = false
   let chatTargets = new Map()
+  // ADR-0172: by chat id, the row of a chat that sleeps; that row has an id of its own.
+  let asleepRows = new Map()
   let chatReveals = new Map()
   // WHY: Undo names rows as they were when marked; a chat that went to sleep since has another row id.
   let lastMarked = new Map()
@@ -3184,6 +3186,7 @@ export default function activate(orca) {
     const nextOpenAccounts = new Map()
     const nextSeenAccounts = new Map()
     const nextChatTargets = new Map()
+    const nextAsleepRows = new Map()
     const nextChatReveals = new Map()
     // WHY: two Accounts may run the same session id; the list shows one row, both are running.
     const nextLiveKeys = new Set(listed.filter((s) => s?.account && s.sessionId).map(historyKey))
@@ -3582,6 +3585,7 @@ export default function activate(orca) {
       if (row.status === 'needs-you' && a.updatedAt > 0 && a.updatedAt < 8e15)
         row.updatedAt = new Date(a.updatedAt).toISOString()
       mapped.push(row)
+      nextAsleepRows.set(bareId, row.sessionId)
       const botChat = botChatTarget(a, bareId, bots)
       const reveal = revealTargetFor(a)
       if (botChat) {
@@ -3661,6 +3665,7 @@ export default function activate(orca) {
     openAccounts = nextOpenAccounts
     seenAccounts = nextSeenAccounts
     chatTargets = nextChatTargets
+    asleepRows = nextAsleepRows
     chatReveals = nextChatReveals
     if (settled.length) {
       for (const m of settled) markedAt.set(m.sessionId, m.at)
@@ -4004,6 +4009,8 @@ export default function activate(orca) {
       folder,
       place: folder || wsId || '',
       tabId: tabs?.activeTabId,
+      lost: !ctx,
+      workspace: typeof ctx?.displayName === 'string' ? ctx.displayName.trim() : '',
       readSeq,
     }
   }
@@ -4543,6 +4550,45 @@ export default function activate(orca) {
       stale: agent ? rows.length !== 1 : listed.length > rows.length,
     }
   }
+  /**
+   * ADR-0172: the row of the tab in front, an Orca bot's and a sleeping chat's too, or null unless it is certain. It says
+   * only where the user is: `isCurrent` would also mark the reply read, which nobody may be there to read.
+   */
+  async function frontRow(front) {
+    const { kind, terminal, pane, session, last, agent } = front
+    const rowsNow = lastSnapshot?.sessions ?? []
+    if (!(terminal || pane || session)) return null
+    // WHY: Orca does not name every AI, so another one can run where the one it knew has ended.
+    let { rows } = await inFront({ kind, terminal, pane, session, agent: agent || undefined })
+    if (!rows.length && agent && last) {
+      // WHY: Orca can keep naming a session here that goes on in another terminal, in a Chat or with another AI.
+      const named = listedRows.filter(
+        (x) =>
+          x.sessionId === last &&
+          normalizeFamily(x.family) === normalizeFamily(agent) &&
+          !x.orcaSessionId &&
+          (!x.orcaTerminal || x.orcaTerminal === (terminal ?? pane)),
+      )
+      const runs = await Promise.all(named.map((x) => isRunning(x.pid)))
+      rows = named.filter((_, i) => runs[i])
+    }
+    if (rows.length) return (rows.length === 1 && shownRow(rows[0])) || null
+    const asleep = asleepRows.get(stripOrcaPrefix(session))
+    // WHY: a sleeping row's id is short, so two chats can have the same one.
+    const found = asleep ? rowsNow.filter((s) => s.sessionId === asleep) : []
+    return found.length === 1 ? found[0] : null
+  }
+  orca.panels.handle('sessions.front', async () => {
+    const front = await lookFront()
+    const row = await frontRow(front)
+    return {
+      row: row ? { sessionId: row.sessionId, ref: row.seenRef } : null,
+      kind: front.kind,
+      ai: Boolean(front.agent),
+      workspace: front.workspace,
+      cutOff: front.cutOff || front.lost,
+    }
+  })
   /** ADR-0150: the session the front names by its id, seen running before and ended since; null unless it is, and always was, the only one. */
   function endedSide({ session, last, agent }) {
     const id = stripOrcaPrefix(session ?? last)

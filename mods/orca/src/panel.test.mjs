@@ -5113,3 +5113,137 @@ test('a question kept above the box goes once, and only when its user presses Se
   await box.side.wait(300)
   assert.deepEqual([await again(box), gone(box)], [files, 0])
 })
+
+test('Running says which session is in front in Orca, also from a folded group, and a click finds its row (ADR-0172)', async () => {
+  const base = makeBaseResponses()
+  const row = (id, more) => ({
+    sessionId: id,
+    seenRef: `r${id}`,
+    account: 'claude:work',
+    family: 'claude',
+    title: `Task ${id}`,
+    status: 'idle',
+    openKind: 'tab',
+    project: '/work/app',
+    projectName: 'app',
+    ...more,
+  })
+  base.bootstrap.snapshot.sessions = [
+    row('a'),
+    row('b'),
+    row('c', { bot: true, place: 'ranger', status: 'sleeping' }),
+    row('d', { bot: true, place: 'scout' }),
+  ]
+  const at = (id) => ({ row: { sessionId: id, ref: `r${id}` }, kind: 'chat', ai: true, workspace: '' })
+  let front = at('a')
+  let asked = 0
+  const { root, clock } = await mountPanel(async (method) => {
+    if (method !== 'sessions.front') return base[method] ?? { ok: true }
+    asked++
+    if (!front) throw new Error('lost')
+    return front
+  })
+  assert.equal(asked, 0, 'History asks nothing')
+  const settle = () => flushMicrotasks(20)
+  const goes = async (to) => {
+    front = to
+    clock.advance(1_100)
+    await settle()
+  }
+  const marked = () =>
+    root.querySelectorAll('.s-row.is-front').map((n) => n.querySelector('.s-title').textContent)
+  const bar = () => root.querySelector('.now-bar')
+  const heads = () => root.querySelectorAll('.grp-here').map((n) => n.querySelector('.grp-title').textContent)
+  root.querySelectorAll('.sb-seg-btn')[1].click()
+  await settle()
+  assert.deepEqual([marked(), heads()], [['Task a'], ['app']])
+  assert.match(bar().textContent, /^CurrentTask a/)
+  await goes(at('c'))
+  assert.deepEqual([marked(), heads()], [['Task c'], ['Orca bots']], 'a bot asleep is in sight')
+  assert.match(bar().textContent, /Task cranger$/)
+  root
+    .querySelectorAll('button')
+    .find((n) => n.title === 'Collapse all')
+    .click()
+  await settle()
+  assert.deepEqual(marked(), [])
+  assert.match(bar().textContent, /Task c/, 'the line stays while the row is folded away')
+  bar().click()
+  await settle()
+  assert.deepEqual(marked(), ['Task c'])
+  await goes({ row: null, kind: 'terminal', ai: false, workspace: 'app', cutOff: false })
+  assert.deepEqual([marked(), bar().disabled], [[], true])
+  assert.match(bar().textContent, /No AI in this tab/)
+  await goes(at('a'))
+  await goes(null)
+  assert.match(bar().textContent, /Task a/, 'one lost answer changes nothing')
+  await goes(null)
+  await goes(null)
+  assert.match(bar().textContent, /Orca does not say/)
+  root.querySelectorAll('.sb-seg-btn')[0].click()
+  const before = asked
+  clock.advance(5_000)
+  assert.equal(asked, before, 'nor once Running is left')
+})
+
+test('a slow answer still says who is in front, one question at a time, and moves no sleeping row (ADR-0172)', async () => {
+  const base = makeBaseResponses()
+  const row = (id, more) => ({
+    sessionId: id,
+    seenRef: `r${id}`,
+    account: 'agy:main',
+    family: 'agy',
+    title: `Task ${id}`,
+    status: 'sleeping',
+    openKind: 'tab',
+    bot: true,
+    place: id,
+    ...more,
+  })
+  base.bootstrap.snapshot.sessions = [row('a', { status: 'idle' }), row('b'), row('c')]
+  const waiting = []
+  const jump = deferred()
+  const { root, clock, heard } = await mountPanel(async (method) => {
+    if (method === 'sessions.open') return jump.promise
+    if (method !== 'sessions.front') return base[method] ?? { ok: true }
+    const asked = deferred()
+    waiting.push(asked)
+    return asked.promise
+  })
+  const settle = () => flushMicrotasks(20)
+  const answer = async (id) => {
+    waiting.shift().resolve({ row: { sessionId: id, ref: `r${id}` }, kind: 'chat', ai: true })
+    await settle()
+  }
+  const titles = () => root.querySelectorAll('.s-row').map((n) => n.querySelector('.s-title').textContent)
+  const bar = () => root.querySelector('.now-bar').textContent
+  root.querySelectorAll('.sb-seg-btn')[1].click()
+  await settle()
+  clock.advance(4_500)
+  assert.equal(waiting.length, 1, 'no second question before the first is answered')
+  await answer('a')
+  assert.match(bar(), /Task a/)
+  root.querySelector('.grp-asleep').click()
+  await settle()
+  assert.deepEqual(titles(), ['Task a', 'Task b', 'Task c'])
+  waiting.length || clock.advance(1_100)
+  await answer('c')
+  assert.match(bar(), /Task c/)
+  assert.deepEqual(titles(), ['Task a', 'Task b', 'Task c'], 'it was in sight, so it keeps its place')
+  clock.advance(1_100)
+  root
+    .querySelectorAll('.s-row')
+    .find((n) => n.textContent.includes('Task a'))
+    .querySelector('.act-jump')
+    .click()
+  await settle()
+  await answer('b')
+  assert.match(bar(), /Task c/, 'an answer from before the jump is not taken')
+  jump.resolve({ ok: true, kind: 'tab' })
+  await settle()
+  await answer('a')
+  assert.match(bar(), /Task a/)
+  heard.get('sessions.updated')({ ...base.bootstrap.snapshot, sessions: [], missing: true })
+  clock.advance(5_000)
+  assert.equal(waiting.length, 0, 'the setup page asks nothing')
+})

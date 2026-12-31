@@ -131,6 +131,7 @@ cc-switch 自己的说明是：切换时把配置写进宿主正在用的文件�
 |---|---|---|
 | 看每个账号的额度（不用设置） | `sideby quota` | [Claude 额度](docs/guide/usage.zh-CN.md#claude-额度) |
 | 按项目看每个账号正在跑什么，把一个会话复制给另一个 AI | 面板的「会话 › 运行中」，或 `sideby sessions --group project` | [会话](docs/guide/panel.zh-CN.md#会话) |
+| 会话很多时，知道自己在 Orca 里正看着哪个终端、Chat 或 bot | [Orca 插件](mods/orca/README.md)「运行中」里的「当前」那一行 | [当前会话](docs/guide/panel.zh-CN.md#在-orca-里正看着哪个会话) |
 | 给正在跑的会话发消息，可以带截图 | 运行中会话上的「发给它」，或 `sideby send claude:work "跑一下测试"` | [发给会话](docs/guide/panel.zh-CN.md#发给会话) |
 | 不打断会话，问它现在在做什么、为什么这么做：由你自己的一个账号在旁边回答 | 运行中会话上的「侧聊」、[Orca 插件](mods/orca/README.md)的「侧聊」标签，或 `sideby sidechat ask claude:work "它现在在做什么？"` | [侧聊](docs/guide/panel.zh-CN.md#侧聊) |
 | 在面板里把事情交给你自己的 AI：配账号、修问题、支持新工具 | 面板的「让 AI 帮我」，或 `sideby ask` | [让 AI 帮我](docs/guide/panel.zh-CN.md#让-ai-帮我) |
