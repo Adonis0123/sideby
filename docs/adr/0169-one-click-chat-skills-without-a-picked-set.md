@@ -1,6 +1,6 @@
 # ADR-0169: In a Chat one click is one skill, and nothing stays picked
 
-Date: 2026-12-31. Status: accepted. Supersedes ADR-0162. Amends ADR-0168: its decision 2 (the picked set) is gone, decision 1 reaches every place that is no terminal, and decision 4 now covers a single skill and Antigravity CLI. ADR-0168 decisions 3 and 5 stay. Clicks into a terminal stay as they were (ADR-0139).
+Date: 2026-12-31. Status: accepted; amended by ADR-0170: decision 2 tries `chat.insertInput` even when the last look showed a terminal in front, falling through to terminal typing only on an immediate (`< 200 ms`) `unavailable` or disabled-host refusal. Supersedes ADR-0162. Amends ADR-0168: its decision 2 (the picked set) is gone, decision 1 reaches every place, and decision 4 now covers a single skill and Antigravity CLI. ADR-0168 decisions 3 and 5 stay. Clicks into a terminal stay as they were (ADR-0139).
 
 ## Context
 
