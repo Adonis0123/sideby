@@ -4060,6 +4060,13 @@ const QUEUE_WANT = {
     [1, 0, 'going', 'card+kept'],
     [0, 0, 'held stopped', 'card+kept'],
   ],
+  // WHY: another Account of the same service, with the same tools, stands under the box by then: it goes, for that one.
+  account: [
+    [0, 0, 'none', 'box'],
+    [1, 0, 'none', 'asked'],
+    [1, 0, 'going', 'card+kept'],
+    [0, 0, 'held stopped', 'card+kept'],
+  ],
   // WHY: ADR-0163: the session got a wider mode since: it goes, and names the mode its user saw.
   mode: [
     [0, 0, 'none', 'box'],
@@ -4127,6 +4134,9 @@ async function queueAt(state, world = null) {
     // WHY: what sideby answers to the question that waited is held back by this: the state `going`.
     reply: null,
     asks: [],
+    // WHY: who stands under the box, and from which question on it is another one.
+    who: 'claude:main',
+    before: Number.POSITIVE_INFINITY,
   }
   const chat = () => ({
     id: 'c1',
@@ -4217,7 +4227,13 @@ async function queueAt(state, world = null) {
       for (const p of waited)
         assert.deepEqual(
           [p.chat, p.question, p.after, p.expect.account, p.expect.tools],
-          ['c1', 'and then?', { turn: 't1', mode: 'plan' }, 'claude:main', true],
+          [
+            'c1',
+            'and then?',
+            { turn: 't1', mode: 'plan' },
+            w.asks.indexOf(p) < w.before ? 'claude:main' : w.who,
+            true,
+          ],
         )
       return [waited.length, mine.length - waited.length, shows, words.join('+') || 'nowhere']
     },
@@ -4333,6 +4349,14 @@ const QUEUE_EVENTS = {
   async service(q) {
     const accounts = SIDE_ACCOUNTS.accounts.map((a) => ({ ...a, tools: true }))
     q.w.accounts = { ...q.w.accounts, accounts, pin: { account: 'grok:main' }, next: 'grok:main' }
+    await queueAgain(q)
+    await q.end('done')
+  },
+  async account(q) {
+    const work = { ref: 'claude:work', label: 'claude:work', family: 'claude', canAnswer: true, tools: true }
+    const accounts = [...q.w.accounts.accounts, work]
+    Object.assign(q.w, { who: work.ref, before: q.w.asks.length })
+    q.w.accounts = { ...q.w.accounts, accounts, pin: { account: work.ref }, next: work.ref }
     await queueAgain(q)
     await q.end('done')
   },
