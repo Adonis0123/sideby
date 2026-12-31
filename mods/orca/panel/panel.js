@@ -20301,7 +20301,6 @@ function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, 
   }
   const sameTarget = () => last.stay === stay && last.place === list2?.place && last.terminal === front.terminal && (front.chatKey === void 0 || last.chatKey === front.chatKey) && (!last.family || !front.family || last.family === front.family);
   const isRecent = (id) => last.id === id && !last.failed && Date.now() - last.at < DOUBLE_MS;
-  const isTwice = (id) => isRecent(id) && sameTarget();
   const hasNewer = (at2, n) => said.get(at2)?.n > n;
   let clip = 0;
   function copied(n, at2) {
@@ -20351,8 +20350,9 @@ function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, 
       originChat: front.chatKey ?? "",
       originFamily: front.fresh ? front.family : ""
     };
-    if (!canInsert || front.terminal) return ask(id, "skills.use", { name: s.name, ...origin }, at2);
-    if (isTwice(id)) {
+    if (!canInsert) return ask(id, "skills.use", { name: s.name, ...origin }, at2);
+    const withinWindow = last.stay === stay && isRecent(id);
+    if (withinWindow && (!front.terminal || !last.left) && sameTarget()) {
       last.at = Date.now();
       return void 0;
     }
@@ -20360,6 +20360,7 @@ function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, 
       tell(at2, "chat-busy", { n: ++presses });
       return { say: "chat-busy" };
     }
+    const wasTerminal = front.terminal === true;
     const mine2 = pressed(id, at2);
     const asked = stay;
     inserting = true;
@@ -20384,7 +20385,8 @@ function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, 
       );
       return { say: null };
     }
-    if (REFUSED.includes(res.code)) {
+    const refusedHost = REFUSED.includes(res.code);
+    if (refusedHost) {
       canInsert = false;
       draw();
     }
@@ -20393,7 +20395,12 @@ function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, 
       if (last.row !== at2 && !hasNewer(at2, mine2.n)) tell(at2, "replaced", { n: mine2.n });
       return { say: "replaced" };
     }
-    return send(mine2, "skills.use", { name: s.name, copyOnly: true, ...origin });
+    const forTerminal = wasTerminal && (res.code === "unavailable" || refusedHost) && Date.now() - mine2.at < RETRY_QUIET_MS;
+    return send(mine2, "skills.use", {
+      name: s.name,
+      ...forTerminal ? withinWindow ? { again: true } : {} : { copyOnly: true },
+      ...origin
+    });
   }
   const press = (run) => (ev) => {
     run();

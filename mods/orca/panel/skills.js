@@ -342,8 +342,6 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
     (front.chatKey === undefined || last.chatKey === front.chatKey) &&
     (!last.family || !front.family || last.family === front.family)
   const isRecent = (id) => last.id === id && !last.failed && Date.now() - last.at < DOUBLE_MS
-  /** WHY: after "Click again", and in another Chat, the next click counts at once. */
-  const isTwice = (id) => isRecent(id) && sameTarget()
 
   const hasNewer = (at, n) => said.get(at)?.n > n
 
@@ -396,9 +394,8 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
     return got
   }
 
-  // ADR-0168, ADR-0169: where Orca lets a panel put a skill into a Chat, that is tried first and inside the click itself,
-  // which Orca asks for. WHY: only Orca knows whether a Chat's input is there: sideby sees neither the page of a new Chat
-  // nor the tabs of some workspaces. A terminal in front is left to the worker, which types the call.
+  // ADR-0168, ADR-0169, ADR-0170: where Orca lets a panel put a skill into a Chat, that is tried first and inside the
+  // click itself, even when the workspace's active tab is a terminal, because StartPage or a launch card may cover it.
   async function chooseSkill(s, at, id = `use ${at}`) {
     // WHY: the user can be in another Chat or workspace by the time Orca or the worker has looked, and the worker has to
     // know which skill was clicked and for whom.
@@ -407,8 +404,9 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
       originChat: front.chatKey ?? '',
       originFamily: front.fresh ? front.family : '',
     }
-    if (!canInsert || front.terminal) return ask(id, 'skills.use', { name: s.name, ...origin }, at)
-    if (isTwice(id)) {
+    if (!canInsert) return ask(id, 'skills.use', { name: s.name, ...origin }, at)
+    const withinWindow = last.stay === stay && isRecent(id)
+    if (withinWindow && (!front.terminal || !last.left) && sameTarget()) {
       last.at = Date.now()
       return undefined
     }
@@ -417,6 +415,7 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
       tell(at, 'chat-busy', { n: ++presses })
       return { say: 'chat-busy' }
     }
+    const wasTerminal = front.terminal === true
     const mine = pressed(id, at)
     const asked = stay
     inserting = true
@@ -441,7 +440,8 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
       )
       return { say: null }
     }
-    if (REFUSED.includes(res.code)) {
+    const refusedHost = REFUSED.includes(res.code)
+    if (refusedHost) {
       canInsert = false
       draw()
     }
@@ -450,7 +450,15 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
       if (last.row !== at && !hasNewer(at, mine.n)) tell(at, 'replaced', { n: mine.n })
       return { say: 'replaced' }
     }
-    return send(mine, 'skills.use', { name: s.name, copyOnly: true, ...origin })
+    // WHY: `unavailable` within a beat means Orca has no Chat or launch surface in front at all, so a terminal that was
+    // already in front still gets the skill typed; `action_failed` or a slow refusal means a Chat owned the click.
+    const forTerminal =
+      wasTerminal && (res.code === 'unavailable' || refusedHost) && Date.now() - mine.at < RETRY_QUIET_MS
+    return send(mine, 'skills.use', {
+      name: s.name,
+      ...(forTerminal ? (withinWindow ? { again: true } : {}) : { copyOnly: true }),
+      ...origin,
+    })
   }
 
   // WHY: a press with the mouse gives the keyboard back to the terminal; someone who came by keyboard stays here.

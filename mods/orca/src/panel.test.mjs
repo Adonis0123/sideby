@@ -1255,18 +1255,27 @@ test('chat.insertInput is tried in the click wherever no terminal is in front, a
     await at.goes('terminal')
     later()
     const before = tried.length
+    await at.tap(0)
+    assert.equal(tried.length, before + 1, 'StartPage or launch card over a terminal tab inserts directly')
+    assert.deepEqual(at.uses.at(-1), { ...told, name: 'draft', originChat: '' })
+    answer = refuse('action_failed')
+    later()
+    await at.tap(0)
+    assert.equal(at.uses.at(-1)?.copyOnly, true, 'a Chat refusal over a terminal tab never types into it')
+    answer = refuse('unavailable')
+    later()
     at.set({ answer: () => ({ say: null, family: 'claude' }) })
     await at.tap(0)
-    assert.equal(tried.length, before, 'a call for a terminal is typed by the worker')
+    assert.equal(tried.length, before + 3, 'an immediate unavailable falls through to terminal typing')
     assert.deepEqual(at.uses.at(-1), { method: 'skills.use', name: 'draft', ...origin, originChat: '' })
-    // WHY: opened again, the panel shows its rows before it knows what is in front.
+    answer = () => ({ inserted: 'skill' })
     at.root.querySelectorAll('.sb-seg-btn')[0].click()
     at.set({ list: () => new Promise(() => {}) })
     at.root.querySelectorAll('.sb-seg-btn')[2].click()
     await at.settle()
     later()
     await at.tap(1)
-    assert.equal(tried.length, before + 1, 'an old look at a terminal keeps nothing from a Chat')
+    assert.equal(tried.length, before + 4, 'an old look at a terminal keeps nothing from a Chat')
 
     for (const code of ['not_permitted', 'capability_denied', 'unknown_method']) {
       const no = await mountSkills({ host, at: 'cutOff' })
@@ -1441,6 +1450,7 @@ async function mountBoth({ insert = false, open } = {}) {
       ? {
           has: () => true,
           call: async (_method, { skill }) => {
+            if (orca.tab.type === 'terminal') throw Object.assign(new Error('no'), { code: 'unavailable' })
             orca.inserted.push([orca.tab.id, skill])
             return { inserted: 'skill' }
           },
