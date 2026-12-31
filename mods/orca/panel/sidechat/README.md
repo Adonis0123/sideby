@@ -54,6 +54,8 @@ Keep state inside the function, never at module level: one page can hold two vie
 | `sent` | `s, turn` | sideby took the question |
 | `closed` | `s` | the user closed a side chat that was not asked yet; its box is gone |
 | `ended` | `chat, turn` | an answer ended, however it did; `turn` is undefined for a chat that was never opened here |
+| `stopping` | `s` | the user asked for the answer of `s`, or its question on the way, to stop; said at once, before anything is known of how that went, and maybe twice |
+| `gone` | `s, sub` | the side chat of `s` was removed, here or elsewhere, and its tab is closed; `sub` is the session it was about. What stood in its box has moved by then (`side.draft.homeOf(s)`) |
 
 ### `item`
 

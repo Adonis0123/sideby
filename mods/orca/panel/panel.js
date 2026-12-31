@@ -2058,14 +2058,14 @@ function createAsking(side2) {
       if (!s.draft.trim()) s.draft = asks.question;
       return send(s.id, side2.draft.inBox(s), only);
     }
-    return send(s.id, side2.draft.stillIn(s, asks), only);
+    return send(s.id, side2.draft.stillIn(s, asks), only, Boolean(asks.quiet));
   }
-  async function send(id, asks, only = null) {
+  async function send(id, asks, only = null, quiet = false) {
     const s = slotOf(id);
     const question = asks.question.trim();
     const items = side2.draft.itemsOf(asks);
     const sub = [...subjects.values()].find((x) => x.tabs.includes(id));
-    if (!question || !sub || s.sending || answering(id) || side2.draft.held(s)) return;
+    if (!question || !sub || s.sending || answering(id) || !quiet && side2.draft.held(s)) return;
     const { session } = sub;
     const shown = side2.answerer.answerer(s, session, only);
     let who = shown;
@@ -2074,7 +2074,8 @@ function createAsking(side2) {
       ...items,
       askedAt: (/* @__PURE__ */ new Date()).toISOString(),
       asked: false,
-      ...side2.answerer.sayWho(who)
+      ...side2.answerer.sayWho(who),
+      ...quiet ? { quiet } : {}
     };
     s.sending = mine;
     s.error = null;
@@ -2082,15 +2083,15 @@ function createAsking(side2) {
     s.pickSaid = null;
     s.gap = false;
     s.stopFailed = "";
-    s.stick = true;
-    if (side2.draft.sameAsk(side2.draft.inBox(s), mine)) {
+    if (!quiet) s.stick = true;
+    if (!quiet && side2.draft.sameAsk(side2.draft.inBox(s), mine)) {
       mine.typed = side2.draft.take(s);
     }
     const more = side2.all("ask").flatMap((x) => {
       const value = x.of(s, Boolean(mine.typed));
       return value === void 0 ? [] : [[x.id, value]];
     });
-    side2.menus.closePop();
+    if (!quiet) side2.menus.closePop();
     side2.shell.draw();
     const pick = () => picks.get(side2.answerer.sourceOf(session));
     const picked = Boolean(pick());
@@ -2177,27 +2178,30 @@ function createAsking(side2) {
     void side2.answerer.readAnswerers(session);
   }
   function unsend(s) {
+    const { quiet } = s.sending;
     const back = s.sending.typed ?? side2.draft.draftOf(s.sending);
     s.sending = null;
     s.stopping = "";
     s.stopWanted = false;
-    const free = !s.draft.trim();
+    const free = !quiet && !s.draft.trim();
     if (free) Object.assign(s, side2.draft.joined(s, back), { full: false });
     side2.shell.draw();
     return free;
   }
   function refused(s, got) {
-    const { question, account, accountLabel } = s.sending;
+    const { question, account, accountLabel, quiet } = s.sending;
     const items = side2.draft.itemsOf(s.sending);
     const back = unsend(s);
     if (FIX[got.code] && slots.get(s.id) === s) side2.now.trouble = got.code;
     const { code: code2, error: message, command, was, choice } = got;
     s.error = { code: code2, message, command, was, choice, question, ...items, account, accountLabel, back };
+    if (quiet) s.error.quiet = true;
     side2.shell.draw();
   }
   function stop() {
     const s = current();
     if (!s || stoppingNow(s)) return;
+    side2.tell("stopping", s);
     if (s.sending && !s.sending.asked) return unsend(s);
     s.stopping = s.sending ? SENDING : turnOf(s.id);
     if (s.sending) s.stopWanted = true;
@@ -2210,6 +2214,7 @@ function createAsking(side2) {
     if (s.stopping === turn) s.stopping = "";
   };
   async function stopChat(s, turn) {
+    side2.tell("stopping", s);
     s.stopWanted = false;
     s.stopping = turn;
     s.stopFailed = "";
@@ -17409,8 +17414,10 @@ function createPlaces(side2) {
     chats2.delete(id);
     slots.delete(id);
     wait.delete(id);
+    let from = null;
     for (const sub of subjects.values()) {
       if (!sub.tabs.includes(id)) continue;
+      from = sub;
       sub.tabs = sub.tabs.filter((x) => x !== id);
       if (left || !sub.tabs.length) sub.tabs.push(`new${++side2.now.seq}`);
       if (left) {
@@ -17428,6 +17435,7 @@ function createPlaces(side2) {
     }
     remember();
     tellBadge();
+    if (was && from) side2.tell("gone", was, from);
   }
   const chatsOf = (key) => [...chats2.values()].filter((c) => keyOf(c.session) === key).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   let turnTo = 0;
@@ -17747,6 +17755,7 @@ function createProblems(side2) {
     };
     const code2 = err.kind === "any" ? err.code : err.kind;
     return (CURES[code2] ?? side2.get("problem", code2)?.cures ?? CURES.any).flatMap((name) => {
+      if (err.quiet && name === "edit") return [];
       const got = (cure[name] ?? (() => side2.get("cure", name)?.make(s, err)))();
       return got ? [{ name, label: got[0], run: got[1] }] : [];
     });
@@ -17958,7 +17967,20 @@ var PLACES = [
   "problem",
   "cure"
 ];
-var MOMENTS = ["shown", "hidden", "opened", "loaded", "tab", "typed", "boxed", "sent", "ended", "closed"];
+var MOMENTS = [
+  "shown",
+  "hidden",
+  "opened",
+  "loaded",
+  "tab",
+  "typed",
+  "boxed",
+  "sent",
+  "ended",
+  "closed",
+  "stopping",
+  "gone"
+];
 function createRegistry() {
   const parts = new Map(PLACES.map((x) => [x, []]));
   const heard = new Map(MOMENTS.map((x) => [x, []]));
