@@ -114,7 +114,7 @@ export function createSideView({
       side.sessions.drawRail()
       void side.give.lookKept()
       if (!side.now.at && !side.now.looking) side.transcript.drawThread()
-      if (side.now.open?.kind === 'subjects') side.menus.redraw(side.sessions.sessionLists())
+      if (side.now.open?.kind === 'subjects') side.menus.redraw(side.sessions.chooser())
     },
     show(row) {
       const first = !side.now.shown

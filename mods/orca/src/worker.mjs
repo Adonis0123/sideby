@@ -4563,7 +4563,7 @@ export default function activate(orca) {
     const { kind, terminal, pane, session, agent } = front
     /** ADR-0150: no running session: the ended one, or `unsure` where the tab is an AI's and nothing says which. */
     const notRunning = (unsure = kind === 'chat' || Boolean(agent)) => {
-      const ended = endedSide(front)
+      const ended = lastRawResult?.error ? null : endedSide(front)
       return { session: ended, ...(!ended && unsure ? { unsure } : {}) }
     }
     if (!(terminal || pane || session)) return notRunning()
@@ -4576,10 +4576,10 @@ export default function activate(orca) {
     let here = await inFront(front)
     if (here.stale) {
       // WHY: reading them all takes 110 ms more, and at every open for an AI that sideby does not list.
-      // An ended one is named only from a new listing: it may run again, also in another Account.
+      // An ended one is named only from a listing begun after this look: it may run again, also in another Account.
       if (soon && here.none && nobodyIn.has(tab) && !endedSide(front)) return { ...notRunning(), again: true }
       // WHY: the listing can be older than the program that took over this place.
-      await refresh(true, undefined, false, { joinInFlight: true })
+      await refresh(true, undefined, false, { joinInFlight: !endedSide(front) })
       here = await inFront(front)
     }
     nobodyIn.delete(tab)

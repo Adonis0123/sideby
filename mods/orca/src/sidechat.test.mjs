@@ -145,7 +145,7 @@ const GONE = 2 ** 30
 async function mount({ sessions, agent, agents = [], tab, side, onBridgeEvent, retryBridge }) {
   let list = sessions
   main.setWorkerDepsForTest({
-    readSessions: async () => ({ sessions: list, error: null }),
+    readSessions: async () => (typeof list === 'function' ? list() : { sessions: list, error: null }),
     readOrcaCliAgents: async () => [],
     readOrcaChats: async () => null,
     readTabs: async () => ({
@@ -308,6 +308,25 @@ test('a Chat in front is a session that runs there, of the AI Orca names', async
   assert.equal((await woke.whole()).session.account, 'claude:main')
   woke.now([{ ...idle, account: 'claude:work' }])
   assert.equal((await woke.soon()).session.account, 'claude:work')
+  // WHY: neither a listing that failed nor one read before this look says that the Chat does not run by now.
+  const listing = (sessions, error = null) => ({ sessions, error })
+  await worker.deactivate()
+  const late = await mount({ sessions: [idle], tab: named })
+  late.now([])
+  await worker.request('sessions.refresh')
+  assert.equal((await late.whole()).session.account, 'claude:main')
+  late.now(() => listing([], 'failed'))
+  assert.deepEqual(await late.whole(), { session: null, unsure: true })
+  let read
+  late.now(() => new Promise((r) => (read = () => r(listing([])))))
+  const before = worker.request('sessions.refresh')
+  await new Promise((r) => setImmediate(r))
+  const looked = late.soon()
+  await new Promise((r) => setImmediate(r))
+  late.now([{ ...idle, account: 'claude:work' }])
+  read()
+  await before
+  assert.equal((await looked).session.account, 'claude:work')
   assert.deepEqual(await ended([idle], { type: 'editor' }), [undefined, undefined, undefined])
 })
 

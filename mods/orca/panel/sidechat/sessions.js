@@ -71,17 +71,20 @@ export function createSessions(side) {
         : []),
     ]
   }
+  const chooser = () => {
+    const lists = sessionLists()
+    if (lists.length) return lists
+    return [
+      el('div', { class: 'c-list-h', key: 'none' }, t.noSessionTitle),
+      el('button', { class: 'c-item', key: 'history', type: 'button', onclick: openHistory }, t.openHistory),
+    ]
+  }
   async function openSubjects() {
     if (wide()) return
     const was = side.now.open
     await side.sync.readEnded()
     if (!side.now.shown || wide() || side.now.open !== was) return
-    const lists = sessionLists()
-    const none = () => [
-      el('div', { class: 'c-list-h' }, t.noSessionTitle),
-      el('button', { class: 'c-item', type: 'button', onclick: openHistory }, t.openHistory),
-    ]
-    side.menus.openPop('subjects', lists.length ? lists : none(), t.chooseSession)
+    side.menus.openPop('subjects', chooser(), t.chooseSession)
   }
   function drawRail() {
     // WHY: the rail takes its room before its rows are known, or the side chat would move aside for it.
@@ -94,5 +97,5 @@ export function createSessions(side) {
         x.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 140, easing: 'ease-out' })
     rail.setAttribute('aria-label', t.chooseSession)
   }
-  return { drawRail, rail, openSubjects, running, sessionRow, endedRow, sessionLists }
+  return { drawRail, rail, openSubjects, running, sessionRow, endedRow, chooser }
 }

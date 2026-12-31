@@ -310,12 +310,16 @@ export function createPlaces(side) {
   }
 
   let lookedAt = 0
+  let looks = 0
   /** WHY: Orca says nothing when another tab comes to the front, so it is asked when the user comes to this panel. */
   async function comes() {
     if (!side.now.shown || !side.now.at || Date.now() - lookedAt < FRONT_QUIET_MS) return
     lookedAt = Date.now()
     const mine = turnTo
+    const look = ++looks
     const { session, unsure, ok } = await ask('front', {})
+    // WHY: a slow answer can come after the one of a later look, and is of another tab by then.
+    if (look !== looks) return
     lookedAt = Date.now()
     if (!side.now.shown || ok === false || mine !== turnTo) return
     // WHY: a line that is there stays true; none comes up under the pointer only to say that nothing is known.

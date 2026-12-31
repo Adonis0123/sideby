@@ -86,7 +86,7 @@ export function createSync(side) {
     side.tabs.drawStrip()
     side.transcript.drawThread()
     if (side.now.open?.kind === 'chats') side.history.redrawChats()
-    if (side.now.open?.kind === 'subjects') side.menus.redraw(side.sessions.sessionLists())
+    if (side.now.open?.kind === 'subjects') side.menus.redraw(side.sessions.chooser())
   }
   function progress(ev) {
     if (ev.type === 'ask' && chats.has(ev.chat)) {

@@ -3929,7 +3929,10 @@ test('what the user began while the session in front was read stays, and that se
   assert.match(offerOf(side), /cannot tell which session is in front.*asking about “Mine”/)
   side.root.querySelector('.c-offer button').click()
   await side.tick()
-  assert.match(side.root.querySelector('.c-pop').textContent, /\S/, 'never an empty list')
+  assert.match(side.root.querySelector('.c-pop').textContent, /Open History/, 'never an empty list')
+  side.heard.get('sessions.updated')({ ...makeBaseResponses().bootstrap.snapshot, error: 'x' })
+  await side.tick()
+  assert.match(side.root.querySelector('.c-pop').textContent, /Open History/, 'also once it is drawn again')
   await comes({ session: null })
   assert.equal(side.root.querySelector('.k-fold').classList.contains('open'), false)
   await comes({ session: null, unsure: true })
@@ -3938,6 +3941,13 @@ test('what the user began while the session in front was read stays, and that se
     false,
     'none comes up by itself',
   )
+  // WHY: the look before this one is slow, and answers with the tab that was in front then.
+  const slowLook = deferred()
+  await comes(slowLook.promise)
+  await comes({ session: null })
+  slowLook.resolve({ session: front })
+  await side.tick()
+  assert.equal(side.root.querySelector('.k-fold').classList.contains('open'), false, 'the later look counts')
 })
 
 test('a question answered elsewhere meanwhile is shown, and a removed chat is not brought back by a late list (ADR-0150)', async () => {

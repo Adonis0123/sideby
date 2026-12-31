@@ -17604,11 +17604,14 @@ function createPlaces(side2) {
     side2.shell.draw();
   }
   let lookedAt = 0;
+  let looks = 0;
   async function comes() {
     if (!side2.now.shown || !side2.now.at || Date.now() - lookedAt < FRONT_QUIET_MS) return;
     lookedAt = Date.now();
     const mine = turnTo;
+    const look2 = ++looks;
     const { session, unsure, ok: ok3 } = await ask("front", {});
+    if (look2 !== looks) return;
     lookedAt = Date.now();
     if (!side2.now.shown || ok3 === false || mine !== turnTo) return;
     if (!session) side2.now.offer &&= unsure ? { unsure } : null;
@@ -18140,17 +18143,20 @@ function createSessions(side2) {
       ...past.length ? [el2("div", { class: "c-list-h", key: "ended" }, t.ended), ...past.map(endedRow)] : []
     ];
   };
+  const chooser = () => {
+    const lists = sessionLists();
+    if (lists.length) return lists;
+    return [
+      el2("div", { class: "c-list-h", key: "none" }, t.noSessionTitle),
+      el2("button", { class: "c-item", key: "history", type: "button", onclick: openHistory }, t.openHistory)
+    ];
+  };
   async function openSubjects() {
     if (wide()) return;
     const was = side2.now.open;
     await side2.sync.readEnded();
     if (!side2.now.shown || wide() || side2.now.open !== was) return;
-    const lists = sessionLists();
-    const none = () => [
-      el2("div", { class: "c-list-h" }, t.noSessionTitle),
-      el2("button", { class: "c-item", type: "button", onclick: openHistory }, t.openHistory)
-    ];
-    side2.menus.openPop("subjects", lists.length ? lists : none(), t.chooseSession);
+    side2.menus.openPop("subjects", chooser(), t.chooseSession);
   }
   function drawRail() {
     const waits = Boolean(subject()) && !sessionsRead();
@@ -18162,7 +18168,7 @@ function createSessions(side2) {
         x.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 140, easing: "ease-out" });
     rail.setAttribute("aria-label", t.chooseSession);
   }
-  return { drawRail, rail, openSubjects, running, sessionRow, endedRow, sessionLists };
+  return { drawRail, rail, openSubjects, running, sessionRow, endedRow, chooser };
 }
 
 // sidechat/shell.js
@@ -18407,7 +18413,7 @@ function createSync(side2) {
     side2.tabs.drawStrip();
     side2.transcript.drawThread();
     if (side2.now.open?.kind === "chats") side2.history.redrawChats();
-    if (side2.now.open?.kind === "subjects") side2.menus.redraw(side2.sessions.sessionLists());
+    if (side2.now.open?.kind === "subjects") side2.menus.redraw(side2.sessions.chooser());
   }
   function progress(ev) {
     if (ev.type === "ask" && chats2.has(ev.chat)) {
@@ -19950,7 +19956,7 @@ function createSideView({
       side2.sessions.drawRail();
       void side2.give.lookKept();
       if (!side2.now.at && !side2.now.looking) side2.transcript.drawThread();
-      if (side2.now.open?.kind === "subjects") side2.menus.redraw(side2.sessions.sessionLists());
+      if (side2.now.open?.kind === "subjects") side2.menus.redraw(side2.sessions.chooser());
     },
     show(row) {
       const first = !side2.now.shown;
