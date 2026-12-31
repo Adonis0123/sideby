@@ -14,6 +14,7 @@ export const MENUBAR_AGENT: LoginAgent = {
   launcherPaths: (args) => args.slice(-2),
   later: 'the menu bar item appears at your next login',
   restartOnCrash: true,
+  interactive: true,
   environment: (env) => {
     const out: Record<string, string> = { PATH: env.PATH || '/usr/bin:/bin:/usr/sbin:/sbin' }
     for (const k of ['XDG_CONFIG_HOME', 'XDG_STATE_HOME'] as const) if (env[k]) out[k] = env[k]!

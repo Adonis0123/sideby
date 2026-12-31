@@ -1,4 +1,4 @@
-import { fill, isDraft, isRowOf, keyOf, MOVE_MS } from './rules.js'
+import { CLOSE_KEY, fill, isDraft, isRowOf, keyOf, MOVE_MS } from './rules.js'
 
 const EDGE_PX = 18
 const FADE_PX = 36
@@ -152,8 +152,9 @@ export function createTabs(side) {
             {
               class: 'c-tab-x',
               type: 'button',
-              title: t.closeTab,
+              title: sub.on === id ? `${t.closeTab} (${CLOSE_KEY.says})` : t.closeTab,
               'aria-label': `${t.closeTab}: ${nameOf(id)}`,
+              'aria-keyshortcuts': sub.on === id ? CLOSE_KEY.aria : null,
               onclick: () => side.places.close(id),
             },
             icon('clear', 12),
