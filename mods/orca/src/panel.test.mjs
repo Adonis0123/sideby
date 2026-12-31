@@ -4624,6 +4624,7 @@ async function queueAt(state, world = null) {
   const taken = (p) => {
     const last = w.turns.at(-1)
     const kept = w.disk.get('next')
+    if (w.fails.any) return { ok: false, code: w.fails.any }
     if (p.queued && w.fails.ask) return { ok: false, code: w.fails.ask }
     if (p.queued && w.turns.some((x) => x.queued === p.queued)) return { ok: false, code: 'asked-already' }
     if (last.status === 'answering') return { ok: false, code: 'busy' }
@@ -5062,19 +5063,53 @@ test('a question kept above the box goes once, and only when its user presses Se
   await out()
   assert.deepEqual([q.w.disk.get('next').files, drops()], [files, []], 'sideby still keeps the card')
 
-  const other = await queueAt('waits')
-  other.w.disk.set('next', { ...other.w.disk.get('next'), files })
-  const p = await queueReload(other)
-  p.type('')
-  await p.press('.f-queue-edit')
-  await p.side.wait(1_200)
-  p.w.hold = new Promise((give) => (p.w.letGo = give))
-  await p.enter()
-  p.type('and then? more')
-  const gone = () => p.side.of('attach').filter((x) => x.drop).length
-  await p.press('.c-file-x')
-  await p.settle()
-  assert.deepEqual([p.$('.f-queue-mark').textContent, gone()], ['a.txt', 0], 'the card has its file')
-  await p.press('.f-queue-drop')
-  assert.equal(gone(), 1, 'and it goes with the card')
+  /** WHY: the same file on the card and in the box: given to be kept, and typed on before sideby answered. */
+  const both = async () => {
+    const from = await queueAt('waits')
+    from.w.disk.set('next', { ...from.w.disk.get('next'), files })
+    const p = await queueReload(from)
+    p.type('')
+    await p.press('.f-queue-edit')
+    await p.side.wait(1_200)
+    p.w.hold = new Promise((give) => (p.w.letGo = give))
+    await p.enter()
+    p.type('and then? more')
+    await p.settle()
+    assert.equal(p.$('.f-queue-mark').textContent, 'a.txt')
+    return p
+  }
+  const gone = (p) => p.side.of('attach').filter((x) => x.drop).length
+  const again = async (p) => {
+    p.w.fails.any = ''
+    p.side.root
+      .querySelectorAll('.c-err button')
+      .find((x) => /again/i.test(x.textContent))
+      .click()
+    await p.side.wait(300)
+    return p.w.asks.at(-1).files
+  }
+  const kept = await both()
+  await kept.press('.c-file-x')
+  assert.equal(gone(kept), 0, 'the card has its file')
+  await kept.press('.f-queue-drop')
+  assert.equal(gone(kept), 1, 'and it goes with the card')
+
+  // WHY: refused and asked again, a question goes with the files it shows, whatever became of the other one.
+  const card = await both()
+  await card.press('.c-file-x')
+  await card.end('done')
+  card.w.fails.any = 'too-many'
+  await card.press('.f-queue-send')
+  await card.side.wait(300)
+  assert.deepEqual([card.$('.f-queue-mark').textContent, await again(card)], ['a.txt', files])
+
+  const box = await both()
+  await box.end('done')
+  box.w.fails.any = 'too-many'
+  box.$('.f-queue-drop').click()
+  for (const fn of box.side.input.listeners.get('keydown'))
+    fn({ key: 'Enter', preventDefault() {}, stopPropagation() {} })
+  box.type('gamma')
+  await box.side.wait(300)
+  assert.deepEqual([await again(box), gone(box)], [files, 0])
 })

@@ -178,15 +178,17 @@ export default function queue(side) {
   async function remove(s) {
     const card = cards.get(s)
     if (!card || card.going) return
+    // WHY: as the box is at this press: a moment later its question may be on its way, with the same file.
+    const alone = side
+      .all('item')
+      .map((k) => [k, (card.asks[k.id] ?? []).filter((x) => !x.id || !s[k.id].some((y) => y.id === x.id))])
     drop(s, card)
     const gone = unkeep(s.id, card.id)
     side.shell.draw()
     side.composer.input.focus({ preventScroll: true })
     // WHY: sideby keeps a file as long as the question it keeps names it.
     await gone
-    for (const k of side.all('item'))
-      for (const x of card.asks[k.id] ?? [])
-        if (!x.id || !s[k.id].some((y) => y.id === x.id)) k.dropped?.(s, x)
+    for (const [k, xs] of alone) for (const x of xs) k.dropped?.(s, x)
   }
 
   side.on('opened', (_sub, got) => {

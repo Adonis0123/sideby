@@ -2708,10 +2708,10 @@ function createDraft(side2) {
   };
   const held2 = (s) => kinds().some((k) => k.waits?.(s));
   const holderOf = (x) => [...slots.values()].find((s) => s.files.includes(x));
-  const stillIn = (s, asks) => ({
+  const stillIn = (s, asks) => asks.quiet ? asks : {
     ...asks,
     ...Object.fromEntries(kinds().map((k) => [k.id, (k.still ?? asIs)(asks[k.id] ?? [], s)]))
-  });
+  };
   const joined = (box, back) => {
     const free = Boolean(back) && !box.draft.trim();
     const out = { draft: free ? back.draft : box.draft };
@@ -16123,14 +16123,13 @@ function queue(side2) {
   async function remove(s) {
     const card = cards.get(s);
     if (!card || card.going) return;
+    const alone = side2.all("item").map((k) => [k, (card.asks[k.id] ?? []).filter((x) => !x.id || !s[k.id].some((y2) => y2.id === x.id))]);
     drop(s, card);
     const gone = unkeep(s.id, card.id);
     side2.shell.draw();
     side2.composer.input.focus({ preventScroll: true });
     await gone;
-    for (const k of side2.all("item"))
-      for (const x of card.asks[k.id] ?? [])
-        if (!x.id || !s[k.id].some((y2) => y2.id === x.id)) k.dropped?.(s, x);
+    for (const [k, xs] of alone) for (const x of xs) k.dropped?.(s, x);
   }
   side2.on("opened", (_sub, got) => {
     can = got.can?.next === true;
