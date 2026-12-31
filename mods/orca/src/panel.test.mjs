@@ -4759,13 +4759,13 @@ const QUEUE_WANT = {
     [0, 0, 'held reload', 'card+kept'],
   ],
   // WHY: another page put its words into the box sideby keeps, and this page last asked it to keep these very ones:
-  // Edit asks anew, and only that answer lets what sideby kept of the card go. `theirBox`: sideby's box is the other's.
+  // Edit asks anew, sideby leaves the other's box as it is, and so what it kept of the card stays too (`theirBox`).
   editTheirs: [
     [0, 0, 'none', 'box+theirBox'],
     [0, 0, 'waits', 'card+kept+theirBox'],
-    [0, 0, 'none', 'box'],
+    [0, 0, 'none', 'kept+box+theirBox'],
     [1, 0, 'going', 'card+kept+theirBox'],
-    [0, 0, 'none', 'box'],
+    [0, 0, 'none', 'kept+box+theirBox'],
   ],
   // WHY: while sideby is asked to keep the question, the box is emptied and the same words are typed anew: a box that
   // was touched since Enter is its user's, and sideby's answer takes nothing out of it.
@@ -4915,6 +4915,7 @@ async function queueAt(state, world = null) {
   }
   const keeps = ({ expect, replaces, ...d }) => {
     assert.match(d.queued, /^[0-9a-f]{16}$/)
+    if (d.question) assert.equal(expect.mode, 'plan', 'the mode the page shows goes along, to compare')
     const now = w.disk.get('next')
     if (w.fails.next) return { ok: false, code: w.fails.next }
     if (!d.question) {
@@ -4950,6 +4951,8 @@ async function queueAt(state, world = null) {
           return w.hold && d.question ? w.hold.then((other) => other ?? got) : got
         }
         if (w.fails.box) return { ok: false, code: w.fails.box }
+        const there = w.disk.get('box')?.question
+        if (d.yields && there && there !== d.question) return { ok: true, id: 'c1', kept: false }
         if (d.question) w.disk.set('box', { ...d, savedAt: new Date().toISOString() })
         else w.disk.delete('box')
         return { ok: true, id: 'c1', kept: Boolean(d.question) }
@@ -5226,6 +5229,8 @@ const QUEUE_EVENTS = {
   async editTheirs(q) {
     q.w.disk.set('box', { question: 'beta', savedAt: new Date().toISOString() })
     await q.press('.f-queue-edit')
+    await q.side.wait(1_200)
+    for (const fn of q.side.windowListeners.get('blur')) fn()
     await q.side.wait(1_200)
   },
   async retyped(q) {

@@ -1854,7 +1854,9 @@ export interface SideDraftInput {
   account?: string
   follow?: boolean
   tools?: boolean
-  expect?: Pick<SideExpect, 'account' | 'service' | 'tools'>
+  expect?: Pick<SideExpect, 'account' | 'service' | 'tools'> & { mode?: string }
+  /** ADR-0171: for a box that gets the words of a card back: a box that holds other words by now stays (`kept: false`). */
+  yields?: boolean
   session?: string
   sessionAccount?: string
   question: string
@@ -1914,10 +1916,13 @@ export async function saveSideDraft(
     savedAt: new Date().toISOString(),
   }
   if (!next) {
-    if (!(await st.saveDraft(draft))) throw gone(id)
-    return { id, kept: true }
+    const saved = await st.saveDraft(draft, false, undefined, input.yields === true)
+    if (!saved) throw gone(id)
+    return { id, kept: saved === true }
   }
-  const stamp = await (deps.read ?? readWaiting(rt, input, deps))
+  const first = await (deps.read ?? readWaiting(rt, input, deps))
+  // WHY: ADR-0171: read again right before it is kept: a mode that was wider only for the moment of one reading is none.
+  const stamp = first && within(first, await readWaiting(rt, input, deps), input.expect?.mode)
   const saved = await st.saveDraft({ ...draft, queued: queued!, ...stamp }, true, replaces)
   if (saved === 'other')
     throw fail(
@@ -2050,6 +2055,18 @@ export async function readWaiting(
   } catch {
     return undefined
   }
+}
+
+type Waiting = NonNullable<Awaited<ReturnType<typeof readWaiting>>>
+/**
+ * ADR-0171: what holds of two readings and of the mode the page shows: the stricter mode of the readings, and nothing
+ * when they are of another answer or Account, or when that mode is still wider than what the user sees.
+ */
+function within(a: Waiting, b: Waiting | undefined, seen?: string): Waiting | undefined {
+  if (!b || a.behind !== b.behind || a.account !== b.account || a.service !== b.service) return undefined
+  const mode = stricterMode(a.mode ?? 'default', b.mode ?? 'default')
+  if (a.tools !== b.tools || (seen !== undefined && stricterMode(mode, seen) !== mode)) return undefined
+  return { ...a, mode }
 }
 
 /**

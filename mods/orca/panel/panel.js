@@ -3439,7 +3439,7 @@ function drafts(side2) {
     clearTimeout(d.timer);
     d.timer = setTimeout(() => void put(d), dueIn(Date.now(), d.first));
   }
-  async function put(d, now = false) {
+  async function put(d, now = false, yields = false) {
     clearTimeout(d.timer);
     d.first = 0;
     if (off || removed.has(d.id)) return;
@@ -3455,9 +3455,10 @@ function drafts(side2) {
     const got = await ask("draft", {
       ...d.s ? { id: d.id } : { chat: d.id },
       ...about,
-      ...some ? body : EMPTY
+      ...some ? body : EMPTY,
+      ...yields ? { yields } : {}
     });
-    if (got.ok) return want;
+    if (got.ok) return got.kept || !some ? want : void 0;
     if (got.code === "old") off = true;
     if (d.sent === want) d.sent = null;
     d.long = got.code === "draft-too-long";
@@ -3476,7 +3477,7 @@ function drafts(side2) {
       if (off) return false;
       const d = recordOf(s);
       d.sent = null;
-      const kept = await put(d, true);
+      const kept = await put(d, true, true);
       return kept !== void 0 && kept === d.sent && kept === holds(d).want;
     }
   });
@@ -16003,7 +16004,7 @@ function settle(card, now) {
 // sidechat/features/queue/index.js
 function queue(side2) {
   const { el: el2, text: t } = side2.host;
-  const { ask, answering, chats: chats2, current, lastTurn, slotOf, slots, subjects } = side2.state;
+  const { answerers, ask, answering, chats: chats2, current, lastTurn, slotOf, slots, subjects, whosKey } = side2.state;
   const cards = /* @__PURE__ */ new Map();
   const pending = /* @__PURE__ */ new Map();
   const notes = /* @__PURE__ */ new Map();
@@ -16037,6 +16038,8 @@ function queue(side2) {
     const kept2 = chats2.get(s.id)?.session;
     const about = side2.places.aboutOf(s) ?? (kept2 && { session: kept2.sessionId, sessionAccount: kept2.account });
     const { account, follow } = namedChoice(a);
+    const sub = subOf(s);
+    const mode = sub && answerers.get(whosKey(sub.session))?.mode;
     return ask("draft", {
       chat: s.id,
       next: true,
@@ -16047,8 +16050,12 @@ function queue(side2) {
       ...side2.draft.wireOf(asks),
       ...account ? { account } : {},
       ...follow ? { follow } : {},
-      expect: whoOf(a)
+      expect: { ...whoOf(a), ...mode ? { mode } : {} }
     });
+  }
+  function reread(s) {
+    const sub = subOf(s);
+    if (sub) void side2.answerer.readAnswerers(sub.session);
   }
   const unkeep = (chat, id) => void ask("draft", { chat, next: true, queued: id, question: "" });
   function settled(s) {
@@ -16096,6 +16103,7 @@ function queue(side2) {
     const held2 = wait.stopped && "stopped" || seen === "go" && "early" || seen !== "wait" && seen || (got.armed === true ? "" : "who");
     notes.delete(s);
     put(s, { ...card, held: held2 });
+    if (held2 === "who") reread(s);
     if (held2) side2.kit.live.textContent = t.queueHeld[held2];
     else tell("waits");
     side2.shell.draw();
@@ -16157,7 +16165,10 @@ function queue(side2) {
       if (got.armed === true && still) {
         Object.assign(card, { held: "", at: Date.now(), ...seen });
         tell("waits");
-      } else hold(card, still ? "who" : "early");
+      } else {
+        hold(card, still ? "who" : "early");
+        if (still) reread(s);
+      }
       redraw();
     });
   }

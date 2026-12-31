@@ -54,7 +54,7 @@ export default function drafts(side) {
     d.timer = setTimeout(() => void put(d), dueIn(Date.now(), d.first))
   }
   /** WHY: `now`: the user leaves, so what is in the box is kept whatever is still on its way. */
-  async function put(d, now = false) {
+  async function put(d, now = false, yields = false) {
     clearTimeout(d.timer)
     d.first = 0
     // WHY: a removed side chat took its draft along.
@@ -73,9 +73,11 @@ export default function drafts(side) {
       ...(d.s ? { id: d.id } : { chat: d.id }),
       ...about,
       ...(some ? body : EMPTY),
+      ...(yields ? { yields } : {}),
     })
     // WHY: `sent` is what sideby was asked to keep; only its answer says that it does.
-    if (got.ok) return want
+    // ADR-0171: `kept: false`: other words are there, of another page; they stay until this box is changed by its user.
+    if (got.ok) return got.kept || !some ? want : undefined
     if (got.code === 'old') off = true
     // WHY: nobody asked for a save, so a failed one is not told; the next change, tab or leaving tries again.
     if (d.sent === want) d.sent = null
@@ -99,7 +101,7 @@ export default function drafts(side) {
       if (off) return false
       const d = recordOf(s)
       d.sent = null
-      const kept = await put(d, true)
+      const kept = await put(d, true, true)
       return kept !== undefined && kept === d.sent && kept === holds(d).want
     },
   })

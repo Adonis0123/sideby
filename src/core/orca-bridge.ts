@@ -1446,6 +1446,7 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
           account,
           expect,
           follow: next && params.follow === true ? true : undefined,
+          yields: !next && params.yields === true ? true : undefined,
         }
         const draft = Object.fromEntries(Object.entries(given).filter(([, v]) => v != null))
         const input = draft as unknown as SideDraftInput

@@ -4668,7 +4668,19 @@ export default function activate(orca) {
     // id and how an ask would say who answers.
     const { queued, replaces, account, follow, expect } = input ?? {}
     const next = input?.next === true ? { next: true, queued, replaces, account, follow, expect } : {}
-    return side('draft', { id, chat, session, sessionAccount, question, quotes, files, skills, ...next })
+    const yields = input?.yields === true ? { yields: true } : {}
+    return side('draft', {
+      id,
+      chat,
+      session,
+      sessionAccount,
+      question,
+      quotes,
+      files,
+      skills,
+      ...next,
+      ...yields,
+    })
   })
   orca.panels.handle('sidechat.file', async (input) => {
     const { id, chat, at } = input ?? {}

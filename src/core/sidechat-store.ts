@@ -37,7 +37,7 @@ import { UserError } from './errors.ts'
 import { ownedFolder, readRegularFile, writeFileAtomic } from './fs-safe.ts'
 import { isPlainObject } from './leaf-util.ts'
 import { processAlive, takeFileLock } from './lock.ts'
-import { SideDrafts, type StoredDraft, unreadable } from './sidechat-drafts.ts'
+import { SideDrafts, type StoredDraft, sameWords, unreadable } from './sidechat-drafts.ts'
 import { type SideFile, SideFiles } from './sidechat-files.ts'
 
 export type SideTurnStatus = 'answering' | 'done' | 'stopped' | 'failed'
@@ -454,6 +454,13 @@ export const chatTitle = (question: string): string => {
 // WHY: ADR-0150: answers this process could not save anywhere on disk, by turn id, so it can still show them.
 const unsaved = new Map<string, SideTurn>()
 
+/** WHY: ADR-0171: a stop's mark is absent only when the disk says just that; any other answer counts as a stop. */
+const marked = (file: string): Promise<boolean> =>
+  lstat(file).then(
+    () => true,
+    (err: NodeJS.ErrnoException) => err.code !== 'ENOENT',
+  )
+
 async function exists(file: string): Promise<boolean> {
   try {
     await lstat(file)
@@ -624,7 +631,7 @@ export class SidechatStore {
    * WHY: ADR-0150: `failed` is the error when the answer could not be saved; the live file is then kept. ADR-0171: `turn`
    * is the end as it was published. A stop is taken under the chat's lock and only while the turn is answered, so the
    * hold that publishes the end knows of every stop that was taken, however the Host ended. A stop once seen stays
-   * seen, and a look that fails counts as one: in doubt nothing goes behind this answer by itself.
+   * seen, and whatever fails up to there counts as one: in doubt nothing goes behind this answer by itself.
    */
   async finish(id: string, turn: SideTurn): Promise<{ turn: SideTurn; failed?: unknown }> {
     let dir: string | null | undefined
@@ -633,7 +640,7 @@ export class SidechatStore {
     const look = async (): Promise<SideTurn> => {
       asked ||= await (async () => {
         dir ??= await this.folder('chats', false)
-        return dir !== null && (await exists(join(dir, `${id}.${turn.id}.stop`)))
+        return dir !== null && (await marked(join(dir, `${id}.${turn.id}.stop`)))
       })().catch(() => true)
       return end()
     }
@@ -644,7 +651,10 @@ export class SidechatStore {
         await look()
         await live()
       })
-    })().catch(() => live().catch(() => {}))
+    })().catch(() => {
+      asked = true
+      return live().catch(() => {})
+    })
     let failed: unknown
     for (let i = 0; i < 3; i++)
       try {
@@ -670,7 +680,7 @@ export class SidechatStore {
   async stopTaken(id: string, turn: string): Promise<boolean> {
     const dir = await this.folder('chats', false)
     if (!dir) return true
-    if (await exists(join(dir, `${id}.${turn}.stop`))) return true
+    if (await marked(join(dir, `${id}.${turn}.stop`))) return true
     return (await this.stored(dir, id))?.turns.find((t) => t.id === turn)?.stopAsked === true
   }
 
@@ -953,14 +963,21 @@ export class SidechatStore {
   /**
    * ADR-0165: false when its chat is gone, and then nothing is written. ADR-0171: `next`: the question that waits. One
    * waits at a time: `other` when another one, with another id, is kept already, and then nothing is written either.
-   * `replaces`: the id of the one this was edited from, which it takes the place of in the same hold.
+   * `replaces`: the id of the one this was edited from, which it takes the place of in the same hold. `yields`: a box
+   * that is given back words from a card: it takes the place of nothing but the same, so `other` for any other box.
    */
-  async saveDraft(draft: StoredDraft, next = false, replaces?: string): Promise<boolean | 'other'> {
+  async saveDraft(
+    draft: StoredDraft,
+    next = false,
+    replaces?: string,
+    yields = false,
+  ): Promise<boolean | 'other'> {
     const saved = await this.draftLocked(draft.id, async (drafts) => {
       if (draft.chat && !(await this.chatThere(draft.id))) return undefined
       const now = await drafts.get(draft.id, next)
       if (next && now?.queued && now.queued !== draft.queued && now.queued !== replaces)
         return 'other' as const
+      if (yields && now && !sameWords(now, draft)) return 'other' as const
       await drafts.put(draft, next)
       return { first: !now }
     })

@@ -1461,6 +1461,28 @@ it('a question that waited is taken once, only behind the newest answer that end
     for (const shown of [{ account: 'claude:work' }, { service: 'api claude:main' }])
       assert.equal((await keeps(one, 'and then?', { expect: { ...sees, ...shown } })).armed, false)
     // WHY: the session is in `plan` when the question is given, whatever a page still shows, and wider again later.
+    // WHY: a mode wider than the page shows is not armed, and one that was wider only at the first reading does not stay.
+    const seen = (now: string) => keeps(one, 'and then?', { expect: { ...sees, mode: now } })
+    assert.equal((await seen('acceptEdits')).armed, false)
+    await mode('plan')
+    assert.equal((await seen('acceptEdits')).armed, true)
+    const ask = {
+      session: SID,
+      sessionAccount: 'claude:main',
+      chat,
+      next: true,
+      queued: one,
+      question: 'and then?',
+    }
+    const wide = { behind: first.turn.id, account: 'claude:main', service: 'claude', tools: true }
+    const read1 = Promise.resolve({ ...wide, mode: 'bypassPermissions' })
+    const twice = await saveSideDraft(t.rt, { ...ask, follow: true, expect: sees }, { read: read1 })
+    assert.deepEqual([twice.armed, (await st.next(chat))?.mode], [true, 'plan'])
+    const older = Promise.resolve({ ...wide, behind: 'feedc0de', mode: 'plan' })
+    assert.equal(
+      (await saveSideDraft(t.rt, { ...ask, follow: true, expect: sees }, { read: older })).armed,
+      false,
+    )
     // It is read when the page's request comes, also while an earlier save of the box still waits for the side chat.
     await mode('plan')
     const bridge = createOrcaBridgeHandler({ getRuntime: async () => t.rt, env: h.env })
@@ -1572,14 +1594,14 @@ it('a question that waited is taken once, only behind the newest answer that end
     const fourth = await t.go({ chat, question: 'fourth' }, { flushMs: 60_000 })
     assert.equal((await keeps(three, 'after a stop')).armed, true)
     assert.equal((await stopSide(t.rt, chat)).stopped, true)
-    // WHY: the disk fails while the end is published, once for the folder and each time for the stop's mark: the end
-    // is said all the same, as for any question, and what could not be looked at counts as a stop.
+    // WHY: the disk fails while the end is published, once for the folder, and then says of the stop's mark that it is
+    // not there: the end is said all the same, as for any question, and what could not be looked at counts as a stop.
     const { lstat } = fsp
     let folders = 0
     fsp.lstat = (async (...a: Parameters<typeof lstat>) => {
       const at = String(a[0])
-      if (at.endsWith('.stop') || (at.endsWith('/chats') && !folders++))
-        throw Object.assign(new Error('EIO'), { code: 'EIO' })
+      const code = at.endsWith('.stop') ? 'ENOENT' : at.endsWith('/chats') && !folders++ && 'EIO'
+      if (code) throw Object.assign(new Error(code), { code })
       return lstat(...a)
     }) as typeof lstat
     syncBuiltinESMExports()

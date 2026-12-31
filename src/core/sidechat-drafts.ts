@@ -2,6 +2,7 @@
 // `sidechat-store.ts`, which holds the lock for every write and removal here.
 import { readdir, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { UserError } from './errors.ts'
 import { ownedFolder, readRegularFile, writeFileAtomic } from './fs-safe.ts'
 import { isPlainObject } from './leaf-util.ts'
@@ -64,6 +65,13 @@ const isDraft = (v: unknown, id: string): v is StoredDraft =>
   each(v.skills, (x) => has(x, 'name')) &&
   ['queued', 'behind', 'account', 'service', 'mode'].every((k) => v[k] === undefined || text(v[k])) &&
   (v.tools === undefined || typeof v.tools === 'boolean')
+
+/** Whether two drafts hold the same, whenever and by whichever page they were saved. */
+export const sameWords = (a: StoredDraft, b: StoredDraft): boolean =>
+  isDeepStrictEqual(
+    [a.question, a.quotes ?? [], a.files ?? [], a.skills ?? []],
+    [b.question, b.quotes ?? [], b.files ?? [], b.skills ?? []],
+  )
 
 export class SideDrafts {
   readonly stateDir: string

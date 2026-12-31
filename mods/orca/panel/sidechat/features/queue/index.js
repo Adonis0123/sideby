@@ -12,7 +12,7 @@ import { MAX_QUESTION, settle } from './when.js'
  */
 export default function queue(side) {
   const { el, text: t } = side.host
-  const { ask, answering, chats, current, lastTurn, slotOf, slots, subjects } = side.state
+  const { answerers, ask, answering, chats, current, lastTurn, slotOf, slots, subjects, whosKey } = side.state
   /**
    * WHY: by tab, and only here: `id` the one it was submitted with, `asks` the question as `side.draft.inBox` gave it,
    * `at` when it was submitted, `behind` the turn it waits for, `account`, `service` and `tools` of who answers as its
@@ -70,6 +70,9 @@ export default function queue(side) {
     const about =
       side.places.aboutOf(s) ?? (kept && { session: kept.sessionId, sessionAccount: kept.account })
     const { account, follow } = namedChoice(a)
+    // WHY: only to compare: sideby reads the mode itself, and does not arm the question when that is wider than this.
+    const sub = subOf(s)
+    const mode = sub && answerers.get(whosKey(sub.session))?.mode
     return ask('draft', {
       chat: s.id,
       next: true,
@@ -80,8 +83,13 @@ export default function queue(side) {
       ...side.draft.wireOf(asks),
       ...(account ? { account } : {}),
       ...(follow ? { follow } : {}),
-      expect: whoOf(a),
+      expect: { ...whoOf(a), ...(mode ? { mode } : {}) },
     })
+  }
+  /** WHY: what this page shows of who answers and in which mode was not so any more; the next question sees it anew. */
+  function reread(s) {
+    const sub = subOf(s)
+    if (sub) void side.answerer.readAnswerers(sub.session)
   }
   const unkeep = (chat, id) => void ask('draft', { chat, next: true, queued: id, question: '' })
   /** WHY: what an edited card left with sideby is given up for what stands in the box, or went from it, now. */
@@ -150,6 +158,7 @@ export default function queue(side) {
       (got.armed === true ? '' : 'who')
     notes.delete(s)
     put(s, { ...card, held })
+    if (held === 'who') reread(s)
     if (held) side.kit.live.textContent = t.queueHeld[held]
     else tell('waits')
     side.shell.draw()
@@ -225,7 +234,10 @@ export default function queue(side) {
         if (got.armed === true && still) {
           Object.assign(card, { held: '', at: Date.now(), ...seen })
           tell('waits')
-        } else hold(card, still ? 'who' : 'early')
+        } else {
+          hold(card, still ? 'who' : 'early')
+          if (still) reread(s)
+        }
         redraw()
       })
   }

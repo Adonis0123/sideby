@@ -181,8 +181,24 @@ it('a question that waits is kept beside the box, never as the box, and goes wit
       ['in the box', 'and then?'],
       'a page that does not have it removes nothing',
     )
+    // WHY: the words of a card go back only into a box that is empty or holds the same: another page's words stay.
+    const back = (question: string) =>
+      createOrcaBridgeHandler({ getRuntime: async () => rt }).handle('sidechat.draft', {
+        ...{ ...about, chat, question, yields: true },
+      })
+    assert.deepEqual(await back('and then?'), { id: chat, kept: false })
+    assert.deepEqual(await back('in the box'), { id: chat, kept: true })
+    assert.deepEqual(await kept(), ['in the box', 'and then?'])
     await saveSideDraft(rt, { ...about, chat, question: '' })
     assert.deepEqual(await kept(), [undefined, 'and then?'], 'an emptied box leaves it')
+    assert.deepEqual(await back('and then?'), { id: chat, kept: true })
+    await saveSideDraft(rt, { ...about, chat, question: '' })
+    // WHY: a stop's mark is absent only when the disk says just that.
+    const chats = join(rt.paths.stateDir, 'sidechat/chats')
+    await writeFile(join(chats, `${chat}.t1.stop`), '')
+    const st = new SidechatStore(rt.paths.stateDir)
+    assert.deepEqual([await st.stopTaken(chat, 't1'), await st.stopTaken(chat, 't2')], [true, false])
+    assert.equal(await st.stopTaken(chat, 't1.stop/x'), true, 'ENOTDIR says nothing of the mark')
 
     mock.timers.enable({ apis: ['Date'], now: Date.now() + 2 * DAY })
     try {
