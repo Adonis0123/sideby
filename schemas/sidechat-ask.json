@@ -517,6 +517,10 @@
                         "description": "With `whole-failed`: sideby ended the run because a tool was not refused."
                       }
                     }
+                  },
+                  "queued": {
+                    "type": "string",
+                    "description": "Asked from a question kept above the box in the Orca panel: the id it had there."
                   }
                 }
               }
@@ -1025,6 +1029,10 @@
                   "description": "With `whole-failed`: sideby ended the run because a tool was not refused."
                 }
               }
+            },
+            "queued": {
+              "type": "string",
+              "description": "Asked from a question kept above the box in the Orca panel: the id it had there."
             }
           }
         },
@@ -1666,6 +1674,10 @@
                   "description": "With `whole-failed`: sideby ended the run because a tool was not refused."
                 }
               }
+            },
+            "queued": {
+              "type": "string",
+              "description": "Asked from a question kept above the box in the Orca panel: the id it had there."
             }
           }
         }

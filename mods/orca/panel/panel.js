@@ -986,7 +986,65 @@ var text_default8 = {
 };
 
 // sidechat/features/queue/text.js
-var text_default9 = { en: {}, zh: {} };
+var text_default9 = {
+  en: {
+    queueAsk: "Ask next",
+    queueAskTip: "Save this question, then press Send after this answer",
+    queueLabel: "Your next question",
+    queueWaits: "Saved. Send it after this answer",
+    queueReady: "Not sent yet. Press Send",
+    queueGoing: "Sending…",
+    queueRefused: "Not sent. See the reason above",
+    queueSend: "Send",
+    queueEdit: "Edit",
+    queueDrop: "Remove",
+    queueEditBusy: "Send or clear your text first",
+    queueOne: "Only one question can be saved. Send it after this answer, or remove it.",
+    queueFull: "This side chat already has a saved question. Send, edit or remove it first.",
+    queueUnkept: "sideby could not save this question. It is still in the box. Try again in a moment.",
+    queueQuote: "1 quote",
+    queueQuotes: "{n} quotes",
+    queueSaid: {
+      kept: "Your question is saved. You can send it after this answer.",
+      ready: "The answer has ended. You can send your question.",
+      sent: "Your question was sent",
+      refused: "Your question was not sent"
+    },
+    errors: {
+      "asked-already": [
+        "This question was already sent",
+        "It was sent from here or another window. Look for it in this side chat."
+      ]
+    }
+  },
+  zh: {
+    queueAsk: "接着问",
+    queueAskTip: "先留着问题，回答结束后点「发送」",
+    queueLabel: "你的下一个问题",
+    queueWaits: "已留好，回答结束后可以发送",
+    queueReady: "还没发出，请点「发送」",
+    queueGoing: "正在发送…",
+    queueRefused: "没有发出，原因见上方",
+    queueSend: "发送",
+    queueEdit: "编辑",
+    queueDrop: "删除",
+    queueEditBusy: "先发出或清空输入框里的内容",
+    queueOne: "这里只能留一个问题。等回答结束后发送它，或点「删除」。",
+    queueFull: "这个侧聊里已留着另一个问题，请先发送、编辑或删除它。",
+    queueUnkept: "sideby 没能保存这个问题，内容还在输入框里。请稍后再试。",
+    queueQuote: "1 段引用",
+    queueQuotes: "{n} 段引用",
+    queueSaid: {
+      kept: "问题已留好，回答结束后可以发送。",
+      ready: "回答已结束，可以发送你的问题了。",
+      sent: "问题已发出",
+      refused: "问题没有发出"
+    },
+    errors: {
+      "asked-already": ["这个问题已经发送过了", "已从这里或另一个窗口发出，可以在这个侧聊里查看。"]
+    }
+  }
+};
 
 // sidechat/features/tools/text.js
 var text_default10 = {
@@ -2068,14 +2126,14 @@ function createAsking(side2) {
       if (!s.draft.trim()) s.draft = asks.question;
       return send(s.id, side2.draft.inBox(s), only);
     }
-    return send(s.id, side2.draft.stillIn(s, asks), only);
+    return send(s.id, side2.draft.stillIn(s, asks), only, asks.quiet ?? false);
   }
-  async function send(id, asks, only = null) {
+  async function send(id, asks, only = null, quiet = false) {
     const s = slotOf(id);
     const question = asks.question.trim();
     const items = side2.draft.itemsOf(asks);
     const sub = [...subjects.values()].find((x) => x.tabs.includes(id));
-    if (!question || !sub || s.sending || answering(id) || side2.draft.held(s)) return;
+    if (!question || !sub || s.sending || answering(id) || !quiet && side2.draft.held(s)) return;
     const { session } = sub;
     const shown = side2.answerer.answerer(s, session, only);
     let who = shown;
@@ -2084,7 +2142,8 @@ function createAsking(side2) {
       ...items,
       askedAt: (/* @__PURE__ */ new Date()).toISOString(),
       asked: false,
-      ...side2.answerer.sayWho(who)
+      ...side2.answerer.sayWho(who),
+      ...quiet ? { quiet } : {}
     };
     s.sending = mine;
     s.error = null;
@@ -2093,11 +2152,11 @@ function createAsking(side2) {
     s.gap = false;
     s.stopFailed = "";
     s.stick = true;
-    if (side2.draft.sameAsk(side2.draft.inBox(s), mine)) {
+    if (!quiet && side2.draft.sameAsk(side2.draft.inBox(s), mine)) {
       mine.typed = side2.draft.take(s);
     }
     const more = side2.all("ask").flatMap((x) => {
-      const value = x.of(s, Boolean(mine.typed));
+      const value = x.of(s, Boolean(mine.typed), mine);
       return value === void 0 ? [] : [[x.id, value]];
     });
     side2.menus.closePop();
@@ -2182,27 +2241,31 @@ function createAsking(side2) {
     if (got.chat.questions > side2.sync.countOf(chats2.get(s.id))) void side2.sync.load(s.id);
     else if (side2.sync.early.has(s.id) || side2.sync.owed.has(s.id)) side2.sync.catchUp(s.id);
     side2.shell.draw();
-    side2.tell("sent", s, got.turn);
+    side2.tell("sent", s, got.turn, mine.quiet);
     if (s.stopWanted) void stopChat(s, got.turn.id);
     void side2.answerer.readAnswerers(session);
   }
   function unsend(s) {
+    const { quiet } = s.sending;
     const back = s.sending.typed ?? side2.draft.draftOf(s.sending);
     s.sending = null;
     s.stopping = "";
     s.stopWanted = false;
-    const free = !s.draft.trim();
+    const free = !quiet && !s.draft.trim();
     if (free) Object.assign(s, side2.draft.joined(s, back), { full: false });
+    side2.tell("unsent", s, quiet);
     side2.shell.draw();
     return free;
   }
   function refused(s, got) {
-    const { question, account, accountLabel } = s.sending;
+    const { question, account, accountLabel, quiet } = s.sending;
     const items = side2.draft.itemsOf(s.sending);
     const back = unsend(s);
     if (FIX[got.code] && slots.get(s.id) === s) side2.now.trouble = got.code;
     const { code: code2, error: message, command, was, choice } = got;
     s.error = { code: code2, message, command, was, choice, question, ...items, account, accountLabel, back };
+    if (quiet) s.error.quiet = quiet;
+    side2.tell("refused", s, s.error);
     side2.shell.draw();
   }
   function stop() {
@@ -2645,10 +2708,10 @@ function createDraft(side2) {
   };
   const held2 = (s) => kinds().some((k) => k.waits?.(s));
   const holderOf = (x) => [...slots.values()].find((s) => s.files.includes(x));
-  const stillIn = (s, asks) => ({
+  const stillIn = (s, asks) => asks.quiet ? asks : {
     ...asks,
     ...Object.fromEntries(kinds().map((k) => [k.id, (k.still ?? asIs)(asks[k.id] ?? [], s)]))
-  });
+  };
   const joined = (box, back) => {
     const free = Boolean(back) && !box.draft.trim();
     const out = { draft: free ? back.draft : box.draft };
@@ -3336,7 +3399,17 @@ function drafts(side2) {
     if (own3 && !ids.has(s)) ids.set(s, newId());
     const id = idOf(s);
     if (!records.has(id))
-      records.set(id, { id, s: own3 ? s : null, sent: "", first: 0, timer: null, lost: null, long: false });
+      records.set(id, {
+        id,
+        s: own3 ? s : null,
+        sent: "",
+        first: 0,
+        timer: null,
+        lost: null,
+        long: false,
+        back: null,
+        given: null
+      });
     return records.get(id);
   }
   function holderOf(d) {
@@ -3368,18 +3441,32 @@ function drafts(side2) {
     const { s, body, want } = holds(d);
     d.long = tooLong(body);
     if (s && s === current()) draw(s);
-    if (want === d.sent || d.long) return;
+    if (d.back && d.back.want !== want) {
+      if (d.back.is === "asked" && want === "") return;
+      d.back = null;
+    }
+    if (want === d.sent || d.long || d.given === want || d.back && d.back.is !== "new") return;
     if (s?.sending?.typed && !now) return later(d);
     const some = ![ASKED, LOST, ""].includes(want);
     const about = some && aboutOf(s);
     if (some && !about) return;
     d.sent = want;
+    const { back } = d;
+    if (back) back.is = "asked";
     const got = await ask("draft", {
       ...d.s ? { id: d.id } : { chat: d.id },
       ...about,
-      ...some ? body : EMPTY
+      ...some ? body : EMPTY,
+      ...back ? { yields: true } : {}
     });
-    if (got.ok) return;
+    const yes = got.ok && (got.kept || !some);
+    if (back) {
+      back.is = got.ok ? "stays" : "new";
+      if (d.back === back && yes) d.back = null;
+      else if (d.back === back) d.sent = "";
+      if (holds(d).want !== want) later(d);
+    }
+    if (got.ok) return yes;
     if (got.code === "old") off = true;
     if (d.sent === want) d.sent = null;
     d.long = got.code === "draft-too-long";
@@ -3392,6 +3479,27 @@ function drafts(side2) {
   const flush = () => {
     for (const d of records.values()) void put(d, true);
   };
+  side2.add("keeper", {
+    id: "drafts",
+    leave: (s) => void put(recordOf(s), true),
+    async now(s) {
+      const d = recordOf(s);
+      const { want } = holds(d);
+      Object.assign(d, { back: { want, is: "new" }, sent: "" });
+      return await put(d, true) === true && d.sent === want && holds(d).want === want;
+    },
+    give(s) {
+      const d = recordOf(s);
+      void put(d, true);
+      d.given = holds(d).want;
+    },
+    gave(s, ok3) {
+      const d = recordOf(s);
+      if (ok3 && (d.sent === d.given || d.sent === null)) Object.assign(d, { sent: "", back: null });
+      d.given = null;
+      later(d);
+    }
+  });
   function restore(draft, slot) {
     const box = side2.draft.draftOf(draft);
     if (!box.draft && !side2.draft.hasItems(box) && !draft.lost?.length) return null;
@@ -3436,6 +3544,7 @@ function drafts(side2) {
     of(s, typed2) {
       if (off || !typed2) return void 0;
       const d = recordOf(s);
+      if (d.back) Object.assign(d, { back: null, sent: "" });
       if (d.sent === "") return void 0;
       d.sent = ASKED;
       return d.id;
@@ -15894,7 +16003,308 @@ function markdown(side2) {
 }
 
 // sidechat/features/queue/index.js
-function queue(_side) {
+var MAX_QUESTION = 8e3;
+function queue(side2) {
+  const { el: el2, text: t } = side2.host;
+  const { ask, answering, chats: chats2, current, lastTurn, slotOf, slots, subjects } = side2.state;
+  const cards = /* @__PURE__ */ new Map();
+  const pending = /* @__PURE__ */ new Map();
+  const notes = /* @__PURE__ */ new Map();
+  const done = /* @__PURE__ */ new Set();
+  const edits = /* @__PURE__ */ new Map();
+  let can = false;
+  const newId = () => [...crypto.getRandomValues(new Uint8Array(8))].map((x) => x.toString(16).padStart(2, "0")).join("");
+  const subOf = (s) => [...subjects.values()].find((x) => x.tabs.includes(s.id));
+  const busy = (s) => Boolean(s.sending || answering(s.id));
+  const keeper = () => side2.get("keeper", "drafts");
+  const sendable = (s, a) => Boolean(s.draft.trim()) && !side2.draft.held(s) && !side2.say.blind(s, a);
+  const stands = (s) => can && Boolean(subOf(s)) && !chats2.get(s.id)?.stale && lastTurn(s.id)?.status === "answering" && !s.sending && !side2.asking.stoppingNow(s);
+  const redraw = () => side2.now.shown && side2.composer.drawComposer();
+  const tell = (what) => {
+    side2.kit.live.textContent = t.queueSaid[what];
+  };
+  function say(s, what) {
+    notes.set(s, what);
+    side2.kit.live.textContent = what === "long" ? t.errors["too-long"].join(t.fullStop) : t[what];
+    redraw();
+  }
+  function keep(s, id, asks, replaces) {
+    const kept2 = chats2.get(s.id)?.session;
+    const about = side2.places.aboutOf(s) ?? (kept2 && { session: kept2.sessionId, sessionAccount: kept2.account });
+    return ask("draft", {
+      chat: s.id,
+      next: true,
+      queued: id,
+      ...replaces ? { replaces } : {},
+      ...about,
+      question: asks.question,
+      ...side2.draft.wireOf(asks)
+    });
+  }
+  const unkeep = (chat, id) => ask("draft", { chat, next: true, queued: id, question: "" });
+  function settled(s) {
+    const card = edits.get(s);
+    edits.delete(s);
+    if (card) void unkeep(s.id, card.id);
+  }
+  function drop(s, card) {
+    done.add(card.id);
+    cards.delete(s);
+    notes.delete(s);
+    if (s.error?.quiet === card.id) s.error = null;
+  }
+  function submit(s) {
+    if (!stands(s) || pending.has(s)) return;
+    if (cards.has(s)) return say(s, "queueOne");
+    const asks = side2.draft.inBox(s);
+    if (asks.question.length > MAX_QUESTION) return say(s, "long");
+    const wait = { id: newId(), asks, touched: false };
+    pending.set(s, wait);
+    notes.delete(s);
+    redraw();
+    keeper()?.give(s);
+    void keep(s, wait.id, asks, edits.get(s)?.id).catch(() => ({ ok: false })).then((got) => kept(s, wait, got));
+  }
+  function kept(s, wait, got) {
+    pending.delete(s);
+    const ok3 = got.ok && got.kept === true;
+    if (slots.get(s.id) !== s) return void keeper()?.gave(s, ok3);
+    if (!ok3) {
+      keeper()?.gave(s, false);
+      say(s, got.code === "queue-full" ? "queueFull" : "queueUnkept");
+      if (got.code === "queue-full") void side2.sync.load(s.id);
+      return;
+    }
+    edits.delete(s);
+    if (!wait.touched && side2.draft.sameAsk(wait.asks, side2.draft.inBox(s))) side2.draft.take(s);
+    keeper()?.gave(s, true);
+    s.early = false;
+    notes.delete(s);
+    cards.set(s, { id: wait.id, asks: wait.asks, going: false, refused: false });
+    tell("kept");
+    side2.shell.draw();
+    if (s === current()) side2.composer.input.focus({ preventScroll: true });
+    look2(s);
+  }
+  async function send(s) {
+    const card = cards.get(s);
+    if (!card || card.going || busy(s)) return;
+    side2.composer.input.focus({ preventScroll: true });
+    Object.assign(card, { going: true, refused: false });
+    const sent = side2.asking.send(s.id, card.asks, null, card.id);
+    redraw();
+    await sent.catch(() => {
+    });
+    if (cards.get(s) !== card || !card.going) return;
+    card.going = false;
+    redraw();
+  }
+  function look2(s) {
+    const card = cards.get(s);
+    if (!card || card.going || !chats2.get(s.id)?.turns.some((x) => x.queued === card.id)) return;
+    drop(s, card);
+    void unkeep(s.id, card.id);
+    side2.shell.draw();
+  }
+  function edit(s) {
+    const card = cards.get(s);
+    if (!card || card.going) return;
+    if (!side2.draft.boxEmpty(s)) return say(s, "queueEditBusy");
+    const kept2 = keeper();
+    kept2?.leave(s);
+    drop(s, card);
+    Object.assign(s, side2.draft.draftOf(card.asks));
+    side2.files.loadThumbs(s);
+    edits.set(s, card);
+    side2.shell.draw();
+    side2.composer.input.focus({ preventScroll: true });
+    void kept2?.now(s).then((ok3) => ok3 && edits.get(s) === card && !pending.has(s) && settled(s));
+  }
+  async function remove(s) {
+    const card = cards.get(s);
+    if (!card || card.going) return;
+    const alone = side2.all("item").map((k) => [k, (card.asks[k.id] ?? []).filter((x) => !x.id || !s[k.id].some((y2) => y2.id === x.id))]);
+    drop(s, card);
+    const gone = unkeep(s.id, card.id);
+    side2.shell.draw();
+    side2.composer.input.focus({ preventScroll: true });
+    await gone;
+    for (const [k, xs] of alone) for (const x of xs) k.dropped?.(s, x);
+  }
+  side2.on("opened", (_sub, got) => {
+    can = got.can?.next === true;
+  });
+  side2.on("loaded", (s, got) => {
+    const { next: next2 } = got;
+    const mine = next2?.queued && edits.get(s)?.id === next2.queued;
+    if (next2?.queued && done.has(next2.queued) && !mine) void unkeep(s.id, next2.queued);
+    if (next2?.queued && !done.has(next2.queued) && !mine && !cards.has(s) && !pending.has(s)) {
+      const asks = { question: next2.question, ...side2.draft.itemsOf(next2) };
+      cards.set(s, { id: next2.queued, asks, going: false, refused: false });
+    }
+    queueMicrotask(() => look2(s));
+  });
+  side2.on("ended", (chat) => {
+    const s = slots.get(chat.id);
+    if (!s || !cards.has(s)) return;
+    if (s === current()) tell("ready");
+    look2(s);
+    redraw();
+  });
+  side2.on("sent", (s, _turn, quiet) => {
+    const card = cards.get(s);
+    if (card && quiet === card.id) {
+      tell("sent");
+      drop(s, card);
+      return redraw();
+    }
+    if (!quiet && side2.draft.boxEmpty(s)) settled(s);
+    look2(s);
+  });
+  side2.on("unsent", (s, quiet) => {
+    const card = cards.get(s);
+    if (!card?.going || quiet !== card.id) return;
+    card.going = false;
+    redraw();
+  });
+  side2.on("refused", (s, error) => {
+    const card = cards.get(s);
+    if (!card || error.quiet !== card.id) return;
+    Object.assign(card, { going: false, refused: true });
+    tell("refused");
+    redraw();
+    if (["lost", "asked-already"].includes(error.code)) void side2.sync.load(s.id);
+  });
+  side2.on("gone", (s, sub) => {
+    const card = cards.get(s);
+    pending.delete(s);
+    edits.delete(s);
+    if (!card) return;
+    cards.delete(s);
+    notes.delete(s);
+    const to = side2.places.freeTab(sub, sub.tabs.filter(isDraft).map(slotOf));
+    Object.assign(to, side2.draft.draftOf(card.asks));
+    side2.files.loadThumbs(to);
+  });
+  const touched = (s) => {
+    const wait = pending.get(s);
+    if (wait) wait.touched = true;
+  };
+  side2.on("boxed", touched);
+  side2.on("typed", (s) => {
+    touched(s);
+    if (notes.delete(s)) redraw();
+  });
+  side2.on("tab", () => notes.clear());
+  side2.add("ask", {
+    id: "queued",
+    of: (s, _typed, mine) => mine?.quiet && cards.get(s)?.id === mine.quiet ? mine.quiet : void 0
+  });
+  side2.add("holder", {
+    id: "queue",
+    asks: (s) => [cards, pending, edits].flatMap((x) => x.get(s)?.asks ?? [])
+  });
+  side2.add("problem", { id: "asked-already", cures: [] });
+  side2.add("key", {
+    id: "queue",
+    order: 80,
+    take(ev, s) {
+      if (ev.key !== "Enter" || ev.shiftKey || ev.repeat || !s) return false;
+      if (!sendable(s, side2.answerer.answerer(s)) || !stands(s)) return false;
+      ev.preventDefault();
+      submit(s);
+      return true;
+    }
+  });
+  const next = el2(
+    "button",
+    {
+      class: "f-queue-next",
+      type: "button",
+      title: t.queueAskTip,
+      onclick: () => current() && submit(current())
+    },
+    t.queueAsk
+  );
+  const slot = el2("span", { class: "f-queue-slot", hidden: true }, next);
+  side2.add("tool", {
+    id: "queue",
+    order: 85,
+    node: slot,
+    draw(s, a) {
+      const off = !sendable(s, a) || !stands(s);
+      if (slot.hidden !== off) slot.hidden = off;
+      const on2 = pending.has(s);
+      if (next.getAttribute("aria-busy") === "true" !== on2) next.setAttribute("aria-busy", String(on2));
+    }
+  });
+  const node2 = el2("div", { class: "f-queue" });
+  const marksOf = ({ quotes = [], files = [], skills: skills2 = [] }) => [
+    ...skills2.map((x) => `/${x.name}`),
+    ...files.map((x) => x.name),
+    ...quotes.length ? [quotes.length > 1 ? fill(t.queueQuotes, { n: quotes.length }) : t.queueQuote] : []
+  ];
+  function early(s, why) {
+    if (why) say(s, why);
+    side2.composer.input.focus({ preventScroll: true });
+  }
+  function draw(s) {
+    const card = cards.get(s);
+    const note = notes.get(s);
+    const after = busy(s);
+    const free = side2.draft.boxEmpty(s);
+    const about = card && [card.id, card.going, card.refused, after, free];
+    const key = JSON.stringify([s.uid, about, note]);
+    if (node2._key === key) return;
+    const moves = node2._of === s;
+    Object.assign(node2, { _key: key, _of: s });
+    const rows = () => {
+      const marks = card ? marksOf(card.asks) : [];
+      const idle = card?.going;
+      const act = (name, label, run, off, why = "") => side2.kit.textButton(label, () => off ? early(s, why) : run(s), {
+        class: `c-act f-queue-${name}`,
+        ...off ? { "aria-disabled": "true", title: why && t[why] } : {}
+      });
+      return [
+        card && el2(
+          "div",
+          {
+            class: "f-queue-card",
+            role: "group",
+            "aria-label": t.queueLabel,
+            "data-ready": String(!idle && !after)
+          },
+          el2("p", { class: "f-queue-q", title: card.asks.question }, card.asks.question),
+          marks.length > 0 && el2(
+            "div",
+            { class: "f-queue-marks" },
+            marks.map((x) => el2("span", { class: "f-queue-mark", title: x }, x))
+          ),
+          el2(
+            "p",
+            { class: "f-queue-line" },
+            t[idle ? "queueGoing" : card.refused ? "queueRefused" : after ? "queueWaits" : "queueReady"]
+          ),
+          el2(
+            "div",
+            { class: "f-queue-acts" },
+            // WHY: there from the start, so that nothing moves when the answer ends and it can be pressed.
+            act("send", t.queueSend, send, idle || after),
+            act("edit", t.queueEdit, edit, idle || !free, idle ? "" : "queueEditBusy"),
+            act("drop", t.queueDrop, remove, idle)
+          )
+        ),
+        note && el2(
+          "p",
+          { class: "c-note f-queue-note" },
+          note === "long" ? t.errors["too-long"].join(t.fullStop) : t[note]
+        )
+      ];
+    };
+    const change = () => node2.replaceChildren(...rows().filter(Boolean));
+    side2.kit.grow(node2, moves, change, card || note ? null : { empties: true });
+  }
+  side2.add("tray", { id: "queue", order: 20, at: "over", node: node2, draw });
 }
 
 // sidechat/features/tools/steps.js
@@ -16400,7 +16810,8 @@ function createFiles(side2) {
     const used = [...slots.values()].some((o) => {
       const mine = [
         o.sending,
-        ...o === s ? [] : [{ files: o.files }, o.error && side2.draft.stillIn(o, o.error)]
+        ...o === s ? [] : [{ files: o.files }, o.error && side2.draft.stillIn(o, o.error)],
+        ...side2.all("holder").flatMap((k) => k.asks(o))
       ];
       return mine.some((y2) => y2?.files?.some((z2) => z2.id === x.id));
     });
@@ -17435,8 +17846,10 @@ function createPlaces(side2) {
     chats2.delete(id);
     slots.delete(id);
     wait.delete(id);
+    let from = null;
     for (const sub of subjects.values()) {
       if (!sub.tabs.includes(id)) continue;
+      from = sub;
       sub.tabs = sub.tabs.filter((x) => x !== id);
       if (left || !sub.tabs.length) sub.tabs.push(`new${++side2.now.seq}`);
       if (left) {
@@ -17454,6 +17867,7 @@ function createPlaces(side2) {
     }
     remember();
     tellBadge();
+    if (was && from) side2.tell("gone", was, from);
   }
   const chatsOf = (key) => [...chats2.values()].filter((c) => keyOf(c.session) === key).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   let turnTo = 0;
@@ -17784,6 +18198,7 @@ function createProblems(side2) {
     };
     const code2 = err.kind === "any" ? err.code : err.kind;
     return (CURES[code2] ?? side2.get("problem", code2)?.cures ?? CURES.any).flatMap((name) => {
+      if (err.quiet && name === "edit") return [];
       const got = (cure[name] ?? (() => side2.get("cure", name)?.make(s, err)))();
       return got ? [{ name, label: got[0], run: got[1] }] : [];
     });
@@ -17993,9 +18408,25 @@ var PLACES = [
   "act",
   "icon",
   "problem",
-  "cure"
+  "cure",
+  "keeper",
+  "holder"
 ];
-var MOMENTS = ["shown", "hidden", "opened", "loaded", "tab", "typed", "boxed", "sent", "ended", "closed"];
+var MOMENTS = [
+  "shown",
+  "hidden",
+  "opened",
+  "loaded",
+  "tab",
+  "typed",
+  "boxed",
+  "sent",
+  "ended",
+  "closed",
+  "gone",
+  "unsent",
+  "refused"
+];
 function createRegistry() {
   const parts = new Map(PLACES.map((x) => [x, []]));
   const heard = new Map(MOMENTS.map((x) => [x, []]));

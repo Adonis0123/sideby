@@ -14,8 +14,24 @@ const PLACES = [
   'icon',
   'problem',
   'cure',
+  'keeper',
+  'holder',
 ]
-const MOMENTS = ['shown', 'hidden', 'opened', 'loaded', 'tab', 'typed', 'boxed', 'sent', 'ended', 'closed']
+const MOMENTS = [
+  'shown',
+  'hidden',
+  'opened',
+  'loaded',
+  'tab',
+  'typed',
+  'boxed',
+  'sent',
+  'ended',
+  'closed',
+  'gone',
+  'unsent',
+  'refused',
+]
 
 /** WHY: made anew for each view: one page can hold two, and what one adds must not show in the other. */
 export function createRegistry() {

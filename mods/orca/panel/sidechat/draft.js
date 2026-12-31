@@ -67,11 +67,17 @@ export function createDraft(side) {
   /** ADR-0161: nothing is asked while a file of the draft is still on its way. */
   const held = (s) => kinds().some((k) => k.waits?.(s))
   const holderOf = (x) => [...slots.values()].find((s) => s.files.includes(x))
-  /** WHY: a problem still names what the user has taken out since; that is never asked with again. */
-  const stillIn = (s, asks) => ({
-    ...asks,
-    ...Object.fromEntries(kinds().map((k) => [k.id, (k.still ?? asIs)(asks[k.id] ?? [], s)])),
-  })
+  /**
+   * WHY: a problem still names what the user has taken out since; that is never asked with again. ADR-0171: a question
+   * from the card above the box (`quiet`) is as its card shows it: what is taken out of the box is not taken out of it.
+   */
+  const stillIn = (s, asks) =>
+    asks.quiet
+      ? asks
+      : {
+          ...asks,
+          ...Object.fromEntries(kinds().map((k) => [k.id, (k.still ?? asIs)(asks[k.id] ?? [], s)])),
+        }
   const joined = (box, back) => {
     const free = Boolean(back) && !box.draft.trim()
     const out = { draft: free ? back.draft : box.draft }

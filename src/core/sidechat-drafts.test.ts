@@ -134,3 +134,114 @@ it('what the user did last to a draft is what stays, and a question sent from it
     assert.equal((await typed)[0].status, 'rejected')
   })
 })
+
+it('a question kept above the box is beside the box, never in its place, and goes with its chat; no words of another page go for it; the bridge passes it on (ADR-0171)', async () => {
+  await withFakeHome(async (h) => {
+    const rt = await createRuntime({ env: h.env })
+    const dir = join(rt.paths.stateDir, 'sidechat/drafts')
+    const chat = newId()
+    const at = new Date().toISOString()
+    await new SidechatStore(rt.paths.stateDir).update(chat, () => ({
+      id: chat,
+      session: { ...session, accountLabel: 'main', family: 'claude', title: 't' },
+      title: 'q',
+      createdAt: at,
+      updatedAt: at,
+      turns: [],
+      keptRev: 0,
+    }))
+    await writeFile(join(h.home, 'a.txt'), 'a')
+    const [file] = await takeSideFiles(rt, [join(h.home, 'a.txt')])
+    const files = [{ id: file!.id, name: 'a.txt' }]
+    const [one, two, three] = [newId(), newId(), newId()]
+    const waits = (queued: string, question: string, more = {}) =>
+      saveSideDraft(rt, { ...about, chat, next: true, queued, question, ...more })
+    await assert.rejects(saveSideDraft(rt, { ...about, next: true, queued: one, question: 'x' }), {
+      code: 'bad-value',
+    })
+    await assert.rejects(saveSideDraft(rt, { ...about, chat, next: true, question: 'x' }), {
+      code: 'bad-value',
+    })
+    await saveSideDraft(rt, { ...about, chat, question: 'in the box' })
+    assert.deepEqual(await waits(one, 'and then?', { files }), { id: chat, kept: true })
+    const names = [`${chat}.json`, `${chat}.next.json`]
+    assert.deepEqual((await readdir(dir)).sort(), names)
+    assert.equal((await stat(join(dir, names[1]!))).mode & 0o777, 0o600)
+    const kept = async () => [
+      (await sideDraftOf(rt, chat))?.question,
+      (await sideDraftOf(rt, chat, true))?.question,
+    ]
+    assert.deepEqual(await kept(), ['in the box', 'and then?'])
+    // WHY: two pages with the same side chat: the second question is refused, and the first stays as it is.
+    await assert.rejects(waits(two, 'from another page'), { code: 'queue-full' })
+    await waits(two, '')
+    assert.deepEqual(
+      await kept(),
+      ['in the box', 'and then?'],
+      'a page that does not have it removes nothing',
+    )
+    // WHY: the words of a card go back only into a box that is empty or holds the same: another page's words stay.
+    const back = (question: string) =>
+      createOrcaBridgeHandler({ getRuntime: async () => rt }).handle('sidechat.draft', {
+        ...{ ...about, chat, question, yields: true },
+      })
+    assert.deepEqual(await back('and then?'), { id: chat, kept: false })
+    assert.deepEqual(await back('in the box'), { id: chat, kept: true })
+    assert.deepEqual(await kept(), ['in the box', 'and then?'])
+    await saveSideDraft(rt, { ...about, chat, question: '' })
+    assert.deepEqual(await kept(), [undefined, 'and then?'], 'an emptied box leaves it')
+    assert.deepEqual(await back('and then?'), { id: chat, kept: true })
+    // WHY: taken out of a box, on any page, the file stays for the kept question that names it, and goes with nobody.
+    await detachSide(rt, file!.id)
+    assert.equal((await sideDraftOf(rt, chat, true))?.lost, undefined)
+    // WHY: the box a question came from goes in the hold that keeps it, and only while it holds just that question.
+    await waits(one, 'and then?')
+    assert.deepEqual(await kept(), [undefined, 'and then?'])
+    await saveSideDraft(rt, { ...about, chat, question: 'beta' })
+    await waits(one, 'and then?', { files })
+    assert.deepEqual(await kept(), ['beta', 'and then?'])
+    await saveSideDraft(rt, { ...about, chat, question: '' })
+
+    mock.timers.enable({ apis: ['Date'], now: Date.now() + 2 * DAY })
+    try {
+      await attachSide(rt, { data: 'eA==', name: 'x.txt', last: true }).then((x) => detachSide(rt, x.id))
+    } finally {
+      mock.timers.reset()
+    }
+    assert.deepEqual(await readdir(join(rt.paths.stateDir, 'sidechat/files')), [`new.${file!.id}`])
+
+    let asked: { queued?: unknown } = {}
+    const bridge = createOrcaBridgeHandler({
+      getRuntime: async () => rt,
+      askSide: async (_rt, input) => {
+        asked = input
+        throw new Error('enough')
+      },
+    })
+    const said = async (method: string, params: Record<string, unknown>) =>
+      (await bridge.handle(method, params)) as { next?: { question: string }; draft?: object; can?: object }
+    await assert.rejects(said('sidechat.ask', { chat, question: 'and then?', queued: one }), /enough/)
+    assert.equal(asked.queued, one)
+    await said('sidechat.draft', { ...about, chat, next: true, queued: one, question: 'changed' })
+    const shown = (await said('sidechat.show', { chat })) as { next?: { question: string; queued: string } }
+    assert.deepEqual(
+      [shown.next?.question, shown.next?.queued, (shown as { draft?: object }).draft],
+      ['changed', one, undefined],
+      'not kept as the box',
+    )
+    assert.deepEqual((await said('sidechat.list', session)).can, { next: true })
+    assert.equal((await said('sidechat.list', {})).can, undefined)
+    await said('sidechat.draft', { chat, next: true, queued: one, question: '' })
+    assert.deepEqual(await readdir(dir), [])
+
+    await waits(two, 'once more')
+    // WHY: edited and given anew: it takes the place of the one it was edited from, and of no other one.
+    await assert.rejects(waits(three, 'edited', { replaces: one }), { code: 'queue-full' })
+    await waits(three, 'edited', { replaces: two })
+    const now = await sideDraftOf(rt, chat, true)
+    assert.deepEqual([now?.question, now?.queued], ['edited', three])
+    await removeSide(rt, chat)
+    assert.deepEqual(await readdir(dir), [])
+    await assert.rejects(waits(three, 'late'), { code: 'no-chat' })
+  })
+})

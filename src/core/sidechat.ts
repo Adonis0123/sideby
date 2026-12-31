@@ -196,6 +196,11 @@ export interface SideInput {
    * the caller knows of them: one that does not could show neither a step nor a request for a yes.
    */
   tools?: boolean
+  /**
+   * ADR-0171: its user pressed Send on the question kept above the box of `chat`, by the id its page gave it. It is
+   * taken once: what sideby keeps under that id goes with it, and the box's own draft stays.
+   */
+  queued?: string
 }
 
 /** WHY: ADR-0150: whose service an Account is: `api <ref>` with its own key, else its Family; `? <ref>` when it is gone. */
@@ -852,6 +857,8 @@ export async function askSide(
     throw fail('too-many-skills', 'A question takes one skill; leave the others out')
   if (input.draft !== undefined && !isChatId(input.draft))
     throw fail('bad-value', 'A draft is named by the id sideby gave it')
+  if (input.queued !== undefined && (!input.chat || !isChatId(input.queued)))
+    throw fail('bad-value', 'A kept question names its side chat and the id it was kept with')
   if (rt.env[SIDE_RUN_ENV]) throw onlyUser()
   const quotes = given.map((q) => sideQuote(q).text).filter(Boolean)
   checkChoice(input)
@@ -889,6 +896,8 @@ async function beginSide(
   goOn()
   const st = store(rt)
   const before = input.chat ? await getSide(rt, input.chat) : undefined
+  // WHY: ADR-0171: before `busy`, so a request that comes twice hears that its question was asked.
+  onlyOnce(before, input.queued)
   if (before?.turns.at(-1)?.status === 'answering')
     throw fail('busy', 'This side chat is still answering; wait for it, stop it, or start another one')
   const id = before?.session.sessionId ?? input.session
@@ -1004,6 +1013,7 @@ async function beginSide(
     read,
     ...(tools.can ? { tools: true, mode: tools.mode } : {}),
     ...(tools.why ? { toolsWhy: tools.why } : {}),
+    ...(input.queued ? { queued: input.queued } : {}),
     status: 'answering',
     answer: '',
     excerpt: read === 'whole' ? { ...from, entries: 0, leftOut: 0, matched: 0 } : from,
@@ -1015,6 +1025,7 @@ async function beginSide(
   const taken: SideClaim[] = []
   const begin = async (now: SideChat | undefined): Promise<SideChat> => {
     goOn()
+    onlyOnce(now, input.queued)
     if (now?.turns.at(-1)?.status === 'answering')
       throw fail('busy', 'This side chat is still answering; wait for it, stop it, or start another one')
     if (before && !now) throw gone(chatId)
@@ -1064,19 +1075,21 @@ async function beginSide(
   answering.set(chatId, ctrl)
   // WHY: ADR-0165: a partial text saved while the user typed goes too, but not one that is about something newer.
   const inBox = [question, quotes, attached.map((f) => f.id), input.skills?.map((s) => s.name) ?? []]
-  const undrafted = st
-    .takeDraft(
-      { session, ...(before ? { chat: chatId } : {}), ...(input.draft ? { named: input.draft } : {}) },
-      (d) =>
-        (input.draft !== undefined && Date.parse(d.savedAt) <= startedAt) ||
-        isDeepStrictEqual(inBox, [
-          d.question.trim(),
-          (d.quotes ?? []).map((q) => sideQuote(q).text).filter(Boolean),
-          (d.files ?? []).map((f) => f.id),
-          (d.skills ?? []).map((s) => s.name),
-        ]),
-    )
-    .catch(() => {})
+  const undrafted = input.queued
+    ? st.clearDraft(chatId, input.queued).catch(() => {})
+    : st
+        .takeDraft(
+          { session, ...(before ? { chat: chatId } : {}), ...(input.draft ? { named: input.draft } : {}) },
+          (d) =>
+            (input.draft !== undefined && Date.parse(d.savedAt) <= startedAt) ||
+            isDeepStrictEqual(inBox, [
+              d.question.trim(),
+              (d.quotes ?? []).map((q) => sideQuote(q).text).filter(Boolean),
+              (d.files ?? []).map((f) => f.id),
+              (d.skills ?? []).map((s) => s.name),
+            ]),
+        )
+        .catch(() => {})
   const receiver = sameService(account, source)
     ? undefined
     : {
@@ -1751,9 +1764,14 @@ export async function captureSide(rt: Runtime): Promise<{ file: SideFile } | { c
   return file ? { file } : { cancelled: true }
 }
 
-/** ADR-0161: a file that was not sent goes at once when the user takes it out. */
-export const detachSide = (rt: Runtime, id: string): Promise<void> =>
-  new SideFiles(rt.paths.stateDir).drop({ id })
+/**
+ * ADR-0161: a file that was not sent goes at once when the user takes it out. ADR-0171: not while a question kept above
+ * a box names it, or one that cannot be read may; it then goes with the files that nobody names.
+ */
+export async function detachSide(rt: Runtime, id: string): Promise<void> {
+  const kept = await new SideDrafts(rt.paths.stateDir).filesOf(true).catch(() => [id])
+  if (!kept.includes(id)) await new SideFiles(rt.paths.stateDir).drop({ id })
+}
 
 export const MAX_DRAFT = 12_000
 
@@ -1768,12 +1786,22 @@ export interface SideDraft {
   /** ADR-0165: the names of attached files that are not there any more. */
   lost?: string[]
   skills?: { name: string }[]
+  /** ADR-0171: of the question kept above the box, the id its page gave it. */
+  queued?: string
   savedAt: string
 }
 
 export interface SideDraftInput {
   id?: string
   chat?: string
+  /** ADR-0171: the question its user keeps for after the answer, beside the box's draft; needs `chat` and `queued`. */
+  next?: boolean
+  /** ADR-0171: the id its page gave that question. With nothing in it, only the one with this id goes. */
+  queued?: string
+  /** ADR-0171: the id of the one it was edited from, which goes for it in the same hold. */
+  replaces?: string
+  /** ADR-0171: for a box that gets the words of a kept question back: other words that are there stay (`kept: false`). */
+  yields?: boolean
   session?: string
   sessionAccount?: string
   question: string
@@ -1788,7 +1816,8 @@ export async function saveSideDraft(
   input: SideDraftInput,
 ): Promise<{ id?: string; kept: boolean }> {
   const bad = (what: string) => fail('bad-value', `This draft was not kept: ${what}`)
-  const { question, quotes = [], files = [], skills = [], chat } = input
+  const { question, quotes = [], files = [], skills = [], chat, queued, replaces } = input
+  const next = input.next === true
   if (typeof question !== 'string') throw bad('its question is a text')
   if (question.length > MAX_DRAFT)
     throw fail(
@@ -1802,10 +1831,13 @@ export async function saveSideDraft(
   if (!isNames(skills) || skills.length > MAX_SKILLS) throw bad('it names at most one skill')
   if (chat !== undefined && !isChatId(chat)) throw gone(chat)
   if (input.id !== undefined && !isChatId(input.id)) throw bad('its id is not one sideby gave')
+  if (next && (!chat || !isChatId(queued ?? '')))
+    throw bad('a kept question names its side chat and has an id')
+  if (replaces !== undefined && !isChatId(replaces)) throw bad('it replaces a kept question by its id')
   const st = store(rt)
   const given = chat ?? input.id
   if (!question.trim() && !quotes.length && !files.length && !skills.length) {
-    if (given) await st.clearDraft(given)
+    if (given) await st.clearDraft(given, next ? queued : undefined)
     return { ...(given ? { id: given } : {}), kept: false }
   }
   const [account, sessionId] = [input.sessionAccount, input.session]
@@ -1820,9 +1852,16 @@ export async function saveSideDraft(
     ...(files.length ? { files: files.map((f) => ({ id: f.id, name: attachedName(f) })) } : {}),
     ...(skills.length ? { skills: skills.map((s) => ({ name: s.name.slice(0, 200) })) } : {}),
     savedAt: new Date().toISOString(),
+    ...(next ? { queued } : {}),
   }
-  if (!(await st.saveDraft(draft))) throw gone(id)
-  return { id, kept: true }
+  const saved = await st.saveDraft(draft, { next, replaces, yields: input.yields === true })
+  if (saved === 'other' && next)
+    throw fail(
+      'queue-full',
+      'Another question is already kept in this side chat, and there is room for one. Send, edit or remove that one first',
+    )
+  if (!saved) throw gone(id)
+  return { id, kept: saved === true }
 }
 
 async function shownDraft(rt: Runtime, { session: _s, files, ...draft }: StoredDraft): Promise<SideDraft> {
@@ -1849,9 +1888,12 @@ export async function listSideDrafts(
   return Promise.all(all.slice(0, MAX_DRAFTS_PER_SESSION).map((d) => shownDraft(rt, d)))
 }
 
-/** ADR-0165: what waits in the box of this side chat; one that cannot be read must not hide the chat. */
-export async function sideDraftOf(rt: Runtime, chat: string): Promise<SideDraft | undefined> {
-  const draft = await new SideDrafts(rt.paths.stateDir).shown(chat).catch(() => undefined)
+/**
+ * ADR-0165: what waits in the box of this side chat; one that cannot be read must not hide the chat. ADR-0171: `next`:
+ * the question kept above the box. Whoever shows it sends it only when its user presses for that.
+ */
+export async function sideDraftOf(rt: Runtime, chat: string, next = false): Promise<SideDraft | undefined> {
+  const draft = await new SideDrafts(rt.paths.stateDir).shown(chat, next).catch(() => undefined)
   return draft && shownDraft(rt, draft)
 }
 
@@ -1866,6 +1908,15 @@ const wholeFailed = (title: string, what: string, turn: SideTurn): NonNullable<S
 
 const gone = (id: string) =>
   fail('no-chat', `There is no side chat ${id}; run \`sideby sidechat list\` to see the ones kept`)
+
+/** ADR-0171: an id that a turn of the side chat carries is spent, whichever page sends it, however often. */
+function onlyOnce(chat: SideChat | undefined, queued?: string): void {
+  if (queued && chat?.turns.some((t) => t.queued === queued))
+    throw fail(
+      'asked-already',
+      `This question was asked already, here or from another page; look at it with \`sideby sidechat show ${chat.id}\``,
+    )
+}
 
 export async function getSide(rt: Runtime, id: string): Promise<SideChat> {
   const chat = isChatId(id) ? await store(rt).get(id) : undefined

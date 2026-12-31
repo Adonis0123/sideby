@@ -137,11 +137,12 @@ export function createFiles(side) {
     s.fileError = null
     if (!x.id || x.busy) return
     s.out = [...(s.out ?? []), x.id]
-    // WHY: a question asked again in a new tab stands in both with the same files.
+    // WHY: a question asked again in a new tab stands in both with the same files, and one kept above the box has its own.
     const used = [...slots.values()].some((o) => {
       const mine = [
         o.sending,
         ...(o === s ? [] : [{ files: o.files }, o.error && side.draft.stillIn(o, o.error)]),
+        ...side.all('holder').flatMap((k) => k.asks(o)),
       ]
       return mine.some((y) => y?.files?.some((z) => z.id === x.id))
     })

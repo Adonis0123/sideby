@@ -104,8 +104,10 @@ export function createPlaces(side) {
     chats.delete(id)
     slots.delete(id)
     wait.delete(id)
+    let from = null
     for (const sub of subjects.values()) {
       if (!sub.tabs.includes(id)) continue
+      from = sub
       sub.tabs = sub.tabs.filter((x) => x !== id)
       if (left || !sub.tabs.length) sub.tabs.push(`new${++side.now.seq}`)
       if (left) {
@@ -123,6 +125,8 @@ export function createPlaces(side) {
     }
     remember()
     tellBadge()
+    // WHY: after the tabs are as they will be, so what a listener still adds comes last and never in front.
+    if (was && from) side.tell('gone', was, from)
   }
   const chatsOf = (key) =>
     [...chats.values()]

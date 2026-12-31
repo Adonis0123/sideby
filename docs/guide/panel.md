@@ -81,6 +81,7 @@ While a session works, you can ask about it without interrupting it. **Side chat
 In the **Orca plugin** (not yet in this panel), Side chat works like Orca's own Chat:
 
 - **Skills and files while you type**: `/` lists the skills of the session you ask about, `@` the files of its folder. A skill says how to answer this one question; choosing one gives the answer no further permission. What you typed and did not send is still there after a restart.
+- **Write the next question while it answers**: type it and press Enter, or **Ask next** beside Stop. It is saved above the box, also over a restart, and the box is free again. When the answer is done, press **Send** on it; it is never sent by itself. One question can be saved at a time; **Edit** puts it back in the box and **Remove** drops it.
 - **Change who answers**: another account can bring another model or thinking level with it. A line above the box then says what is used now and what it was.
 - **Find**: the magnifier beside the clock, or Cmd+F (Ctrl+F on Windows and Linux) while you are in Side chat, searches the questions and answers on screen. Enter goes to the next match, Shift+Enter to the one before, Esc closes it.
 - **Close the side chat in front**: Shift+Cmd+W (Ctrl+Shift+W on Windows and Linux) while you are in Side chat does what the × on its tab does, and the side chat is kept. Cmd+W stays Orca's own key and closes the Orca tab.

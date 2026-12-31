@@ -38,15 +38,19 @@ export function createAsking(side) {
       if (!s.draft.trim()) s.draft = asks.question
       return send(s.id, side.draft.inBox(s), only)
     }
-    return send(s.id, side.draft.stillIn(s, asks), only)
+    return send(s.id, side.draft.stillIn(s, asks), only, asks.quiet ?? false)
   }
-  /** ADR-0150: every question goes through here: typed, an example, asked again, a follow-up, to another account. */
-  async function send(id, asks, only = null) {
+  /**
+   * ADR-0150: every question goes through here: typed, an example, asked again, a follow-up, to another account.
+   * ADR-0171: `quiet`: the one from the card above the box, by its id. What stands in the box is another question, so
+   * the box is left alone; refused, this one never comes back into it. What happens to it is told with that id (`sent`, `unsent`, `refused`), so only its own card is touched.
+   */
+  async function send(id, asks, only = null, quiet = false) {
     const s = slotOf(id)
     const question = asks.question.trim()
     const items = side.draft.itemsOf(asks)
     const sub = [...subjects.values()].find((x) => x.tabs.includes(id))
-    if (!question || !sub || s.sending || answering(id) || side.draft.held(s)) return
+    if (!question || !sub || s.sending || answering(id) || (!quiet && side.draft.held(s))) return
     const { session } = sub
     // WHY: this is the account the user sees when they send, so it is the one the request is made for.
     const shown = side.answerer.answerer(s, session, only)
@@ -57,6 +61,7 @@ export function createAsking(side) {
       askedAt: new Date().toISOString(),
       asked: false,
       ...side.answerer.sayWho(who),
+      ...(quiet ? { quiet } : {}),
     }
     s.sending = mine
     s.error = null
@@ -65,12 +70,12 @@ export function createAsking(side) {
     s.gap = false
     s.stopFailed = ''
     s.stick = true
-    if (side.draft.sameAsk(side.draft.inBox(s), mine)) {
+    if (!quiet && side.draft.sameAsk(side.draft.inBox(s), mine)) {
       mine.typed = side.draft.take(s)
     }
     // WHY: before anything is waited for: what is stored about the box can change once it is empty.
     const more = side.all('ask').flatMap((x) => {
-      const value = x.of(s, Boolean(mine.typed))
+      const value = x.of(s, Boolean(mine.typed), mine)
       return value === undefined ? [] : [[x.id, value]]
     })
     side.menus.closePop()
@@ -169,28 +174,33 @@ export function createAsking(side) {
     if (got.chat.questions > side.sync.countOf(chats.get(s.id))) void side.sync.load(s.id)
     else if (side.sync.early.has(s.id) || side.sync.owed.has(s.id)) side.sync.catchUp(s.id)
     side.shell.draw()
-    side.tell('sent', s, got.turn)
+    side.tell('sent', s, got.turn, mine.quiet)
     if (s.stopWanted) void stopChat(s, got.turn.id)
     void side.answerer.readAnswerers(session)
   }
   /** ADR-0150: the question goes back where it was typed; nothing was asked. */
   function unsend(s) {
+    const { quiet } = s.sending
     const back = s.sending.typed ?? side.draft.draftOf(s.sending)
     s.sending = null
     s.stopping = ''
     s.stopWanted = false
-    const free = !s.draft.trim()
+    const free = !quiet && !s.draft.trim()
     if (free) Object.assign(s, side.draft.joined(s, back), { full: false })
+    side.tell('unsent', s, quiet)
     side.shell.draw()
     return free
   }
   function refused(s, got) {
-    const { question, account, accountLabel } = s.sending
+    const { question, account, accountLabel, quiet } = s.sending
     const items = side.draft.itemsOf(s.sending)
     const back = unsend(s)
     if (FIX[got.code] && slots.get(s.id) === s) side.now.trouble = got.code
     const { code, error: message, command, was, choice } = got
     s.error = { code, message, command, was, choice, question, ...items, account, accountLabel, back }
+    // WHY: ADR-0171: asked again from its card, it goes the same way.
+    if (quiet) s.error.quiet = quiet
+    side.tell('refused', s, s.error)
     side.shell.draw()
   }
 

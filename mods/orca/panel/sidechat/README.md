@@ -29,7 +29,7 @@ Keep state inside the function, never at module level: one page can hold two vie
 | Place | What it is | Part |
 | --- | --- | --- |
 | `item` | a kind of thing a question carries beside its words, as `s[id]`, a list | below |
-| `ask` | a field of the request beside the words and the items | `{ id, order, of(s, typed) }`; `id` is the field, and `undefined` sends none. Asked once, when the question is taken from the user; `typed` is true when it is what stood in the box |
+| `ask` | a field of the request beside the words and the items | `{ id, order, of(s, typed, mine) }`; `id` is the field, and `undefined` sends none. Asked once, when the question is taken from the user; `typed` is true when it is what stood in the box, `mine` is the question on its way (`mine.quiet`: the id of the one from the card above the box, see `features/queue/`) |
 | `tray` | a box above the question field | `{ id, order, at: 'over' \| 'box', node, draw(s, a) }`; `over` is above the frame of the box, `box` (as when left out) in it. `side.kit.fillBox(node, s, about, rows)` redraws and moves it only when `about` changed |
 | `tool` | a control beside Send, or in the line under the box | `{ id, order, at: 'box' \| 'under', node, draw?(s, a) }` |
 | `key` | a key pressed in the question field | `{ id, order, take(ev, s) }`; the first to return `true` has it. Not asked while an input method is composing. Enter sends at 90 |
@@ -42,6 +42,8 @@ Keep state inside the function, never at module level: one page can hold two vie
 | `icon` | a shape for `side.kit.icon(id)` | `{ id, path }`, 24 by 24, drawn as a line |
 | `problem` | what can be done about an error code; its words are `errors.<code>` in `text.js` | `{ id: code, cures: [names, the best first] }` |
 | `cure` | a button of a problem | `{ id: name, make(s, err), asks? }`; `make` returns `[label, run]`, or nothing when it cannot help now. `asks`: it asks again, so it waits for files on their way |
+| `keeper` | who keeps what a box holds, for words that move between the box and the card above it (`features/queue/`) | `{ id, leave(s), now(s), give(s), gave(s, ok) }`. `leave`: the empty box is about to be filled again. `now`: words of a card stand in it; resolves to true only when sideby answered that it keeps them and the box still holds the same, so only then may their other copy go. `give`: what the box holds is about to be given to be kept above it. `gave`: whether sideby took it |
+| `holder` | questions beside the box that still name their files | `{ id, asks(s) }`, a list; a file one of them names is not deleted when it is taken out of the box |
 
 | Moment | Said with | When |
 | --- | --- | --- |
@@ -51,9 +53,12 @@ Keep state inside the function, never at module level: one page can hold two vie
 | `tab` | `s` | another side chat is on screen |
 | `typed` | `s` | the user changed the question field |
 | `boxed` | `s` | what is in the box of `s` is not what it was, in words or items, whoever changed it, whichever tab is in front, and also while the Side chat is not on screen. A question being sent leaves the box empty: `s.sending` is set then, and what was in it comes back if sideby refuses it. What a listener of `opened` or `loaded` puts in is not said |
-| `sent` | `s, turn` | sideby took the question |
+| `sent` | `s, turn, quiet` | sideby took the question; `quiet` is the id of the one from the card above the box, when it was that |
+| `unsent` | `s, quiet` | a question on its way was taken back or refused, and `s.sending` is empty again; said at once, before anything else is read |
+| `refused` | `s, error` | sideby refused a question; `error` is what the problem card shows (`error.quiet`: the id of the one from the card) |
 | `closed` | `s` | the user closed a side chat that was not asked yet; its box is gone |
 | `ended` | `chat, turn` | an answer ended, however it did; `turn` is undefined for a chat that was never opened here |
+| `gone` | `s, sub` | the side chat of `s` was removed, here or elsewhere, and its tab is closed; `sub` is the session it was about. What stood in its box has moved by then (`side.draft.homeOf(s)`) |
 
 ### `item`
 
@@ -75,7 +80,7 @@ Keep state inside the function, never at module level: one page can hold two vie
 
 - `side.composer.box.caret()` is `{ from, to }`, the same twice with nothing selected. `side.composer.box.replace(from, to, text)` writes in the question field as the user would, so Undo takes it back, and `s.draft`, `typed` and `boxed` follow by themselves. `side.composer.input` is the field.
 - `side.files.addPath(s, path)` adds a file of the session's project by its path as `files` lists it, with the limit, the chip and the words of an uploaded one. It answers whether the file is there in the end. `side.files.loadThumbs(s)` reads the small pictures of files that came back with a kept draft.
-- `side.draft.inBox(s)` is what stands in the box and `side.draft.wireOf(…)` its items as a request says them. `side.draft.draftOf({ question, quotes, files, … })` is the way back: `Object.assign(s, …)`, only while `side.draft.untouched(s)`, and only for `opened` and `loaded`.
+- `side.draft.inBox(s)` is what stands in the box and `side.draft.wireOf(…)` its items as a request says them. `side.draft.draftOf({ question, quotes, files, … })` is the way back: `Object.assign(s, …)`, only while `side.draft.untouched(s)`, and only for `opened` and `loaded`, or when the user pressed for it with an empty box (Edit on the card above the box, `features/queue/`).
 - `side.places.freeTab(sub)` is an empty side chat of that session, a new tab when there is none; a second argument lists those not to use. `side.places.aboutOf(s)` is `{ session, sessionAccount }` for a request. `side.draft.homeOf(s)` is where the box of `s` is now, since a removed side chat's words move to another tab; `null` once it is gone.
 
 ### Steps and requests (ADR-0163)

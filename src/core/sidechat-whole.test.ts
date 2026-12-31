@@ -31,10 +31,11 @@ import {
   type SideInput,
   saveSideDraft,
   sideAccounts,
+  sideDraftOf,
   stopSide,
 } from './sidechat.ts'
 import { SideRunProcesses } from './sidechat-end.ts'
-import { SidechatStore } from './sidechat-store.ts'
+import { newId, SidechatStore } from './sidechat-store.ts'
 
 const SID = '11111111-2222-4333-8444-555555555555'
 const RECORD = `.claude/projects/-work-demo/${SID}.jsonl`
@@ -1434,4 +1435,51 @@ it('what an answer with tools started ends with it, also when sideby itself is k
   p.kill('SIGKILL')
   for (let i = 0; i < 400 && alive().length; i++) await new Promise((r) => setTimeout(r, 50))
   assert.deepEqual(alive(), [])
+})
+
+it('a question kept above the box is asked once by its id, as any other question asked at that moment, and the box stays (ADR-0171)', async () => {
+  await withFakeHome(async (h) => {
+    const t = await withTools(h, 'bypassPermissions')
+    const ok = () => t.tell(starts('m'), says('ok'), ends(50_000))
+    const mode = (now: string) => appendFile(join(h.home, RECORD), moded(now))
+    const first = await t.go()
+    const chat = first.chat.id
+    const dir = join(t.rt.paths.stateDir, 'sidechat')
+    const [one, two] = [newId(), newId()]
+    const keeps = (queued: string, question: string, next = true) =>
+      saveSideDraft(t.rt, {
+        ...{ session: SID, sessionAccount: 'claude:main', chat, question },
+        ...(next ? { next, queued } : {}),
+      })
+    const sends = (queued: string, question: string) => t.start({ chat, question, queued })
+    await keeps(one, 'and then?')
+    await assert.rejects(sends(one, 'and then?'), { code: 'busy' }, 'the answer is still written')
+    await assert.rejects(t.start({ question: 'q', queued: one }), { code: 'bad-value' })
+    ok()
+    await first.done
+    assert.equal(t.runs.length, 1, 'the end of the answer asks nothing')
+
+    // WHY: the session is stricter by the time its user presses Send, and that is what counts.
+    await mode('plan')
+    await keeps('', 'and then?', false)
+    // WHY: two pages with the same card, or one request that arrives twice.
+    const both = await Promise.allSettled([1, 2].map(() => sends(one, 'and then?')))
+    const taken = both.flatMap((x) => (x.status === 'fulfilled' ? [x.value] : []))
+    assert.equal(taken.length, 1)
+    await t.until(() => t.runs.length > 1)
+    const second = taken[0]!
+    assert.deepEqual([t.runs.length, t.of('--permission-mode'), second.turn.queued], [2, 'plan', one])
+    const kept = async () => [
+      (await sideDraftOf(t.rt, chat))?.question,
+      (await sideDraftOf(t.rt, chat, true))?.question,
+    ]
+    assert.deepEqual(await kept(), ['and then?', undefined], 'the same words in the box are another question')
+    ok()
+    await second.done
+    await keeps(two, 'something else')
+    const before = await snapshot(dir)
+    await assert.rejects(sends(one, 'and then?'), { code: 'asked-already' }, 'a page that still shows it')
+    assert.deepEqual([diffSnapshots(before, await snapshot(dir)), t.runs.length], [[], 2])
+    assert.deepEqual(await kept(), ['and then?', 'something else'])
+  })
 })

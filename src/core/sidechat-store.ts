@@ -27,6 +27,8 @@
 //    `drafts/<id>.lock`, and a chat's only while that chat is there, looked at in the same hold; `remove` takes it once
 //    the chat's file is gone, so none is left behind. That lock may be taken inside a chat's, never the other way round.
 //    One that cannot be read is an error, nothing is written over it, and files still waiting to be sent stay.
+//    ADR-0171: `drafts/<id>.next.json` is the question its user keeps for after the answer, under the same lock and with
+//    the same rules. Nothing that finds one sends it.
 import { randomBytes } from 'node:crypto'
 import { lstat, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -35,7 +37,7 @@ import { UserError } from './errors.ts'
 import { ownedFolder, readRegularFile, writeFileAtomic } from './fs-safe.ts'
 import { isPlainObject } from './leaf-util.ts'
 import { processAlive, takeFileLock } from './lock.ts'
-import { SideDrafts, type StoredDraft, unreadable } from './sidechat-drafts.ts'
+import { SideDrafts, type StoredDraft, sameWords, unreadable } from './sidechat-drafts.ts'
 import { type SideFile, SideFiles } from './sidechat-files.ts'
 
 export type SideTurnStatus = 'answering' | 'done' | 'stopped' | 'failed'
@@ -136,6 +138,8 @@ export interface SideTurn {
   stepsLeftOut?: number
   /** ADR-0163: only while it is answering and waits for the user; never in the chat's own file. */
   ask?: SideAsk
+  /** ADR-0171: the question kept above the box that this turn was asked from, by the id its page gave it. */
+  queued?: string
   error?: {
     code: string
     message: string
@@ -309,6 +313,7 @@ const isTurn = (v: unknown): v is SideTurn =>
     toolsWhy: (x) => optional(x, text),
     steps: (x) => optional(x, isSteps),
     stepsLeftOut: (x) => optional(x, count),
+    queued: (x) => optional(x, isChatId as (v: unknown) => boolean),
     excerpt: (x) =>
       optional(x, (e) =>
         shape(e, {
@@ -810,6 +815,7 @@ export class SidechatStore {
       await this.dropPrompts(id)
       await new SideFiles(this.stateDir).drop({ chat: id })
       await this.dropDraft(id).catch(() => {})
+      await this.dropDraft(id, undefined, true).catch(() => {})
       return chat
     })
   }
@@ -899,31 +905,57 @@ export class SidechatStore {
     return Boolean(dir) && exists(join(dir!, `${id}.json`))
   }
 
-  private async dropDraft(id: string, when: (drafts: SideDrafts) => Promise<boolean> = async () => true) {
+  private async dropDraft(
+    id: string,
+    when: (drafts: SideDrafts) => Promise<boolean> = async () => true,
+    next = false,
+  ) {
     // WHY: a look first: who removes a chat that never had a draft leaves no folder behind.
-    if ((await new SideDrafts(this.stateDir).changed(id)) === undefined) return
+    if ((await new SideDrafts(this.stateDir).changed(id, next)) === undefined) return
     await this.draftLocked(id, async (drafts) => {
-      if (await when(drafts)) await drafts.drop(id)
+      if (await when(drafts)) await drafts.drop(id, next)
     })
   }
 
-  /** ADR-0165: false when its chat is gone, and then nothing is written. */
-  async saveDraft(draft: StoredDraft): Promise<boolean> {
+  /**
+   * ADR-0165: false when its chat is gone, and then nothing is written. ADR-0171: `other` when other words are there that
+   * stay, and then nothing is written either. `yields`: a box given back the words of a kept question takes the place
+   * of the same words only. `next`: the question kept above the box; one is kept at a time, and `replaces` is the id of
+   * the one it was edited from. A box that holds the same words is where it came from, and is given up in the same hold.
+   */
+  async saveDraft(
+    draft: StoredDraft,
+    { next = false, replaces, yields }: { next?: boolean; replaces?: string; yields?: boolean } = {},
+  ): Promise<boolean | 'other'> {
     const saved = await this.draftLocked(draft.id, async (drafts) => {
       if (draft.chat && !(await this.chatThere(draft.id))) return undefined
-      const first = !(await drafts.get(draft.id))
-      await drafts.put(draft)
-      return { first }
+      const now = await drafts.get(draft.id, next)
+      if (
+        now &&
+        (next ? now.queued !== draft.queued && now.queued !== replaces : yields && !sameWords(now, draft))
+      )
+        return 'other' as const
+      await drafts.put(draft, next)
+      const box = next && (await drafts.get(draft.id).catch(() => undefined))
+      if (box && sameWords(box, draft)) await drafts.drop(draft.id)
+      return { first: !now }
     })
+    if (saved === 'other') return saved
     if (saved?.first) await this.sweepDrafts(draft.session).catch(() => {})
     return Boolean(saved)
   }
 
-  clearDraft(id: string): Promise<void> {
-    return this.dropDraft(id, async (drafts) => {
-      await drafts.get(id)
-      return true
-    })
+  /** ADR-0171: `next`: the question kept above the box, only while it is the one with this id. */
+  clearDraft(id: string, next?: string): Promise<void> {
+    const which = next !== undefined
+    return this.dropDraft(
+      id,
+      async (drafts) => {
+        const now = await drafts.get(id, which)
+        return !which || now?.queued === next
+      },
+      which,
+    )
   }
 
   /**
@@ -951,9 +983,12 @@ export class SidechatStore {
     await drafts.dropLeft()
     for (const { id, at } of await drafts.over(session))
       await this.dropDraft(id, async (d) => (await d.changed(id)) === at).catch(() => {})
+    for (const { id, at } of await drafts.overNext())
+      await this.dropDraft(id, async (d) => (await d.changed(id, true)) === at, true).catch(() => {})
     for (const id of await drafts.ofChats())
       if (!(await this.chatThere(id)))
-        await this.dropDraft(id, async () => !(await this.chatThere(id))).catch(() => {})
+        for (const next of [false, true])
+          await this.dropDraft(id, async () => !(await this.chatThere(id)), next).catch(() => {})
   }
 
   private async prefsFile(create: boolean): Promise<string | null> {

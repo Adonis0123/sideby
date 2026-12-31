@@ -1319,6 +1319,11 @@ const SideTurnJson = Type.Object({
       ),
     }),
   ),
+  queued: Type.Optional(
+    Type.String({
+      description: 'Asked from a question kept above the box in the Orca panel: the id it had there.',
+    }),
+  ),
 })
 const SideTakenJson = Type.Object({
   at: Str,

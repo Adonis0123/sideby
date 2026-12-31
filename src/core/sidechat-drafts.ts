@@ -2,6 +2,7 @@
 // `sidechat-store.ts`, which holds the lock for every write and removal here.
 import { readdir, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { UserError } from './errors.ts'
 import { ownedFolder, readRegularFile, writeFileAtomic } from './fs-safe.ts'
 import { isPlainObject } from './leaf-util.ts'
@@ -15,6 +16,8 @@ export interface StoredDraft {
   files?: { id: string; name: string }[]
   skills?: { name: string }[]
   savedAt: string
+  /** ADR-0171: only of the question kept above the box: the id its page gave it. */
+  queued?: string
 }
 
 export const MAX_DRAFTS_PER_SESSION = 5
@@ -23,7 +26,10 @@ const DRAFT_MS = 30 * 24 * 60 * 60_000
 const LEFT_MS = 24 * 60 * 60_000
 const MAX_BYTES = 1024 * 1024
 const OWN = /^([a-f0-9]{16})\.json$/
-const TEMP = /^\.[a-f0-9]{16}\.json\.sideby-[a-f0-9]{12}\.tmp$/
+const NEXT = /^([a-f0-9]{16})\.next\.json$/
+const TEMP = /^\.[a-f0-9]{16}(?:\.next)?\.json\.sideby-[a-f0-9]{12}\.tmp$/
+/** ADR-0171: `next`: the question kept above the box, in a file of its own beside the box's draft. */
+const nameOf = (id: string, next = false) => `${id}${next ? '.next' : ''}.json`
 
 const tooOld = (at: number) => Date.now() - at > DRAFT_MS
 
@@ -47,7 +53,15 @@ const isDraft = (v: unknown, id: string): v is StoredDraft =>
   !Number.isNaN(Date.parse(v.savedAt)) &&
   each(v.quotes, text) &&
   each(v.files, (x) => has(x, 'id', 'name')) &&
-  each(v.skills, (x) => has(x, 'name'))
+  each(v.skills, (x) => has(x, 'name')) &&
+  (v.queued === undefined || text(v.queued))
+
+/** Whether two drafts hold the same, whenever and by whichever page they were saved. */
+export const sameWords = (a: StoredDraft, b: StoredDraft): boolean =>
+  isDeepStrictEqual(
+    [a.question, a.quotes ?? [], a.files ?? [], a.skills ?? []],
+    [b.question, b.quotes ?? [], b.files ?? [], b.skills ?? []],
+  )
 
 export class SideDrafts {
   readonly stateDir: string
@@ -59,15 +73,15 @@ export class SideDrafts {
     return ownedFolder(this.stateDir, ['sidechat', 'drafts'], { create, private: create })
   }
 
-  private async ids(): Promise<string[]> {
+  private async ids(next = false): Promise<string[]> {
     const dir = await this.folder(false)
-    return dir ? (await readdir(dir)).flatMap((n) => OWN.exec(n)?.[1] ?? []) : []
+    return dir ? (await readdir(dir)).flatMap((n) => (next ? NEXT : OWN).exec(n)?.[1] ?? []) : []
   }
 
-  async get(id: string): Promise<StoredDraft | undefined> {
+  async get(id: string, next = false): Promise<StoredDraft | undefined> {
     const dir = await this.folder(false)
     if (!dir) return undefined
-    const r = await readRegularFile(join(dir, `${id}.json`), {
+    const r = await readRegularFile(join(dir, nameOf(id, next)), {
       maxBytes: MAX_BYTES,
       checkOwner: true,
       encoding: 'utf8',
@@ -80,24 +94,24 @@ export class SideDrafts {
     try {
       v = JSON.parse(r.data)
     } catch {}
-    if (!isDraft(v, id)) throw unreadable('unexpected content')
+    if (!isDraft(v, id) || (next && (v.chat !== id || !v.queued))) throw unreadable('unexpected content')
     return v
   }
 
-  async put(draft: StoredDraft): Promise<void> {
+  async put(draft: StoredDraft, next = false): Promise<void> {
     const dir = (await this.folder(true))!
-    await writeFileAtomic(join(dir, `${draft.id}.json`), JSON.stringify(draft), 0o600)
+    await writeFileAtomic(join(dir, nameOf(draft.id, next)), JSON.stringify(draft), 0o600)
   }
 
-  async drop(id: string): Promise<void> {
+  async drop(id: string, next = false): Promise<void> {
     const dir = await this.folder(false)
-    if (dir) await rm(join(dir, `${id}.json`), { force: true })
+    if (dir) await rm(join(dir, nameOf(id, next)), { force: true })
   }
 
   /** ADR-0165: as `get`, for who shows it: one over its age is not shown, whether or not a sweep came by. */
-  async shown(id: string): Promise<StoredDraft | undefined> {
-    const at = await this.changed(id)
-    return at === undefined || tooOld(at) ? undefined : this.get(id)
+  async shown(id: string, next = false): Promise<StoredDraft | undefined> {
+    const at = await this.changed(id, next)
+    return at === undefined || tooOld(at) ? undefined : this.get(id, next)
   }
 
   /** ADR-0165: those of side chats not asked yet, the last changed first; one that cannot be read hides no other. */
@@ -113,8 +127,14 @@ export class SideDrafts {
 
   /** WHY: throws when one draft cannot be read: it may name a file that then must stay. */
   async files(): Promise<Set<string>> {
-    const all = await Promise.all((await this.ids()).map((id) => this.get(id)))
-    return new Set(all.flatMap((d) => d?.files ?? []).map((f) => f.id))
+    const [boxes, next] = await Promise.all([this.filesOf(false), this.filesOf(true)])
+    return new Set([...boxes, ...next])
+  }
+
+  /** ADR-0171: `next`: of the questions kept above a box; else of the boxes. */
+  async filesOf(next: boolean): Promise<string[]> {
+    const all = await Promise.all((await this.ids(next)).map((id) => this.get(id, next)))
+    return all.flatMap((d) => d?.files ?? []).map((f) => f.id)
   }
 
   /**
@@ -134,9 +154,17 @@ export class SideDrafts {
     return newest.filter((x, i) => i >= MAX_DRAFTS || tooOld(x.at) || extra.has(x.id))
   }
 
-  async changed(id: string): Promise<number | undefined> {
+  async changed(id: string, next = false): Promise<number | undefined> {
     const dir = await this.folder(false)
-    return dir ? (await stat(join(dir, `${id}.json`)).catch(() => undefined))?.mtimeMs : undefined
+    return dir ? (await stat(join(dir, nameOf(id, next))).catch(() => undefined))?.mtimeMs : undefined
+  }
+
+  /** ADR-0171: kept questions over their age, by the time their file had when that was judged. */
+  async overNext(): Promise<{ id: string; at: number }[]> {
+    const all = await Promise.all(
+      (await this.ids(true)).map(async (id) => ({ id, at: (await this.changed(id, true)) ?? Number.NaN })),
+    )
+    return all.filter((x) => tooOld(x.at))
   }
 
   /** WHY: a write cut off by a crash leaves its temporary file, with the user's words in it. */
@@ -149,9 +177,9 @@ export class SideDrafts {
     }
   }
 
-  /** ADR-0165: the ids of drafts that belong to a side chat. */
+  /** ADR-0165: the ids of drafts that belong to a side chat. ADR-0171: a kept question always does, by its name. */
   async ofChats(): Promise<string[]> {
     const all = await Promise.all((await this.ids()).map((id) => this.get(id).catch(() => undefined)))
-    return all.flatMap((d) => (d?.chat ? [d.id] : []))
+    return [...new Set([...all.flatMap((d) => (d?.chat ? [d.id] : [])), ...(await this.ids(true))])]
   }
 }
