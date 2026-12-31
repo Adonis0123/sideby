@@ -54,7 +54,7 @@ export function frontOf(snap, terminals) {
   // WHY: a status that names no agent is one that has ended; no status at all leaves it to sideby's own listing.
   const agent = tab.agentStatus ? (tab.agentStatus.agentType ?? '') : undefined
   const state = tab.agentStatus?.state
-  // WHY: Orca keeps naming the Host's own session here after its program has ended and `agentType` is gone.
+  // WHY: Orca keeps naming the Host's own session here after its program has ended, also once `agentType` is gone.
   const own = tab.agentStatus?.providerSession?.id
   const last = typeof own === 'string' && own ? { last: own } : {}
   // WHY: `pane` says whose Chat this is; nothing is typed there.

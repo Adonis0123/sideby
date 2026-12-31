@@ -266,6 +266,7 @@ test('a Chat in front is a session that runs there, of the AI Orca names', async
     await worker.deactivate()
     const side = await mount({ sessions, tab })
     side.now(later)
+    await worker.request('sessions.refresh')
     const [first, again] = [await side.whole(), await side.soon()]
     assert.deepEqual(first.session, again.session, 'the quick answer names the same one')
     assert.equal(first.unsure, again.unsure)
@@ -286,7 +287,7 @@ test('a Chat in front is a session that runs there, of the AI Orca names', async
   const other = session('p', 'pi', { orcaTerminal: 'term_a' })
   assert.deepEqual(await ended([over], was('host-id')), ['host-id', 'Cart', undefined])
   assert.deepEqual(await ended([over], was('other')), [undefined, undefined, undefined])
-  assert.deepEqual(await ended([over, other], was('host-id')), unsure, 'another AI runs there now')
+  assert.deepEqual(await ended([over, other], was('host-id'), [other]), unsure, 'another AI runs there now')
   assert.deepEqual(await ended([over], {}), [undefined, undefined, undefined], 'a plain terminal')
   assert.deepEqual(await ended([idle], { type: 'editor' }), [undefined, undefined, undefined])
 })
