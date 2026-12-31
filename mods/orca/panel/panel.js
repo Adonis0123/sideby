@@ -991,7 +991,7 @@ var text_default9 = {
     queueAsk: "Ask next",
     queueAskTip: "Save this question, then press Send after this answer",
     queueLabel: "Your next question",
-    queueWaits: "You can send it after this answer",
+    queueWaits: "Saved. Send it after this answer",
     queueReady: "Not sent yet. Press Send",
     queueGoing: "Sending…",
     queueRefused: "Not sent. See the reason above",
@@ -999,7 +999,7 @@ var text_default9 = {
     queueEdit: "Edit",
     queueDrop: "Remove",
     queueEditBusy: "Send or clear your text first",
-    queueOne: "Only one question can be saved. Edit or remove it first.",
+    queueOne: "Only one question can be saved. Send it after this answer, or remove it.",
     queueFull: "This side chat already has a saved question. Send, edit or remove it first.",
     queueUnkept: "sideby could not save this question. It is still in the box. Try again in a moment.",
     queueQuote: "1 quote",
@@ -1021,7 +1021,7 @@ var text_default9 = {
     queueAsk: "接着问",
     queueAskTip: "先留着问题，回答结束后点「发送」",
     queueLabel: "你的下一个问题",
-    queueWaits: "这个回答结束后可以发送",
+    queueWaits: "已留好，回答结束后可以发送",
     queueReady: "还没发出，请点「发送」",
     queueGoing: "正在发送…",
     queueRefused: "没有发出，原因见上方",
@@ -1029,7 +1029,7 @@ var text_default9 = {
     queueEdit: "编辑",
     queueDrop: "删除",
     queueEditBusy: "先发出或清空输入框里的内容",
-    queueOne: "这里只能留一个问题，请先点「编辑」或「删除」。",
+    queueOne: "这里只能留一个问题。等回答结束后发送它，或点「删除」。",
     queueFull: "这个侧聊里已留着另一个问题，请先发送、编辑或删除它。",
     queueUnkept: "sideby 没能保存这个问题，内容还在输入框里。请稍后再试。",
     queueQuote: "1 段引用",
@@ -16240,6 +16240,10 @@ function queue(side2) {
     ...files.map((x) => x.name),
     ...quotes.length ? [quotes.length > 1 ? fill(t.queueQuotes, { n: quotes.length }) : t.queueQuote] : []
   ];
+  function early(s, why) {
+    if (why) say(s, why);
+    side2.composer.input.focus({ preventScroll: true });
+  }
   function draw(s) {
     const card = cards.get(s);
     const note = notes.get(s);
@@ -16253,7 +16257,7 @@ function queue(side2) {
     const rows = () => {
       const marks = card ? marksOf(card.asks) : [];
       const idle = card?.going;
-      const act = (name, label, run, off, why = "") => side2.kit.textButton(label, () => off ? why && say(s, why) : run(s), {
+      const act = (name, label, run, off, why = "") => side2.kit.textButton(label, () => off ? early(s, why) : run(s), {
         class: `c-act f-queue-${name}`,
         ...off ? { "aria-disabled": "true", title: why && t[why] } : {}
       });
@@ -16281,7 +16285,7 @@ function queue(side2) {
             "div",
             { class: "f-queue-acts" },
             // WHY: there from the start, so that nothing moves when the answer ends and it can be pressed.
-            act("send", t.queueSend, send, idle || after, idle ? "" : "queueWaits"),
+            act("send", t.queueSend, send, idle || after),
             act("edit", t.queueEdit, edit, idle || !free, idle ? "" : "queueEditBusy"),
             act("drop", t.queueDrop, remove, idle)
           )

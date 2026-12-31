@@ -4879,7 +4879,10 @@ const QUEUE_EVENTS = {
   },
   // WHY: Send is pressed too early, then Stop, and the answer ends whole all the same.
   async early(q) {
+    const off = q.$('.f-queue-send')?.getAttribute('aria-disabled') === 'true'
     await q.press('.f-queue-send')
+    // WHY: the card says already when it can be sent; said once more beside it, that would stand there after the end.
+    if (off) assert.ok(!q.$('.f-queue-note'), 'nothing is added for a press that came too early')
     q.side.go()
     await q.end('done')
   },

@@ -309,6 +309,11 @@ export default function queue(side) {
     ...files.map((x) => x.name),
     ...(quotes.length ? [quotes.length > 1 ? fill(t.queueQuotes, { n: quotes.length }) : t.queueQuote] : []),
   ]
+  /** WHY: a press on a button that is off yet takes nothing from the user: they type on where they were. */
+  function early(s, why) {
+    if (why) say(s, why)
+    side.composer.input.focus({ preventScroll: true })
+  }
   function draw(s) {
     const card = cards.get(s)
     const note = notes.get(s)
@@ -323,7 +328,7 @@ export default function queue(side) {
       const marks = card ? marksOf(card.asks) : []
       const idle = card?.going
       const act = (name, label, run, off, why = '') =>
-        side.kit.textButton(label, () => (off ? why && say(s, why) : run(s)), {
+        side.kit.textButton(label, () => (off ? early(s, why) : run(s)), {
           class: `c-act f-queue-${name}`,
           ...(off ? { 'aria-disabled': 'true', title: why && t[why] } : {}),
         })
@@ -353,7 +358,7 @@ export default function queue(side) {
               'div',
               { class: 'f-queue-acts' },
               // WHY: there from the start, so that nothing moves when the answer ends and it can be pressed.
-              act('send', t.queueSend, send, idle || after, idle ? '' : 'queueWaits'),
+              act('send', t.queueSend, send, idle || after),
               act('edit', t.queueEdit, edit, idle || !free, idle ? '' : 'queueEditBusy'),
               act('drop', t.queueDrop, remove, idle),
             ),
