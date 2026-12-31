@@ -24,7 +24,7 @@ export default function queue(side) {
   const notes = new Map()
   /** WHY: ids this page took out of sight itself. What sideby may still keep under one is not shown here again. */
   const done = new Set()
-  /** WHY: Edit moved a card's words into the box; what sideby keeps of it goes only once the box is kept, or was sent. */
+  /** WHY: Edit moved a card (`id`, `asks`) into the box; what sideby keeps of it goes only once the box is kept, or was sent. */
   const edits = new Map()
   // ADR-0171: a sideby from before this says nothing of it in its list; Enter then does what it always did.
   let can = false
@@ -67,12 +67,12 @@ export default function queue(side) {
       ...side.draft.wireOf(asks),
     })
   }
-  const unkeep = (chat, id) => void ask('draft', { chat, next: true, queued: id, question: '' })
+  const unkeep = (chat, id) => ask('draft', { chat, next: true, queued: id, question: '' })
   /** WHY: what an edited card left with sideby is given up for what stands in the box, or went from it, now. */
   function settled(s) {
-    const id = edits.get(s)
+    const card = edits.get(s)
     edits.delete(s)
-    if (id) unkeep(s.id, id)
+    if (card) void unkeep(s.id, card.id)
   }
   /** WHY: out of sight by this page's own doing: asked, edited or removed. */
   function drop(s, card) {
@@ -98,7 +98,7 @@ export default function queue(side) {
     notes.delete(s)
     redraw()
     keeper()?.give(s)
-    void keep(s, wait.id, asks, edits.get(s))
+    void keep(s, wait.id, asks, edits.get(s)?.id)
       .catch(() => ({ ok: false }))
       .then((got) => kept(s, wait, got))
   }
@@ -152,7 +152,7 @@ export default function queue(side) {
     if (!card || card.going || !chats.get(s.id)?.turns.some((x) => x.queued === card.id)) return
     drop(s, card)
     // WHY: what a page that did not know kept of it since goes too.
-    unkeep(s.id, card.id)
+    void unkeep(s.id, card.id)
     side.shell.draw()
   }
 
@@ -170,21 +170,23 @@ export default function queue(side) {
     // WHY: what sideby keeps of the card goes only for its answer to a save of this box that is asked for now: what
     // this page remembers of an earlier save says nothing, another page may have put its words there since. Without
     // that answer the words may stand twice, never nowhere.
-    edits.set(s, card.id)
+    edits.set(s, card)
     side.shell.draw()
     side.composer.input.focus({ preventScroll: true })
-    void kept?.now(s).then((ok) => ok && edits.get(s) === card.id && !pending.has(s) && settled(s))
+    void kept?.now(s).then((ok) => ok && edits.get(s) === card && !pending.has(s) && settled(s))
   }
-  function remove(s) {
+  async function remove(s) {
     const card = cards.get(s)
     if (!card || card.going) return
     drop(s, card)
-    unkeep(s.id, card.id)
+    const gone = unkeep(s.id, card.id)
+    side.shell.draw()
+    side.composer.input.focus({ preventScroll: true })
+    // WHY: sideby keeps a file as long as the question it keeps names it.
+    await gone
     for (const k of side.all('item'))
       for (const x of card.asks[k.id] ?? [])
         if (!x.id || !s[k.id].some((y) => y.id === x.id)) k.dropped?.(s, x)
-    side.shell.draw()
-    side.composer.input.focus({ preventScroll: true })
   }
 
   side.on('opened', (_sub, got) => {
@@ -193,9 +195,9 @@ export default function queue(side) {
   side.on('loaded', (s, got) => {
     const { next } = got
     // WHY: the first side chats are read before `opened` says what this sideby can do; one that kept a question can.
-    const mine = next?.queued && edits.get(s) === next.queued
+    const mine = next?.queued && edits.get(s)?.id === next.queued
     // WHY: its user removed or sent it here, and sideby was not reached then: it would stay unseen and keep others out.
-    if (next?.queued && done.has(next.queued) && !mine) unkeep(s.id, next.queued)
+    if (next?.queued && done.has(next.queued) && !mine) void unkeep(s.id, next.queued)
     if (next?.queued && !done.has(next.queued) && !mine && !cards.has(s) && !pending.has(s)) {
       const asks = { question: next.question, ...side.draft.itemsOf(next) }
       cards.set(s, { id: next.queued, asks, going: false, refused: false })
@@ -265,6 +267,11 @@ export default function queue(side) {
   side.add('ask', {
     id: 'queued',
     of: (s, _typed, mine) => (mine?.quiet && cards.get(s)?.id === mine.quiet ? mine.quiet : undefined),
+  })
+  // WHY: what sideby keeps, or is asked to keep, names its files, whatever the box beside it does with the same ones.
+  side.add('holder', {
+    id: 'queue',
+    asks: (s) => [cards, pending, edits].flatMap((x) => x.get(s)?.asks ?? []),
   })
   side.add('problem', { id: 'asked-already', cures: [] })
   side.add('key', {

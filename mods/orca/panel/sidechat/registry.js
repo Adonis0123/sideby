@@ -15,6 +15,7 @@ const PLACES = [
   'problem',
   'cure',
   'keeper',
+  'holder',
 ]
 const MOMENTS = [
   'shown',

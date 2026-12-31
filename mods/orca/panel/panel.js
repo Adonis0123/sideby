@@ -3495,7 +3495,7 @@ function drafts(side2) {
     },
     gave(s, ok3) {
       const d = recordOf(s);
-      if (ok3 && d.sent === d.given) Object.assign(d, { sent: "", back: null });
+      if (ok3 && (d.sent === d.given || d.sent === null)) Object.assign(d, { sent: "", back: null });
       d.given = null;
       later(d);
     }
@@ -16041,11 +16041,11 @@ function queue(side2) {
       ...side2.draft.wireOf(asks)
     });
   }
-  const unkeep = (chat, id) => void ask("draft", { chat, next: true, queued: id, question: "" });
+  const unkeep = (chat, id) => ask("draft", { chat, next: true, queued: id, question: "" });
   function settled(s) {
-    const id = edits.get(s);
+    const card = edits.get(s);
     edits.delete(s);
-    if (id) unkeep(s.id, id);
+    if (card) void unkeep(s.id, card.id);
   }
   function drop(s, card) {
     done.add(card.id);
@@ -16063,7 +16063,7 @@ function queue(side2) {
     notes.delete(s);
     redraw();
     keeper()?.give(s);
-    void keep(s, wait.id, asks, edits.get(s)).catch(() => ({ ok: false })).then((got) => kept(s, wait, got));
+    void keep(s, wait.id, asks, edits.get(s)?.id).catch(() => ({ ok: false })).then((got) => kept(s, wait, got));
   }
   function kept(s, wait, got) {
     pending.delete(s);
@@ -16103,7 +16103,7 @@ function queue(side2) {
     const card = cards.get(s);
     if (!card || card.going || !chats2.get(s.id)?.turns.some((x) => x.queued === card.id)) return;
     drop(s, card);
-    unkeep(s.id, card.id);
+    void unkeep(s.id, card.id);
     side2.shell.draw();
   }
   function edit(s) {
@@ -16115,29 +16115,30 @@ function queue(side2) {
     drop(s, card);
     Object.assign(s, side2.draft.draftOf(card.asks));
     side2.files.loadThumbs(s);
-    edits.set(s, card.id);
+    edits.set(s, card);
     side2.shell.draw();
     side2.composer.input.focus({ preventScroll: true });
-    void kept2?.now(s).then((ok3) => ok3 && edits.get(s) === card.id && !pending.has(s) && settled(s));
+    void kept2?.now(s).then((ok3) => ok3 && edits.get(s) === card && !pending.has(s) && settled(s));
   }
-  function remove(s) {
+  async function remove(s) {
     const card = cards.get(s);
     if (!card || card.going) return;
     drop(s, card);
-    unkeep(s.id, card.id);
+    const gone = unkeep(s.id, card.id);
+    side2.shell.draw();
+    side2.composer.input.focus({ preventScroll: true });
+    await gone;
     for (const k of side2.all("item"))
       for (const x of card.asks[k.id] ?? [])
         if (!x.id || !s[k.id].some((y2) => y2.id === x.id)) k.dropped?.(s, x);
-    side2.shell.draw();
-    side2.composer.input.focus({ preventScroll: true });
   }
   side2.on("opened", (_sub, got) => {
     can = got.can?.next === true;
   });
   side2.on("loaded", (s, got) => {
     const { next: next2 } = got;
-    const mine = next2?.queued && edits.get(s) === next2.queued;
-    if (next2?.queued && done.has(next2.queued) && !mine) unkeep(s.id, next2.queued);
+    const mine = next2?.queued && edits.get(s)?.id === next2.queued;
+    if (next2?.queued && done.has(next2.queued) && !mine) void unkeep(s.id, next2.queued);
     if (next2?.queued && !done.has(next2.queued) && !mine && !cards.has(s) && !pending.has(s)) {
       const asks = { question: next2.question, ...side2.draft.itemsOf(next2) };
       cards.set(s, { id: next2.queued, asks, going: false, refused: false });
@@ -16199,6 +16200,10 @@ function queue(side2) {
   side2.add("ask", {
     id: "queued",
     of: (s, _typed, mine) => mine?.quiet && cards.get(s)?.id === mine.quiet ? mine.quiet : void 0
+  });
+  side2.add("holder", {
+    id: "queue",
+    asks: (s) => [cards, pending, edits].flatMap((x) => x.get(s)?.asks ?? [])
   });
   side2.add("problem", { id: "asked-already", cures: [] });
   side2.add("key", {
@@ -16806,7 +16811,8 @@ function createFiles(side2) {
     const used = [...slots.values()].some((o) => {
       const mine = [
         o.sending,
-        ...o === s ? [] : [{ files: o.files }, o.error && side2.draft.stillIn(o, o.error)]
+        ...o === s ? [] : [{ files: o.files }, o.error && side2.draft.stillIn(o, o.error)],
+        ...side2.all("holder").flatMap((k) => k.asks(o))
       ];
       return mine.some((y2) => y2?.files?.some((z2) => z2.id === x.id));
     });
@@ -18404,7 +18410,8 @@ var PLACES = [
   "icon",
   "problem",
   "cure",
-  "keeper"
+  "keeper",
+  "holder"
 ];
 var MOMENTS = [
   "shown",

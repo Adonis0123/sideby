@@ -4579,6 +4579,7 @@ const QUEUE_WANT = Object.fromEntries(
   theirsAgain  0 0 waits card+kept+theirBox | 0 0 waits card+kept+theirBox | 0 0 waits card+kept+theirBox | 0 1 none asked+theirBox      | 1 0 going card+kept+theirBox
   theirsFailed 0 0 none box+theirBox        | 0 0 waits card+kept+theirBox | 0 0 none kept+box+theirBox   | 0 0 none kept+box+theirBox   | 1 0 going card+kept+theirBox
   theirsAfter  0 0 waits card+kept+theirBox | 0 0 waits card+kept+theirBox | 0 0 waits card+kept+theirBox | 0 0 ready card+kept+theirBox | 1 0 going card+kept+theirBox
+  theirsUnsaved 0 0 waits card+kept+theirBox | 0 0 waits card+kept+theirBox | 0 0 waits card+kept+theirBox | 0 0 ready card+kept+theirBox | 1 0 going card+kept+theirBox
   editSoon     0 0 none nowhere             | 0 0 waits card+kept          | 0 0 none box                 | 0 0 none box                 | 1 0 going card+kept
   retyped      0 0 none box                 | 0 0 waits card+kept+box      | 0 0 waits card+kept+box      | 0 0 ready card+kept+box      | 1 0 going card+kept+box
   full         0 0 waits box+theirs         | 0 0 waits box+theirs         | 0 0 waits card+kept+box      | 0 1 waits card+kept+asked    | 1 0 going card+kept+box
@@ -4949,6 +4950,16 @@ const QUEUE_EVENTS = {
     q.w.disk.set('box', { question: 'beta', savedAt: new Date().toISOString() })
     await q.side.wait(1_200)
   },
+  // WHY: as `theirsAfter`, and the save of this page's box right before failed: what sideby has there is not its own.
+  async theirsUnsaved(q) {
+    if (q.w.letGo || q.$('.f-queue-card')) return QUEUE_EVENTS.theirsAfter(q)
+    q.w.disk.delete('box')
+    q.type('and then? more')
+    q.w.fails.box = 'busy'
+    await q.enter()
+    q.w.fails.box = ''
+    await QUEUE_EVENTS.theirsAfter(q)
+  },
   // WHY: the box is emptied and Edit pressed before the emptied box was saved.
   async editSoon(q) {
     q.type('more')
@@ -5035,4 +5046,35 @@ test('a question kept above the box goes once, and only when its user presses Se
       if (got !== want) wrong.push(`${event} while ${state}: ${got}, not ${want}`)
     }
   assert.deepEqual(wrong, [], `${names.length} events by ${QUEUE_STATES.length} states`)
+
+  // WHY: a file of the kept question stands in the box too: Edit over another page's words, and then given once more
+  // while its user types on. Taken out of the box it stays with sideby until the card goes.
+  const first = await queueAt('waits')
+  const files = [{ id: 'f1', name: 'a.txt' }]
+  first.w.disk.set('next', { ...first.w.disk.get('next'), files })
+  const q = await queueReload(first)
+  const drops = () => q.side.of('attach').flatMap((x) => (x.drop ? [x.id] : []))
+  q.w.disk.set('box', { question: 'beta', savedAt: new Date().toISOString() })
+  q.type('')
+  await q.press('.f-queue-edit')
+  await q.side.wait(1_200)
+  const out = () => q.press('.c-file-x')
+  await out()
+  assert.deepEqual([q.w.disk.get('next').files, drops()], [files, []], 'sideby still keeps the card')
+
+  const other = await queueAt('waits')
+  other.w.disk.set('next', { ...other.w.disk.get('next'), files })
+  const p = await queueReload(other)
+  p.type('')
+  await p.press('.f-queue-edit')
+  await p.side.wait(1_200)
+  p.w.hold = new Promise((give) => (p.w.letGo = give))
+  await p.enter()
+  p.type('and then? more')
+  const gone = () => p.side.of('attach').filter((x) => x.drop).length
+  await p.press('.c-file-x')
+  await p.settle()
+  assert.deepEqual([p.$('.f-queue-mark').textContent, gone()], ['a.txt', 0], 'the card has its file')
+  await p.press('.f-queue-drop')
+  assert.equal(gone(), 1, 'and it goes with the card')
 })

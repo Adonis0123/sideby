@@ -127,11 +127,14 @@ export class SideDrafts {
 
   /** WHY: throws when one draft cannot be read: it may name a file that then must stay. */
   async files(): Promise<Set<string>> {
-    const all = await Promise.all([
-      ...(await this.ids()).map((id) => this.get(id)),
-      ...(await this.ids(true)).map((id) => this.get(id, true)),
-    ])
-    return new Set(all.flatMap((d) => d?.files ?? []).map((f) => f.id))
+    const [boxes, next] = await Promise.all([this.filesOf(false), this.filesOf(true)])
+    return new Set([...boxes, ...next])
+  }
+
+  /** ADR-0171: `next`: of the questions kept above a box; else of the boxes. */
+  async filesOf(next: boolean): Promise<string[]> {
+    const all = await Promise.all((await this.ids(next)).map((id) => this.get(id, next)))
+    return all.flatMap((d) => d?.files ?? []).map((f) => f.id)
   }
 
   /**

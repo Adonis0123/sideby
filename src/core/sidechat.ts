@@ -1764,9 +1764,14 @@ export async function captureSide(rt: Runtime): Promise<{ file: SideFile } | { c
   return file ? { file } : { cancelled: true }
 }
 
-/** ADR-0161: a file that was not sent goes at once when the user takes it out. */
-export const detachSide = (rt: Runtime, id: string): Promise<void> =>
-  new SideFiles(rt.paths.stateDir).drop({ id })
+/**
+ * ADR-0161: a file that was not sent goes at once when the user takes it out. ADR-0171: not while a question kept above
+ * a box names it, or one that cannot be read may; it then goes with the files that nobody names.
+ */
+export async function detachSide(rt: Runtime, id: string): Promise<void> {
+  const kept = await new SideDrafts(rt.paths.stateDir).filesOf(true).catch(() => [id])
+  if (!kept.includes(id)) await new SideFiles(rt.paths.stateDir).drop({ id })
+}
 
 export const MAX_DRAFT = 12_000
 

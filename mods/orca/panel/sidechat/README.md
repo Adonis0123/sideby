@@ -43,6 +43,7 @@ Keep state inside the function, never at module level: one page can hold two vie
 | `problem` | what can be done about an error code; its words are `errors.<code>` in `text.js` | `{ id: code, cures: [names, the best first] }` |
 | `cure` | a button of a problem | `{ id: name, make(s, err), asks? }`; `make` returns `[label, run]`, or nothing when it cannot help now. `asks`: it asks again, so it waits for files on their way |
 | `keeper` | who keeps what a box holds, for words that move between the box and the card above it (`features/queue/`) | `{ id, leave(s), now(s), give(s), gave(s, ok) }`. `leave`: the empty box is about to be filled again. `now`: words of a card stand in it; resolves to true only when sideby answered that it keeps them and the box still holds the same, so only then may their other copy go. `give`: what the box holds is about to be given to be kept above it. `gave`: whether sideby took it |
+| `holder` | questions beside the box that still name their files | `{ id, asks(s) }`, a list; a file one of them names is not deleted when it is taken out of the box |
 
 | Moment | Said with | When |
 | --- | --- | --- |

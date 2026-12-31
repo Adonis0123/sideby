@@ -191,6 +191,9 @@ it('a question kept above the box is beside the box, never in its place, and goe
     await saveSideDraft(rt, { ...about, chat, question: '' })
     assert.deepEqual(await kept(), [undefined, 'and then?'], 'an emptied box leaves it')
     assert.deepEqual(await back('and then?'), { id: chat, kept: true })
+    // WHY: taken out of a box, on any page, the file stays for the kept question that names it, and goes with nobody.
+    await detachSide(rt, file!.id)
+    assert.equal((await sideDraftOf(rt, chat, true))?.lost, undefined)
     // WHY: the box a question came from goes in the hold that keeps it, and only while it holds just that question.
     await waits(one, 'and then?')
     assert.deepEqual(await kept(), [undefined, 'and then?'])

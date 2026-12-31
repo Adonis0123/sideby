@@ -142,8 +142,9 @@ export default function drafts(side) {
     },
     gave(s, ok) {
       const d = recordOf(s)
-      // WHY: what sideby had of these very words went with them, also when that was a save still on its way.
-      if (ok && d.sent === d.given) Object.assign(d, { sent: '', back: null })
+      // WHY: what sideby had of these very words went with them, also when that was a save still on its way. When that save
+      // failed (null), nobody knows whose words are there: a box that is empty now takes none of them away.
+      if (ok && (d.sent === d.given || d.sent === null)) Object.assign(d, { sent: '', back: null })
       d.given = null
       later(d)
     },
