@@ -986,7 +986,72 @@ var text_default8 = {
 };
 
 // sidechat/features/queue/text.js
-var text_default9 = { en: {}, zh: {} };
+var text_default9 = {
+  en: {
+    queueAsk: "Ask next",
+    queueAskTip: "Ask this when the answer is done",
+    queueLabel: "Your next question",
+    queueWaits: "Sent when this answer is done",
+    queueGoing: "Sending…",
+    queueHeld: {
+      stopped: "Not sent: you stopped the answer before it",
+      failed: "Not sent: the answer before it did not finish",
+      reload: "Not sent yet. It is still here from last time",
+      late: "Not sent: it waited over 30 minutes",
+      closed: "Not sent: this side chat was closed",
+      moved: "Not sent: another question came first",
+      who: "Not sent: who answers, or what it may use, has changed",
+      refused: "Not sent. See above for the reason"
+    },
+    queueSend: "Send",
+    queueSendAfter: "Send after this answer",
+    queueEdit: "Edit",
+    queueDrop: "Remove",
+    queueEditBusy: "Send or clear what is in the box first",
+    queueOne: "One question can wait at a time. Edit or remove it first.",
+    queueQuote: "1 quote",
+    queueQuotes: "{n} quotes",
+    queueSaid: { waits: "Your question waits", sent: "Your question was sent" },
+    errors: {
+      "queue-held": [
+        "This question was not sent",
+        "The answer before it did not finish, or another question came first. Read what is there, then press Send."
+      ]
+    }
+  },
+  zh: {
+    queueAsk: "接着问",
+    queueAskTip: "这个回答写完后问这一句",
+    queueLabel: "你的下一个问题",
+    queueWaits: "这个回答写完就发出",
+    queueGoing: "正在发送…",
+    queueHeld: {
+      stopped: "还没发出：前一个回答停止了",
+      failed: "还没发出：前一个回答没有写完",
+      reload: "还没发出，上次留在这里的",
+      late: "还没发出：等了超过 30 分钟",
+      closed: "还没发出：这个侧聊当时关着",
+      moved: "还没发出：先问了别的问题",
+      who: "还没发出：回答的账号或它能用的工具变了",
+      refused: "还没发出，原因见上方"
+    },
+    queueSend: "发送",
+    queueSendAfter: "这个回答写完后发送",
+    queueEdit: "编辑",
+    queueDrop: "删除",
+    queueEditBusy: "先发出或清空输入框里的内容",
+    queueOne: "一次只能排一个问题，先编辑或删除那一个。",
+    queueQuote: "1 段引用",
+    queueQuotes: "{n} 段引用",
+    queueSaid: { waits: "问题已排上", sent: "问题已发出" },
+    errors: {
+      "queue-held": [
+        "这个问题没有发出",
+        "前一个回答没有写完，或先来了别的问题。看一眼现在的内容，再点「发送」。"
+      ]
+    }
+  }
+};
 
 // sidechat/features/tools/text.js
 var text_default10 = {
@@ -1738,20 +1803,20 @@ function createAnswer(side2) {
     v2.source = text4;
     v2.growing = growing2;
     if (from === void 0 || atOnce || calm2() || !text4.startsWith(from)) {
-      settle(v2);
+      settle2(v2);
       v2.shown = text4.length;
     } else if (text4.length > from.length) v2.arrivals.push({ from: from.length, to: text4.length, at: now });
     if (v2.shown < text4.length) return step(v2);
     draw(v2, text4, growing2);
     if (from !== text4 || atOnce) v2.length = v2.answer.textContent.length;
   }
-  function settle(v2) {
+  function settle2(v2) {
     v2.arrivals = [];
     v2.drawn = [];
     for (const x of COMES.flatMap((c) => [...v2.answer.querySelectorAll(`.${c}`)]))
       x.classList.remove(...COMES);
   }
-  const settleAll = (s) => s?.turns.forEach(settle);
+  const settleAll = (s) => s?.turns.forEach(settle2);
   function step(v2) {
     const now = performance.now();
     if (v2.stepping && now - v2.stepped < Math.max(REVEAL_STEP_MS, v2.pace ?? 0)) return;
@@ -1765,7 +1830,7 @@ function createAnswer(side2) {
     }
     v2.arrivals = v2.arrivals.filter((x) => x.at + REVEAL_MS > now);
     const still = calm2();
-    if (still) settle(v2);
+    if (still) settle2(v2);
     const shown = v2.arrivals.length ? Math.max(due, wordEnd(v2.source, at2)) : v2.source.length;
     if (shown > v2.shown) {
       v2.shown = shown;
@@ -15890,8 +15955,333 @@ function markdown(side2) {
   side2.answer.drawWith(createDraw(side2));
 }
 
+// sidechat/features/queue/when.js
+var WAIT_MS = 30 * 6e4;
+var MAX_QUESTION = 8e3;
+function settle(card, now) {
+  if (card.held || card.going) return "keep";
+  const { turn } = now;
+  if (!turn) return "wait";
+  if (turn.id !== card.behind) return "moved";
+  if (turn.status === "answering") return "wait";
+  if (turn.status === "stopped") return "stopped";
+  if (turn.status !== "done") return "failed";
+  if (now.at - card.at > WAIT_MS) return "late";
+  if (!now.open) return "closed";
+  if (now.sending) return "moved";
+  const { who } = now;
+  if (!who || who.service !== card.service || who.tools !== card.tools) return "who";
+  return "go";
+}
+
 // sidechat/features/queue/index.js
-function queue(_side) {
+var UNKEEP_MS = 1e3;
+function queue(side2) {
+  const { el: el2, text: t } = side2.host;
+  const { ask, answerers, answering, chats: chats2, current, lastTurn, slotOf, slots, subjects, whosKey } = side2.state;
+  const cards = /* @__PURE__ */ new Map();
+  const notes = /* @__PURE__ */ new Map();
+  const unkeeps = /* @__PURE__ */ new Map();
+  const known = /* @__PURE__ */ new WeakSet();
+  let can = false;
+  let armed = null;
+  let n = 0;
+  const subOf = (s) => [...subjects.values()].find((x) => x.tabs.includes(s.id));
+  const busy = (s) => Boolean(s.sending || answering(s.id));
+  const sendable = (s, a) => Boolean(s.draft.trim()) && !side2.draft.held(s) && !side2.say.blind(s, a);
+  function stands(s) {
+    const sub = subOf(s);
+    const turn = lastTurn(s.id);
+    const off = !can || !sub || chats2.get(s.id)?.stale || turn?.status !== "answering";
+    if (off || s.sending || side2.asking.stoppingNow(s)) return null;
+    const a = side2.answerer.answerer(s, sub.session);
+    if (!a) return null;
+    const tools2 = Boolean(a.tools);
+    const mode = tools2 ? answerers.get(whosKey(sub.session))?.mode ?? "default" : void 0;
+    return { behind: turn.id, service: a.service, tools: tools2, mode };
+  }
+  const redraw = () => side2.now.shown && side2.composer.drawComposer();
+  const tell = (what) => {
+    side2.kit.live.textContent = t.queueSaid[what];
+  };
+  function say(s, what) {
+    notes.set(s, what);
+    side2.kit.live.textContent = what === "long" ? t.errors["too-long"].join(t.fullStop) : t[what];
+    redraw();
+  }
+  function keep(s, card) {
+    clearTimeout(unkeeps.get(s));
+    unkeeps.delete(s);
+    const kept = chats2.get(s.id)?.session;
+    const about = side2.places.aboutOf(s) ?? (kept && { session: kept.sessionId, sessionAccount: kept.account });
+    void ask("draft", {
+      chat: s.id,
+      next: true,
+      ...about,
+      question: card.asks.question,
+      ...side2.draft.wireOf(card.asks)
+    });
+  }
+  const unkeep = (id) => void ask("draft", { chat: id, next: true, question: "" });
+  function put(s, card) {
+    known.add(s);
+    notes.delete(s);
+    cards.set(s, { uid: ++n, held: "", going: false, ...card });
+  }
+  function drop(s) {
+    cards.delete(s);
+    notes.delete(s);
+    redraw();
+  }
+  function unsay(s, card) {
+    if (s.error?.quiet && side2.draft.sameAsk(s.error, card.asks)) s.error = null;
+  }
+  function hold(card, why) {
+    card.held = why;
+    side2.kit.live.textContent = t.queueHeld[why];
+    redraw();
+  }
+  function submit(s) {
+    const now = stands(s);
+    if (!now) return;
+    if (cards.has(s)) return say(s, "queueOne");
+    const asks = side2.draft.inBox(s);
+    if (asks.question.length > MAX_QUESTION) return say(s, "long");
+    side2.draft.take(s);
+    s.early = false;
+    put(s, { asks, at: Date.now(), ...now });
+    keep(s, cards.get(s));
+    tell("waits");
+    side2.shell.draw();
+    side2.composer.input.focus({ preventScroll: true });
+  }
+  async function release(s, card, after) {
+    Object.assign(card, { going: true, held: "", stopped: false });
+    armed = after ? { s, after: { turn: card.behind, ...card.mode ? { mode: card.mode } : {} } } : null;
+    const sent = side2.asking.send(s.id, card.asks, null, true);
+    armed = null;
+    redraw();
+    await sent.catch(() => {
+    });
+    card.going = false;
+    if (cards.get(s) !== card) return;
+    const err = s.error?.quiet && side2.draft.sameAsk(s.error, card.asks) ? s.error : null;
+    hold(card, err ? "refused" : card.stopped ? "stopped" : "closed");
+    if (["lost", "queue-held"].includes(err?.code)) void side2.sync.load(s.id);
+  }
+  const isIt = (card, turn) => Boolean(turn) && turn.id !== card.behind && (Boolean(card.behind) || Date.parse(turn.askedAt) >= card.at) && side2.draft.sameAsk(card.asks, { question: turn.question, ...side2.draft.itemsOf(turn) });
+  function look2(s) {
+    const card = cards.get(s);
+    if (!card) return;
+    if (!card.going && isIt(card, lastTurn(s.id))) {
+      unsay(s, card);
+      cards.delete(s);
+      notes.delete(s);
+      return void side2.shell.draw();
+    }
+    const sub = subOf(s);
+    const a = sub && side2.answerer.answerer(s, sub.session);
+    const next2 = settle(card, {
+      turn: lastTurn(s.id),
+      open: Boolean(sub),
+      sending: Boolean(s.sending),
+      who: a ? { service: a.service, tools: Boolean(a.tools) } : null,
+      at: Date.now()
+    });
+    if (next2 === "go") void release(s, card, true);
+    else if (next2 !== "wait" && next2 !== "keep") hold(card, next2);
+  }
+  function sendNow(s) {
+    const card = cards.get(s);
+    if (!card?.held || card.going) return;
+    side2.composer.input.focus({ preventScroll: true });
+    if (!busy(s)) return void release(s, card, false);
+    const now = stands(s);
+    if (!now) return;
+    Object.assign(card, { held: "", at: Date.now(), ...now });
+    notes.delete(s);
+    tell("waits");
+    redraw();
+  }
+  function edit(s) {
+    const card = cards.get(s);
+    if (!card || card.going) return;
+    if (!side2.draft.boxEmpty(s)) return say(s, "queueEditBusy");
+    cards.delete(s);
+    notes.delete(s);
+    unsay(s, card);
+    Object.assign(s, side2.draft.draftOf(card.asks));
+    side2.files.loadThumbs(s);
+    unkeeps.set(
+      s,
+      setTimeout(() => {
+        unkeeps.delete(s);
+        unkeep(s.id);
+      }, UNKEEP_MS)
+    );
+    side2.shell.draw();
+    side2.composer.input.focus({ preventScroll: true });
+  }
+  function remove(s) {
+    const card = cards.get(s);
+    if (!card || card.going) return;
+    cards.delete(s);
+    notes.delete(s);
+    unsay(s, card);
+    clearTimeout(unkeeps.get(s));
+    unkeeps.delete(s);
+    unkeep(s.id);
+    for (const k of side2.all("item"))
+      for (const x of card.asks[k.id] ?? [])
+        if (!x.id || !s[k.id].some((y2) => y2.id === x.id)) k.dropped?.(s, x);
+    side2.shell.draw();
+    side2.composer.input.focus({ preventScroll: true });
+  }
+  side2.on("opened", (_sub, got) => {
+    can = got.can?.wait === true;
+  });
+  side2.on("loaded", (s, got) => {
+    if (!known.has(s)) {
+      known.add(s);
+      const { next: next2 } = got;
+      if (next2 && !cards.has(s))
+        put(s, {
+          asks: { question: next2.question, ...side2.draft.itemsOf(next2) },
+          at: Date.parse(next2.savedAt) || Date.now(),
+          behind: "",
+          held: "reload"
+        });
+    }
+    queueMicrotask(() => look2(s));
+  });
+  side2.on("ended", (chat) => {
+    const s = slots.get(chat.id);
+    if (s) look2(s);
+  });
+  side2.on("sent", (s) => {
+    known.add(s);
+    const card = cards.get(s);
+    if (card?.going) {
+      tell("sent");
+      return drop(s);
+    }
+    look2(s);
+  });
+  side2.on("stopping", (s) => {
+    const card = cards.get(s);
+    if (!card || card.held) return;
+    if (card.going) card.stopped = true;
+    else hold(card, "stopped");
+  });
+  side2.on("gone", (s, sub) => {
+    const card = cards.get(s);
+    clearTimeout(unkeeps.get(s));
+    unkeeps.delete(s);
+    if (!card) return;
+    cards.delete(s);
+    notes.delete(s);
+    const to = side2.places.freeTab(sub, sub.tabs.filter(isDraft).map(slotOf));
+    Object.assign(to, side2.draft.draftOf(card.asks));
+    side2.files.loadThumbs(to);
+  });
+  side2.on("typed", (s) => {
+    if (notes.delete(s)) redraw();
+  });
+  side2.on("tab", () => notes.clear());
+  side2.add("ask", { id: "after", of: (s) => armed?.s === s ? armed.after : void 0 });
+  side2.add("problem", { id: "queue-held", cures: [] });
+  side2.add("key", {
+    id: "queue",
+    order: 80,
+    take(ev, s) {
+      if (ev.key !== "Enter" || ev.shiftKey || ev.repeat || !s) return false;
+      if (!sendable(s, side2.answerer.answerer(s)) || !stands(s)) return false;
+      ev.preventDefault();
+      submit(s);
+      return true;
+    }
+  });
+  const next = el2(
+    "button",
+    {
+      class: "f-queue-next",
+      type: "button",
+      title: t.queueAskTip,
+      onclick: () => current() && submit(current())
+    },
+    t.queueAsk
+  );
+  const slot = el2("span", { class: "f-queue-slot", hidden: true }, next);
+  side2.add("tool", {
+    id: "queue",
+    order: 85,
+    node: slot,
+    draw(s, a) {
+      const off = !sendable(s, a) || !stands(s);
+      if (slot.hidden !== off) slot.hidden = off;
+    }
+  });
+  const node2 = el2("div", { class: "f-queue" });
+  const marksOf = ({ quotes = [], files = [], skills: skills2 = [] }) => [
+    ...skills2.map((x) => `/${x.name}`),
+    ...files.map((x) => x.name),
+    ...quotes.length ? [quotes.length > 1 ? fill(t.queueQuotes, { n: quotes.length }) : t.queueQuote] : []
+  ];
+  function draw(s) {
+    const card = cards.get(s);
+    const note = notes.get(s);
+    const after = busy(s);
+    const free = side2.draft.boxEmpty(s);
+    const about = card && [card.uid, card.held, card.going, after, after && Boolean(stands(s)), free];
+    const key = JSON.stringify([s.uid, about, note]);
+    if (node2._key === key) return;
+    const moves = node2._of === s;
+    Object.assign(node2, { _key: key, _of: s });
+    const rows = () => {
+      const marks = card ? marksOf(card.asks) : [];
+      const act = (name, label, run, off, why = "") => side2.kit.textButton(label, () => off ? why && say(s, why) : run(s), {
+        class: `c-act f-queue-${name}`,
+        ...off ? { "aria-disabled": "true", title: why && t[why] } : {}
+      });
+      return [
+        card && el2(
+          "div",
+          { class: "f-queue-card", role: "group", "aria-label": t.queueLabel, "data-held": card.held },
+          el2("p", { class: "f-queue-q", title: card.asks.question }, card.asks.question),
+          marks.length > 0 && el2(
+            "div",
+            { class: "f-queue-marks" },
+            marks.map((x) => el2("span", { class: "f-queue-mark", title: x }, x))
+          ),
+          el2(
+            "p",
+            { class: "f-queue-line" },
+            card.going ? t.queueGoing : card.held ? t.queueHeld[card.held] : t.queueWaits
+          ),
+          el2(
+            "div",
+            { class: "f-queue-acts" },
+            card.held && act(
+              "send",
+              after ? t.queueSendAfter : t.queueSend,
+              sendNow,
+              card.going || after && !stands(s)
+            ),
+            act("edit", t.queueEdit, edit, card.going || !free, card.going ? "" : "queueEditBusy"),
+            act("drop", t.queueDrop, remove, card.going)
+          )
+        ),
+        note && el2(
+          "p",
+          { class: "c-note f-queue-note" },
+          note === "long" ? t.errors["too-long"].join(t.fullStop) : t[note]
+        )
+      ];
+    };
+    const change = () => node2.replaceChildren(...rows().filter(Boolean));
+    side2.kit.grow(node2, moves, change, card || note ? null : { empties: true });
+  }
+  side2.add("tray", { id: "queue", order: 20, at: "over", node: node2, draw });
 }
 
 // sidechat/features/tools/steps.js
@@ -20332,13 +20722,13 @@ function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, 
     }
     ++actionSeq;
     clearRecopyState();
-    const settle = () => {
+    const settle2 = () => {
       for (const [row2, { say, since, name }] of [...said]) {
         const now = clip.taken.includes(name) && !STAYS.includes(say) ? null : outdated(say, since);
         if (row2 !== at2 && now !== say) tell(row2, now);
       }
     };
-    if (!front.chat) settle();
+    if (!front.chat) settle2();
     const mine2 = { id, row: at2, chatKey: front.chatKey, at: Date.now(), busy: true };
     last = mine2;
     const here = stay;
@@ -20352,7 +20742,7 @@ function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, 
       if (got.chatKey !== void 0) front.chatKey = got.chatKey;
     }
     know(got, true);
-    if (front.chat) settle();
+    if (front.chat) settle2();
     const more = { call, name: params.name };
     if (last === mine2 && (!got.frontSeq || got.frontSeq >= newestFrontSeq) && got.family !== void 0 && got.family !== front.family) {
       front.family = got.family;

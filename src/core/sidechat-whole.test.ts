@@ -1477,17 +1477,19 @@ it('a question that waited is taken once, only behind the newest answer that end
       'taken',
     ])
     await t.until(() => t.runs.length > 1)
-    ok()
-    const next = await taken[0]!.done
-    assert.deepEqual(
-      [t.runs.length, t.of('--permission-mode'), next.mode, next.status],
-      [2, 'plan', 'plan', 'done'],
-    )
+    const second = taken[0]!
+    assert.deepEqual([t.runs.length, t.of('--permission-mode')], [2, 'plan'])
     assert.equal(await sideDraftOf(t.rt, chat, true), undefined, 'it waits no more')
     await assert.rejects(waited({ turn: t1.id }), { code: 'queue-held' }, 'the same request once more')
 
     await keeps('something else')
-    const third = await waited({ turn: next.id, mode: 'someNewMode' })
+    // WHY: a page asks in the moment it hears of the end, which is before `done` is given.
+    const heard = t.until(() => t.said.some((ev) => ev.type === 'end' && ev.turn.id === second.turn.id))
+    const asked = heard.then(() => waited({ turn: second.turn.id, mode: 'someNewMode' }))
+    ok()
+    const next = await second.done
+    assert.deepEqual([next.mode, next.status], ['plan', 'done'])
+    const third = await asked
     await t.until(() => t.runs.length > 2)
     ok()
     assert.deepEqual([(await third.done).mode, t.runs.length], ['default', 3])

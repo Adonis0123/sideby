@@ -77,7 +77,7 @@ Keep state inside the function, never at module level: one page can hold two vie
 
 - `side.composer.box.caret()` is `{ from, to }`, the same twice with nothing selected. `side.composer.box.replace(from, to, text)` writes in the question field as the user would, so Undo takes it back, and `s.draft`, `typed` and `boxed` follow by themselves. `side.composer.input` is the field.
 - `side.files.addPath(s, path)` adds a file of the session's project by its path as `files` lists it, with the limit, the chip and the words of an uploaded one. It answers whether the file is there in the end. `side.files.loadThumbs(s)` reads the small pictures of files that came back with a kept draft.
-- `side.draft.inBox(s)` is what stands in the box and `side.draft.wireOf(…)` its items as a request says them. `side.draft.draftOf({ question, quotes, files, … })` is the way back: `Object.assign(s, …)`, only while `side.draft.untouched(s)`, and only for `opened` and `loaded`.
+- `side.draft.inBox(s)` is what stands in the box and `side.draft.wireOf(…)` its items as a request says them. `side.draft.draftOf({ question, quotes, files, … })` is the way back: `Object.assign(s, …)`, only while `side.draft.untouched(s)`, and only for `opened` and `loaded`, or when the user pressed for it with an empty box (Edit on a question that waits, `features/queue/`).
 - `side.places.freeTab(sub)` is an empty side chat of that session, a new tab when there is none; a second argument lists those not to use. `side.places.aboutOf(s)` is `{ session, sessionAccount }` for a request. `side.draft.homeOf(s)` is where the box of `s` is now, since a removed side chat's words move to another tab; `null` once it is gone.
 
 ### Steps and requests (ADR-0163)
