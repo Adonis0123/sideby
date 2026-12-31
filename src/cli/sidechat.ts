@@ -18,7 +18,7 @@ import { type ParsedArgs, UsageError } from './args.ts'
 import { EXIT_PREVIEW, type Io, json } from './commands.ts'
 import { c } from './format.ts'
 
-const USAGE = `usage: sideby sidechat ask <session> "<question>"|- | ask --chat <chat> [--wait] "<question>"|- | list | show <chat> | stop <chat> [--turn <id>] | reply <chat> [--yes|--no] | remove <chat> [--rev <n>] [--yes] | keep <chat> [--turn <id>,<id>] ["<text>"|-|--clear] [--rev <n>] [--yes] | take [<chat>] [--again] | accounts | use --session-account <account> (--account <account> [--model <m>] [--effort <e>] | --follow) | models <account>`
+const USAGE = `usage: sideby sidechat ask <session> "<question>"|- | list | show <chat> | stop <chat> [--turn <id>] | reply <chat> [--yes|--no] | remove <chat> [--rev <n>] [--yes] | keep <chat> [--turn <id>,<id>] ["<text>"|-|--clear] [--rev <n>] [--yes] | take [<chat>] [--again] | accounts | use --session-account <account> (--account <account> [--model <m>] [--effort <e>] | --follow) | models <account>`
 
 const flag = (a: ParsedArgs, name: string): string | undefined => {
   const v = a.flags.get(name)
@@ -85,15 +85,8 @@ async function askPerson(
 }
 
 async function ask(a: ParsedArgs, words: string[], io: Io, rt: Runtime): Promise<number> {
-  const { askSide, detachSide, replySide, stopSide, takeSideFiles, waitSide } = await import(
-    '../core/sidechat.ts'
-  )
+  const { askSide, detachSide, replySide, stopSide, takeSideFiles } = await import('../core/sidechat.ts')
   const chat = flag(a, 'chat')
-  const waits = a.flags.has('wait')
-  if (waits && !chat)
-    throw new UsageError(
-      `--wait goes with --chat <chat>: it asks when the answer that side chat is writing is done. ${USAGE}`,
-    )
   const [session, ...rest] = chat ? [undefined, ...words] : words
   let question = [...rest, ...a.rest].join(' ')
   if (question === '-') {
@@ -117,42 +110,6 @@ async function ask(a: ParsedArgs, words: string[], io: Io, rt: Runtime): Promise
     throw new UsageError(`--skill takes the name of one skill for this question. ${USAGE}`)
   const files = await takeSideFiles(rt, a.every?.get('file') ?? [])
   const person = !asJson && atTerminal()
-  const tools = person || a.flags.has('tools')
-  // WHY: ADR-0161: nobody else knows the copies made for this command.
-  const unasked = async (err: unknown) => {
-    for (const f of files) await detachSide(rt, f.id)
-    throw err
-  }
-  // ADR-0171: the question waits here, in this command, and goes with it: Ctrl-C asks nothing and keeps nothing.
-  const quit = new AbortController()
-  const leave = () => quit.abort()
-  if (waits) for (const sig of ['SIGINT', 'SIGTERM'] as const) process.on(sig, leave)
-  const waited = !waits
-    ? undefined
-    : await waitSide(
-        rt,
-        {
-          chat: chat!,
-          ...(account ? { account } : {}),
-          ...(a.flags.has('follow') ? { follow: true } : {}),
-          tools,
-        },
-        {
-          signal: quit.signal,
-          waiting: (turn) =>
-            asJson
-              ? line({ type: 'waiting', chat, after: turn })
-              : io.err(
-                  c.dim(
-                    'This side chat is still answering. Your question is asked when that answer is done, within 30 minutes; Ctrl-C asks nothing.',
-                  ),
-                ),
-        },
-      )
-        .catch(unasked)
-        .finally(() => {
-          for (const sig of ['SIGINT', 'SIGTERM'] as const) process.off(sig, leave)
-        })
   const told = new Set<string>()
   let shown = 0
   let inLine = false
@@ -184,9 +141,7 @@ async function ask(a: ParsedArgs, words: string[], io: Io, rt: Runtime): Promise
       ...(model ? { model } : {}),
       ...(effort ? { effort } : {}),
       ...(read ? { read: read as SideRead } : {}),
-      // WHY: said either way for a question that waited: `expect` alone would count as asking for tools.
-      ...(tools || waited ? { tools } : {}),
-      ...waited,
+      ...(person || a.flags.has('tools') ? { tools: true } : {}),
     },
     (ev) => {
       if (asJson) line(ev)
@@ -238,7 +193,11 @@ async function ask(a: ParsedArgs, words: string[], io: Io, rt: Runtime): Promise
       }
     },
     { replies: person },
-  ).catch(unasked)
+  ).catch(async (err: unknown) => {
+    // WHY: ADR-0161: nobody else knows the copies made for this command.
+    for (const f of files) await detachSide(rt, f.id)
+    throw err
+  })
   process.on('SIGINT', stop)
   process.on('SIGTERM', stop)
   try {

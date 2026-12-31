@@ -27,8 +27,8 @@
 //    `drafts/<id>.lock`, and a chat's only while that chat is there, looked at in the same hold; `remove` takes it once
 //    the chat's file is gone, so none is left behind. That lock may be taken inside a chat's, never the other way round.
 //    One that cannot be read is an error, nothing is written over it, and files still waiting to be sent stay.
-//    ADR-0171: `drafts/<id>.next.json` is the question that waits for the answer before it, under the same lock and
-//    with the same rules. Nothing that finds one sends it: only the page or command it was given to does.
+//    ADR-0171: `drafts/<id>.next.json` is the question its user keeps for after the answer, under the same lock and with
+//    the same rules. Nothing that finds one sends it.
 import { randomBytes } from 'node:crypto'
 import { lstat, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -138,9 +138,7 @@ export interface SideTurn {
   stepsLeftOut?: number
   /** ADR-0163: only while it is answering and waits for the user; never in the chat's own file. */
   ask?: SideAsk
-  /** ADR-0171: a stop was taken for this turn before its end was published; no question that waited goes behind it. */
-  stopAsked?: true
-  /** ADR-0171: the question that waited which this turn was asked from, by the id its page gave it. */
+  /** ADR-0171: the question kept above the box that this turn was asked from, by the id its page gave it. */
   queued?: string
   error?: {
     code: string
@@ -315,7 +313,6 @@ const isTurn = (v: unknown): v is SideTurn =>
     toolsWhy: (x) => optional(x, text),
     steps: (x) => optional(x, isSteps),
     stepsLeftOut: (x) => optional(x, count),
-    stopAsked: (x) => optional(x, isTrue),
     queued: (x) => optional(x, isChatId as (v: unknown) => boolean),
     excerpt: (x) =>
       optional(x, (e) =>
@@ -453,13 +450,6 @@ export const chatTitle = (question: string): string => {
 
 // WHY: ADR-0150: answers this process could not save anywhere on disk, by turn id, so it can still show them.
 const unsaved = new Map<string, SideTurn>()
-
-/** WHY: ADR-0171: a stop's mark is absent only when the disk says just that; any other answer counts as a stop. */
-const marked = (file: string): Promise<boolean> =>
-  lstat(file).then(
-    () => true,
-    (err: NodeJS.ErrnoException) => err.code !== 'ENOENT',
-  )
 
 async function exists(file: string): Promise<boolean> {
   try {
@@ -627,61 +617,28 @@ export class SidechatStore {
     )
   }
 
-  /**
-   * WHY: ADR-0150: `failed` is the error when the answer could not be saved; the live file is then kept. ADR-0171: `turn`
-   * is the end as it was published. A stop is taken under the chat's lock and only while the turn is answered, so the
-   * hold that publishes the end knows of every stop that was taken, however the Host ended. A stop once seen stays
-   * seen, and whatever fails up to there counts as one: in doubt nothing goes behind this answer by itself.
-   */
-  async finish(id: string, turn: SideTurn): Promise<{ turn: SideTurn; failed?: unknown }> {
-    let dir: string | null | undefined
-    let asked = false
-    const end = (): SideTurn => (asked ? { ...turn, stopAsked: true } : turn)
-    const look = async (): Promise<SideTurn> => {
-      asked ||= await (async () => {
-        dir ??= await this.folder('chats', false)
-        return dir !== null && (await marked(join(dir, `${id}.${turn.id}.stop`)))
-      })().catch(() => true)
-      return end()
-    }
-    const live = () => this.writeLive(id, { turn: turn.id, answer: turn.answer, end: end() })
-    await (async () => {
-      dir = (await this.folder('chats', true))!
-      await this.locked(join(dir, `${id}.lock`), async () => {
-        await look()
-        await live()
-      })
-    })().catch(() => {
-      asked = true
-      return live().catch(() => {})
-    })
+  /** WHY: ADR-0150: resolves to the error when the answer could not be saved; the live file is then kept. */
+  async finish(id: string, turn: SideTurn): Promise<unknown> {
     let failed: unknown
+    await this.writeLive(id, { turn: turn.id, answer: turn.answer, end: turn }).catch(() => {})
     for (let i = 0; i < 3; i++)
       try {
         if (i) await new Promise((r) => setTimeout(r, 100))
-        await this.update(id, async (now) => {
-          if (!now) return undefined
-          const said = await look()
-          return {
-            ...now,
-            updatedAt: new Date().toISOString(),
-            turns: now.turns.map((t) => (t.id === turn.id ? said : t)),
-          }
-        })
+        await this.update(
+          id,
+          (now) =>
+            now && {
+              ...now,
+              updatedAt: new Date().toISOString(),
+              turns: now.turns.map((t) => (t.id === turn.id ? turn : t)),
+            },
+        )
         await this.clearLive(id, turn.id).catch(() => {})
-        return { turn: end() }
+        return undefined
       } catch (err) {
         failed = err
       }
-    return { turn: end(), failed }
-  }
-
-  /** ADR-0171: whether a stop was taken for `turn`: its mark while the end is being published, the saved turn after. */
-  async stopTaken(id: string, turn: string): Promise<boolean> {
-    const dir = await this.folder('chats', false)
-    if (!dir) return true
-    if (await marked(join(dir, `${id}.${turn}.stop`))) return true
-    return (await this.stored(dir, id))?.turns.find((t) => t.id === turn)?.stopAsked === true
+    return failed
   }
 
   async keepUnsaved(id: string, turn: SideTurn): Promise<void> {
@@ -961,24 +918,26 @@ export class SidechatStore {
   }
 
   /**
-   * ADR-0165: false when its chat is gone, and then nothing is written. ADR-0171: `next`: the question that waits. One
-   * waits at a time: `other` when another one, with another id, is kept already, and then nothing is written either.
-   * `replaces`: the id of the one this was edited from, which it takes the place of in the same hold. `yields`: a box
-   * that is given back words from a card: it takes the place of nothing but the same, so `other` for any other box.
+   * ADR-0165: false when its chat is gone, and then nothing is written. ADR-0171: `other` when other words are there that
+   * stay, and then nothing is written either. `yields`: a box given back the words of a kept question takes the place
+   * of the same words only. `next`: the question kept above the box; one is kept at a time, and `replaces` is the id of
+   * the one it was edited from. A box that holds the same words is where it came from, and is given up in the same hold.
    */
   async saveDraft(
     draft: StoredDraft,
-    next = false,
-    replaces?: string,
-    yields = false,
+    { next = false, replaces, yields }: { next?: boolean; replaces?: string; yields?: boolean } = {},
   ): Promise<boolean | 'other'> {
     const saved = await this.draftLocked(draft.id, async (drafts) => {
       if (draft.chat && !(await this.chatThere(draft.id))) return undefined
       const now = await drafts.get(draft.id, next)
-      if (next && now?.queued && now.queued !== draft.queued && now.queued !== replaces)
+      if (
+        now &&
+        (next ? now.queued !== draft.queued && now.queued !== replaces : yields && !sameWords(now, draft))
+      )
         return 'other' as const
-      if (yields && now && !sameWords(now, draft)) return 'other' as const
       await drafts.put(draft, next)
+      const box = next && (await drafts.get(draft.id).catch(() => undefined))
+      if (box && sameWords(box, draft)) await drafts.drop(draft.id)
       return { first: !now }
     })
     if (saved === 'other') return saved
@@ -986,26 +945,17 @@ export class SidechatStore {
     return Boolean(saved)
   }
 
-  /** ADR-0171: `queued`: only the question that waits with this id goes; one kept before ids has none and goes too. */
-  clearDraft(id: string, next = false, queued?: string): Promise<void> {
+  /** ADR-0171: `next`: the question kept above the box, only while it is the one with this id. */
+  clearDraft(id: string, next?: string): Promise<void> {
+    const which = next !== undefined
     return this.dropDraft(
       id,
       async (drafts) => {
-        const now = await drafts.get(id, next)
-        return !queued || !now?.queued || now.queued === queued
+        const now = await drafts.get(id, which)
+        return !which || now?.queued === next
       },
-      next,
+      which,
     )
-  }
-
-  /** ADR-0171: the question that waits for `chat`, when sideby still keeps it. */
-  next(chat: string): Promise<StoredDraft | undefined> {
-    return new SideDrafts(this.stateDir).shown(chat, true)
-  }
-
-  /** ADR-0171: the waiting question that was taken waits no more: the one with this id, and no other. */
-  takeNext(chat: string, queued: string): Promise<void> {
-    return this.dropDraft(chat, async (d) => (await d.get(chat, true))?.queued === queued, true)
   }
 
   /**

@@ -135,7 +135,7 @@ it('what the user did last to a draft is what stays, and a question sent from it
   })
 })
 
-it('a question that waits is kept beside the box, never as the box, and goes with its chat; its file stays; the bridge passes it on (ADR-0171)', async () => {
+it('a question kept above the box is beside the box, never in its place, and goes with its chat; no words of another page go for it; the bridge passes it on (ADR-0171)', async () => {
   await withFakeHome(async (h) => {
     const rt = await createRuntime({ env: h.env })
     const dir = join(rt.paths.stateDir, 'sidechat/drafts')
@@ -163,8 +163,7 @@ it('a question that waits is kept beside the box, never as the box, and goes wit
       code: 'bad-value',
     })
     await saveSideDraft(rt, { ...about, chat, question: 'in the box' })
-    // WHY: no answer is being written, so nothing it could wait behind was read: kept, and only its user sends it.
-    assert.deepEqual(await waits(one, 'and then?', { files }), { id: chat, kept: true, armed: false })
+    assert.deepEqual(await waits(one, 'and then?', { files }), { id: chat, kept: true })
     const names = [`${chat}.json`, `${chat}.next.json`]
     assert.deepEqual((await readdir(dir)).sort(), names)
     assert.equal((await stat(join(dir, names[1]!))).mode & 0o777, 0o600)
@@ -192,13 +191,13 @@ it('a question that waits is kept beside the box, never as the box, and goes wit
     await saveSideDraft(rt, { ...about, chat, question: '' })
     assert.deepEqual(await kept(), [undefined, 'and then?'], 'an emptied box leaves it')
     assert.deepEqual(await back('and then?'), { id: chat, kept: true })
+    // WHY: the box a question came from goes in the hold that keeps it, and only while it holds just that question.
+    await waits(one, 'and then?')
+    assert.deepEqual(await kept(), [undefined, 'and then?'])
+    await saveSideDraft(rt, { ...about, chat, question: 'beta' })
+    await waits(one, 'and then?', { files })
+    assert.deepEqual(await kept(), ['beta', 'and then?'])
     await saveSideDraft(rt, { ...about, chat, question: '' })
-    // WHY: a stop's mark is absent only when the disk says just that.
-    const chats = join(rt.paths.stateDir, 'sidechat/chats')
-    await writeFile(join(chats, `${chat}.t1.stop`), '')
-    const st = new SidechatStore(rt.paths.stateDir)
-    assert.deepEqual([await st.stopTaken(chat, 't1'), await st.stopTaken(chat, 't2')], [true, false])
-    assert.equal(await st.stopTaken(chat, 't1.stop/x'), true, 'ENOTDIR says nothing of the mark')
 
     mock.timers.enable({ apis: ['Date'], now: Date.now() + 2 * DAY })
     try {
@@ -208,7 +207,7 @@ it('a question that waits is kept beside the box, never as the box, and goes wit
     }
     assert.deepEqual(await readdir(join(rt.paths.stateDir, 'sidechat/files')), [`new.${file!.id}`])
 
-    let asked: { after?: unknown; queued?: unknown } = {}
+    let asked: { queued?: unknown } = {}
     const bridge = createOrcaBridgeHandler({
       getRuntime: async () => rt,
       askSide: async (_rt, input) => {
@@ -218,15 +217,8 @@ it('a question that waits is kept beside the box, never as the box, and goes wit
     })
     const said = async (method: string, params: Record<string, unknown>) =>
       (await bridge.handle(method, params)) as { next?: { question: string }; draft?: object; can?: object }
-    // WHY: a page says which answer and which kept question; a mode it sends is not passed on, and without the id
-    // nothing is asked.
-    const after = { turn: 't1', mode: 'bypassPermissions' }
-    await assert.rejects(
-      said('sidechat.ask', { chat, question: 'and then?', after }),
-      /what sideby keeps of it/,
-    )
-    await assert.rejects(said('sidechat.ask', { chat, question: 'and then?', after, queued: one }), /enough/)
-    assert.deepEqual([asked.after, asked.queued], [{ turn: 't1' }, one])
+    await assert.rejects(said('sidechat.ask', { chat, question: 'and then?', queued: one }), /enough/)
+    assert.equal(asked.queued, one)
     await said('sidechat.draft', { ...about, chat, next: true, queued: one, question: 'changed' })
     const shown = (await said('sidechat.show', { chat })) as { next?: { question: string; queued: string } }
     assert.deepEqual(
@@ -234,7 +226,7 @@ it('a question that waits is kept beside the box, never as the box, and goes wit
       ['changed', one, undefined],
       'not kept as the box',
     )
-    assert.deepEqual((await said('sidechat.list', session)).can, { wait: true })
+    assert.deepEqual((await said('sidechat.list', session)).can, { next: true })
     assert.equal((await said('sidechat.list', {})).can, undefined)
     await said('sidechat.draft', { chat, next: true, queued: one, question: '' })
     assert.deepEqual(await readdir(dir), [])

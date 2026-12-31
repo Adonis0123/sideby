@@ -8,33 +8,6 @@
         "schemaVersion",
         "type",
         "chat",
-        "after"
-      ],
-      "properties": {
-        "schemaVersion": {
-          "type": "number",
-          "const": 1
-        },
-        "type": {
-          "type": "string",
-          "const": "waiting"
-        },
-        "chat": {
-          "type": "string"
-        },
-        "after": {
-          "type": "string",
-          "description": "The question whose answer is waited for."
-        }
-      },
-      "description": "Only with --wait, and only when the side chat is still answering: the first line. The question is asked once that answer is done; else the next line is an error and nothing was asked."
-    },
-    {
-      "type": "object",
-      "required": [
-        "schemaVersion",
-        "type",
-        "chat",
         "turn"
       ],
       "properties": {
@@ -545,14 +518,9 @@
                       }
                     }
                   },
-                  "stopAsked": {
-                    "type": "boolean",
-                    "const": true,
-                    "description": "sideby took a stop for this question before its end was known, or could not look whether it had. With `done` the answer was whole all the same; no question that waited for it is asked by itself."
-                  },
                   "queued": {
                     "type": "string",
-                    "description": "Asked from a question that waited in the Orca panel: the id it had there."
+                    "description": "Asked from a question kept above the box in the Orca panel: the id it had there."
                   }
                 }
               }
@@ -1062,14 +1030,9 @@
                 }
               }
             },
-            "stopAsked": {
-              "type": "boolean",
-              "const": true,
-              "description": "sideby took a stop for this question before its end was known, or could not look whether it had. With `done` the answer was whole all the same; no question that waited for it is asked by itself."
-            },
             "queued": {
               "type": "string",
-              "description": "Asked from a question that waited in the Orca panel: the id it had there."
+              "description": "Asked from a question kept above the box in the Orca panel: the id it had there."
             }
           }
         },
@@ -1712,14 +1675,9 @@
                 }
               }
             },
-            "stopAsked": {
-              "type": "boolean",
-              "const": true,
-              "description": "sideby took a stop for this question before its end was known, or could not look whether it had. With `done` the answer was whole all the same; no question that waited for it is asked by itself."
-            },
             "queued": {
               "type": "string",
-              "description": "Asked from a question that waited in the Orca panel: the id it had there."
+              "description": "Asked from a question kept above the box in the Orca panel: the id it had there."
             }
           }
         }

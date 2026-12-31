@@ -27,7 +27,6 @@ const MOMENTS = [
   'sent',
   'ended',
   'closed',
-  'stopping',
   'gone',
   'unsent',
   'refused',

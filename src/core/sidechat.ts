@@ -3,7 +3,6 @@
 import { execFile } from 'node:child_process'
 import { realpath, rm, stat } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
-import { setTimeout as sleep } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { claudeSays } from '../families/claude/mod.ts'
 import { titleFromText } from '../families/shared/history-text.ts'
@@ -27,7 +26,7 @@ import {
   sessionPlace,
   wholeFacts,
 } from '../families/sidechat.ts'
-import { type HostAsk, sideMode, stricterMode, type ToolPart } from '../families/sidechat-tools.ts'
+import { type HostAsk, stricterMode, type ToolPart } from '../families/sidechat-tools.ts'
 import { sideQuote } from '../panel/sidechat-page.ts'
 import type { Runtime } from '../runtime.ts'
 import type { Account, Env, ModelChoice, QuotaResult } from '../types.ts'
@@ -198,25 +197,10 @@ export interface SideInput {
    */
   tools?: boolean
   /**
-   * ADR-0171: this question was submitted while `turn` of `chat` was still answered, and waited for it. It is taken only
-   * while that turn is the newest one, ended whole, and no stop was taken for it; else `queue-held`.
-   */
-  after?: SideAfter
-  /**
-   * ADR-0171: this question is the one sideby keeps as waiting for `chat`, by the id its page gave it. It is taken only
-   * while sideby still keeps that one, which goes with it; the box's own draft stays. With `after`, who answers and
-   * what the answer may do is what sideby itself read when it kept the question, never what the request says.
+   * ADR-0171: its user pressed Send on the question kept above the box of `chat`, by the id its page gave it. It is
+   * taken once: what sideby keeps under that id goes with it, and the box's own draft stays.
    */
   queued?: string
-}
-
-export interface SideAfter {
-  turn: string
-  /**
-   * WHY: only from `waitSide`, in the command that waited: the permission mode sideby read when the question was given.
-   * With `queued` it is not looked at.
-   */
-  mode?: string
 }
 
 /** WHY: ADR-0150: whose service an Account is: `api <ref>` with its own key, else its Family; `? <ref>` when it is gone. */
@@ -616,19 +600,6 @@ async function pinFor(
   return { a, pin: pin.model && answererOf(a.family)!.effortInModel ? plain : pin }
 }
 
-/** WHY: one place says who answers a question as it was given: for asking it, and for what one that waits was given with. */
-async function whoFor(
-  rt: Runtime,
-  prefs: SidePrefs,
-  source: Service,
-  input: Pick<SideInput, 'account' | 'follow'>,
-) {
-  const named = input.account ? (await rt.resolve(input.account)).ref : undefined
-  const held = input.follow ? undefined : await pinFor(rt, prefs, source)
-  const pin = held && (named ?? held.a.ref) === held.a.ref ? held : undefined
-  return { pin, account: pin?.a ?? (await pickAnswerer(rt, source, named)) }
-}
-
 async function pickAnswerer(rt: Runtime, source: Service, named?: string): Promise<Account> {
   if (named) {
     const a = await rt.resolve(named)
@@ -886,14 +857,8 @@ export async function askSide(
     throw fail('too-many-skills', 'A question takes one skill; leave the others out')
   if (input.draft !== undefined && !isChatId(input.draft))
     throw fail('bad-value', 'A draft is named by the id sideby gave it')
-  const after: unknown = input.after
-  if (after !== undefined) {
-    const named = isPlainObject(after) && typeof after.turn === 'string' && after.turn !== ''
-    if (!named || !input.chat || (after.mode !== undefined && typeof after.mode !== 'string'))
-      throw fail('bad-value', 'A question that waited names its side chat and the answer it waited for')
-  }
   if (input.queued !== undefined && (!input.chat || !isChatId(input.queued)))
-    throw fail('bad-value', 'A question that waited names its side chat and the id it was kept with')
+    throw fail('bad-value', 'A kept question names its side chat and the id it was kept with')
   if (rt.env[SIDE_RUN_ENV]) throw onlyUser()
   const quotes = given.map((q) => sideQuote(q).text).filter(Boolean)
   checkChoice(input)
@@ -931,23 +896,8 @@ async function beginSide(
   goOn()
   const st = store(rt)
   const before = input.chat ? await getSide(rt, input.chat) : undefined
-  // WHY: ADR-0171: before `busy`: a question that waited and comes twice, or too early, was not asked a second time.
-  const waiting = input.queued ? await waitingAs(st, input, before) : undefined
-  if (input.after) await mayFollow(st, before, input.after)
-  const sameAs = (files: string[]) => (d: StoredDraft) =>
-    isDeepStrictEqual(
-      [question, quotes, files, input.skills?.map((s) => s.name) ?? []],
-      [
-        d.question.trim(),
-        (d.quotes ?? []).map((q) => sideQuote(q).text).filter(Boolean),
-        (d.files ?? []).map((f) => f.id),
-        (d.skills ?? []).map((s) => s.name),
-      ],
-    )
-  // WHY: ADR-0171: what goes by itself is what sideby kept, word for word: a page that holds older words under the
-  // id sends them only when its user presses for it.
-  if (waiting && !sameAs((input.files ?? []).map((f) => f.id))(waiting))
-    throw queueHeld(before!.id, 'What sideby keeps of this question is not what this page holds')
+  // WHY: ADR-0171: before `busy`, so a request that comes twice hears that its question was asked.
+  onlyOnce(before, input.queued)
   if (before?.turns.at(-1)?.status === 'answering')
     throw fail('busy', 'This side chat is still answering; wait for it, stop it, or start another one')
   const id = before?.session.sessionId ?? input.session
@@ -973,12 +923,12 @@ async function beginSide(
     before?.session.title ||
     titleFromText(record.first ?? record.entries.flatMap((e) => (e.kind === 'user' ? [e.text] : []))[0] ?? '')
   const source = await sourceOf(rt, target.account)
+  const named = input.account ? (await rt.resolve(input.account)).ref : undefined
   const chose = Boolean(input.account || input.model || input.effort)
   const own = await sessionChoice(target.family, target.transcript).catch(() => ({}))
-  const { pin, account } = await whoFor(rt, prefs, source, input)
-  // WHY: ADR-0171: it goes to the Account it was submitted under, while that is still the same service, or not by itself.
-  if (input.after && waiting && (waiting.account !== account.ref || waiting.service !== serviceOf(account)))
-    throw queueHeld(before!.id, 'Another account would answer this question now than when it was given')
+  const held = input.follow ? undefined : await pinFor(rt, prefs, source)
+  const pin = held && (named ?? held.a.ref) === held.a.ref ? held : undefined
+  const account = pin?.a ?? (await pickAnswerer(rt, source, named))
   const base = await baseChoice(rt, account, source, own)
   const given = {
     ...(input.model ? { model: input.model } : {}),
@@ -994,13 +944,8 @@ async function beginSide(
   const read: SideRead = whole?.can && choice.model === whole.model ? 'whole' : 'part'
   // WHY: ADR-0163: the answer may take the session's place only as far as its user can be asked.
   const most = deps.replies === false ? 'default' : 'bypassPermissions'
-  // WHY: ADR-0171: a question that waited counts from when it was submitted: the mode read then is the first one, and it
-  // has tools only if it had them then. What sideby kept says so; `after.mode` only for the command that waited itself.
-  const then =
-    input.after &&
-    (waiting ? { mode: waiting.mode, tools: waiting.tools === true } : { mode: input.after.mode })
-  const wants = (input.tools ?? input.expect?.tools !== undefined) && then?.tools !== false
-  let strictest = then ? sideMode(then.mode) : 'bypassPermissions'
+  const wants = input.tools ?? input.expect?.tools !== undefined
+  let strictest = 'bypassPermissions'
   const look = async (a: Account, from: Service): Promise<SideToolsNow> => {
     const got: SideToolsNow =
       wants && canTools(a, from, target) ? await toolsNow(target) : { can: false, mode: 'default' }
@@ -1080,11 +1025,7 @@ async function beginSide(
   const taken: SideClaim[] = []
   const begin = async (now: SideChat | undefined): Promise<SideChat> => {
     goOn()
-    // WHY: ADR-0171: judged in the hold that takes the question, so of two that waited for one answer one is taken, and
-    // what was kept of it is still what was read before.
-    if (input.after) await mayFollow(st, now, input.after)
-    if (input.queued && (await waitingAs(st, input, now))?.savedAt !== waiting?.savedAt)
-      throw queueHeld(chatId)
+    onlyOnce(now, input.queued)
     if (now?.turns.at(-1)?.status === 'answering')
       throw fail('busy', 'This side chat is still answering; wait for it, stop it, or start another one')
     if (before && !now) throw gone(chatId)
@@ -1133,15 +1074,20 @@ async function beginSide(
   if (!before) void st.prune(session).catch(() => {})
   answering.set(chatId, ctrl)
   // WHY: ADR-0165: a partial text saved while the user typed goes too, but not one that is about something newer.
-  const isIt = sameAs(attached.map((f) => f.id))
-  // WHY: ADR-0171: a question that waited takes what sideby kept of it, by its id, and nothing else: words in the box
-  // that read the same are another question.
+  const inBox = [question, quotes, attached.map((f) => f.id), input.skills?.map((s) => s.name) ?? []]
   const undrafted = input.queued
-    ? st.takeNext(chatId, input.queued).catch(() => {})
+    ? st.clearDraft(chatId, input.queued).catch(() => {})
     : st
         .takeDraft(
           { session, ...(before ? { chat: chatId } : {}), ...(input.draft ? { named: input.draft } : {}) },
-          (d) => (input.draft !== undefined && Date.parse(d.savedAt) <= startedAt) || isIt(d),
+          (d) =>
+            (input.draft !== undefined && Date.parse(d.savedAt) <= startedAt) ||
+            isDeepStrictEqual(inBox, [
+              d.question.trim(),
+              (d.quotes ?? []).map((q) => sideQuote(q).text).filter(Boolean),
+              (d.files ?? []).map((f) => f.id),
+              (d.skills ?? []).map((s) => s.name),
+            ]),
         )
         .catch(() => {})
   const receiver = sameService(account, source)
@@ -1648,8 +1594,7 @@ async function answer(
     ...kept(),
     ...(error && why !== 'stopped' ? { error } : {}),
   }
-  const { failed, turn: said } = await st.finish(chatId, finished)
-  finished = said
+  const failed = await st.finish(chatId, finished)
   if (failed) {
     finished = {
       ...finished,
@@ -1836,7 +1781,7 @@ export interface SideDraft {
   /** ADR-0165: the names of attached files that are not there any more. */
   lost?: string[]
   skills?: { name: string }[]
-  /** ADR-0171: of a question that waits, the id its page gave it. */
+  /** ADR-0171: of the question kept above the box, the id its page gave it. */
   queued?: string
   savedAt: string
 }
@@ -1844,18 +1789,13 @@ export interface SideDraft {
 export interface SideDraftInput {
   id?: string
   chat?: string
-  /** ADR-0171: the question that waits for the answer before it, kept beside the box's draft; needs `chat` and `queued`. */
+  /** ADR-0171: the question its user keeps for after the answer, beside the box's draft; needs `chat` and `queued`. */
   next?: boolean
-  /** ADR-0171: the id its page gave the question that waits. With no question, only the one with this id goes. */
+  /** ADR-0171: the id its page gave that question. With nothing in it, only the one with this id goes. */
   queued?: string
-  /** ADR-0171: the id of the one it was edited from: that one goes for this one, in the same hold. */
+  /** ADR-0171: the id of the one it was edited from, which goes for it in the same hold. */
   replaces?: string
-  /** ADR-0171: for one that waits, how an ask would say who answers, and what its user sees of that (`expect`). */
-  account?: string
-  follow?: boolean
-  tools?: boolean
-  expect?: Pick<SideExpect, 'account' | 'service' | 'tools'> & { mode?: string }
-  /** ADR-0171: for a box that gets the words of a card back: a box that holds other words by now stays (`kept: false`). */
+  /** ADR-0171: for a box that gets the words of a kept question back: other words that are there stay (`kept: false`). */
   yields?: boolean
   session?: string
   sessionAccount?: string
@@ -1865,21 +1805,15 @@ export interface SideDraftInput {
   skills?: readonly { name: string }[]
 }
 
-/**
- * ADR-0165: all of what is in the box, as it stands; with nothing in it the draft goes. ADR-0171: for a question that
- * waits, `armed` says that it may go by itself: sideby read, now, the answer it waits behind, who answers and what
- * that answer may do, and that is what its user sees. Kept without that, only its user sends it.
- */
+/** ADR-0165: all of what is in the box, as it stands; with nothing in it the draft goes. */
 export async function saveSideDraft(
   rt: Runtime,
   input: SideDraftInput,
-  deps: Pick<SideDeps, 'live' | 'procs'> & { read?: ReturnType<typeof readWaiting> } = {},
-): Promise<{ id?: string; kept: boolean; armed?: boolean }> {
+): Promise<{ id?: string; kept: boolean }> {
   const bad = (what: string) => fail('bad-value', `This draft was not kept: ${what}`)
-  const { question, quotes = [], files = [], skills = [], chat } = input
+  const { question, quotes = [], files = [], skills = [], chat, queued, replaces } = input
   const next = input.next === true
   if (typeof question !== 'string') throw bad('its question is a text')
-  if (next && !chat) throw bad('a question that waits names its side chat')
   if (question.length > MAX_DRAFT)
     throw fail(
       'draft-too-long',
@@ -1892,14 +1826,13 @@ export async function saveSideDraft(
   if (!isNames(skills) || skills.length > MAX_SKILLS) throw bad('it names at most one skill')
   if (chat !== undefined && !isChatId(chat)) throw gone(chat)
   if (input.id !== undefined && !isChatId(input.id)) throw bad('its id is not one sideby gave')
-  const { queued, replaces } = input
-  if (next && (queued === undefined || !isChatId(queued))) throw bad('a question that waits has an id')
-  if (replaces !== undefined && !(next && isChatId(replaces)))
-    throw bad('it replaces a question that waits, by its id')
+  if (next && (!chat || !isChatId(queued ?? '')))
+    throw bad('a kept question names its side chat and has an id')
+  if (replaces !== undefined && !isChatId(replaces)) throw bad('it replaces a kept question by its id')
   const st = store(rt)
   const given = chat ?? input.id
   if (!question.trim() && !quotes.length && !files.length && !skills.length) {
-    if (given) await st.clearDraft(given, next, next ? queued : undefined)
+    if (given) await st.clearDraft(given, next ? queued : undefined)
     return { ...(given ? { id: given } : {}), kept: false }
   }
   const [account, sessionId] = [input.sessionAccount, input.session]
@@ -1914,28 +1847,19 @@ export async function saveSideDraft(
     ...(files.length ? { files: files.map((f) => ({ id: f.id, name: attachedName(f) })) } : {}),
     ...(skills.length ? { skills: skills.map((s) => ({ name: s.name.slice(0, 200) })) } : {}),
     savedAt: new Date().toISOString(),
+    ...(next ? { queued } : {}),
   }
-  if (!next) {
-    const saved = await st.saveDraft(draft, false, undefined, input.yields === true)
-    if (!saved) throw gone(id)
-    return { id, kept: saved === true }
-  }
-  const first = await (deps.read ?? readWaiting(rt, input, deps))
-  // WHY: ADR-0171: read again right before it is kept: a mode that was wider only for the moment of one reading is none.
-  const stamp = first && within(first, await readWaiting(rt, input, deps), input.expect?.mode)
-  const saved = await st.saveDraft({ ...draft, queued: queued!, ...stamp }, true, replaces)
-  if (saved === 'other')
+  const saved = await st.saveDraft(draft, { next, replaces, yields: input.yields === true })
+  if (saved === 'other' && next)
     throw fail(
       'queue-full',
-      'Another question already waits in this side chat, and one waits at a time. Send, edit or remove that one first',
+      'Another question is already kept in this side chat, and there is room for one. Send, edit or remove that one first',
     )
   if (!saved) throw gone(id)
-  return { id, kept: true, armed: Boolean(stamp) }
+  return { id, kept: saved === true }
 }
 
-async function shownDraft(rt: Runtime, stored: StoredDraft): Promise<SideDraft> {
-  // WHY: ADR-0171: what sideby read for a question that waits is its own record, and is shown to nobody.
-  const { session: _s, files, behind: _b, account: _a, service: _v, tools: _t, mode: _m, ...draft } = stored
+async function shownDraft(rt: Runtime, { session: _s, files, ...draft }: StoredDraft): Promise<SideDraft> {
   const kept = new SideFiles(rt.paths.stateDir)
   const seen = await Promise.all(
     (files ?? []).map((f) =>
@@ -1961,7 +1885,7 @@ export async function listSideDrafts(
 
 /**
  * ADR-0165: what waits in the box of this side chat; one that cannot be read must not hide the chat. ADR-0171: `next`:
- * the question that waits for the answer before it. Whoever shows it sends it only when its user presses for that.
+ * the question kept above the box. Whoever shows it sends it only when its user presses for that.
  */
 export async function sideDraftOf(rt: Runtime, chat: string, next = false): Promise<SideDraft | undefined> {
   const draft = await new SideDrafts(rt.paths.stateDir).shown(chat, next).catch(() => undefined)
@@ -1980,151 +1904,13 @@ const wholeFailed = (title: string, what: string, turn: SideTurn): NonNullable<S
 const gone = (id: string) =>
   fail('no-chat', `There is no side chat ${id}; run \`sideby sidechat list\` to see the ones kept`)
 
-const queueHeld = (
-  id: string,
-  why = 'The answer this question waited for did not finish, or another question came first',
-) =>
-  fail(
-    'queue-held',
-    `${why}, so nothing was asked. Look at it with \`sideby sidechat show ${id}\`, then ask again`,
-  )
-const STOP_TAKEN = 'The answer this question waited for was stopped'
-
-/**
- * ADR-0171: a question that waited goes only while the turn it names is the newest one, ended whole, and no stop was
- * taken for it. A stop that came while the Host was already ending leaves the turn `done`; its mark, and after it the
- * saved turn, still say that it was asked for. A look that fails counts as a stop: nothing goes by itself in doubt.
- */
-async function mayFollow(st: SidechatStore, chat: SideChat | undefined, after: SideAfter): Promise<void> {
-  const last = chat?.turns.at(-1)
-  if (!chat || last?.id !== after.turn || (last.status !== 'done' && last.status !== 'stopped'))
-    throw queueHeld(chat?.id ?? '')
-  if (last.status === 'stopped' || last.stopAsked || (await st.stopTaken(chat.id, last.id).catch(() => true)))
-    throw queueHeld(chat.id, STOP_TAKEN)
-}
-
-/**
- * ADR-0171: a question that waited is asked once: an id that a turn of its side chat carries is spent, whoever asks
- * and however. One that goes by itself must also be what sideby kept to wait for that very turn, and what sideby read
- * for it then is given back: who answers, with tools or not, in which mode.
- */
-async function waitingAs(
-  st: SidechatStore,
-  input: SideInput,
-  chat: SideChat | undefined,
-): Promise<StoredDraft | undefined> {
-  const id = chat?.id ?? input.chat!
-  if (chat?.turns.some((t) => t.queued === input.queued))
-    throw queueHeld(id, 'This question was asked already, here or from another page')
-  if (!input.after) return undefined
-  const kept = await st.next(id).catch(() => undefined)
-  const read = kept?.account && kept.service
-  if (!kept || kept.queued !== input.queued || kept.behind !== input.after.turn || !read) throw queueHeld(id)
-  return kept
-}
-
-export const SIDE_WAIT_MS = 30 * 60_000
-const SIDE_LOOK_MS = 500
-
-export interface SideWaitDeps extends Pick<SideDeps, 'live' | 'procs' | 'signal'> {
-  /** WHY: told once, before the first wait, and only when there is an answer to wait for. */
-  waiting?: (turn: string) => void
-  sleep?: (ms: number, signal?: AbortSignal) => Promise<unknown>
-  now?: () => number
-}
-
-/**
- * ADR-0171: what a question that waits is kept with: read by sideby itself and now, not taken from what a page
- * remembers; in any doubt nothing, and it is only kept. A caller whose save has to wait its turn reads before that wait.
- */
-export async function readWaiting(
-  rt: Runtime,
-  input: SideDraftInput,
-  deps: Pick<SideDeps, 'live' | 'procs'> = {},
-): Promise<Pick<StoredDraft, 'behind' | 'account' | 'service' | 'tools' | 'mode'> | undefined> {
-  try {
-    const { chat, expect: sees } = input
-    if (!chat || !sees) return undefined
-    const now = await getSide(rt, chat)
-    const behind = now.turns.at(-1)
-    if (behind?.status !== 'answering') return undefined
-    const { account, place } = await readNow(rt, now, { ...input, tools: sees.tools === true }, deps)
-    const service = serviceOf(account)
-    if (sees.account !== account.ref || sees.service !== service || sees.tools !== place.can) return undefined
-    return { behind: behind.id, account: account.ref, service, tools: place.can, mode: place.mode }
-  } catch {
-    return undefined
-  }
-}
-
-type Waiting = NonNullable<Awaited<ReturnType<typeof readWaiting>>>
-/**
- * ADR-0171: what holds of two readings and of the mode the page shows: the stricter mode of the readings, and nothing
- * when they are of another answer or Account, or when that mode is still wider than what the user sees.
- */
-function within(a: Waiting, b: Waiting | undefined, seen?: string): Waiting | undefined {
-  if (!b || a.behind !== b.behind || a.account !== b.account || a.service !== b.service) return undefined
-  const mode = stricterMode(a.mode ?? 'default', b.mode ?? 'default')
-  if (a.tools !== b.tools || (seen !== undefined && stricterMode(mode, seen) !== mode)) return undefined
-  return { ...a, mode }
-}
-
-/**
- * ADR-0171: who would answer a question about this side chat's session now, and what that answer may do: sideby's own
- * reading, for a question that is given now and asked later.
- */
-async function readNow(
-  rt: Runtime,
-  chat: SideChat,
-  given: Pick<SideInput, 'account' | 'follow' | 'tools'>,
-  deps: Pick<SideDeps, 'live' | 'procs'> = {},
-): Promise<{ account: Account; place: SideToolsNow }> {
-  const { target } = await findSide(rt, chat.session.sessionId, chat.session.account, deps)
-  const source = await sourceOf(rt, target.account)
-  const { account } = await whoFor(rt, await store(rt).prefs(), source, given)
-  const place: SideToolsNow =
-    given.tools && canTools(account, source, target)
-      ? await toolsNow(target)
-      : { can: false, mode: 'default' }
-  return { account, place }
-}
-
-/**
- * ADR-0171: for a question given to a command while the answer before it is written. Nothing when that side chat is
- * not answering: it is then asked as any other. Else this call waits, and gives what the question is asked with when
- * that answer ended whole; after a stop, a failure, another question or 30 minutes it is `queue-held`. It only reads
- * the side chat's file, twice a second, and ends with its caller: nothing else holds the question or sends it later.
- * What would answer is looked at before the wait, so the question goes to no other Account, with no other tools and in
- * no wider mode than when it was given.
- */
-export async function waitSide(
-  rt: Runtime,
-  given: Pick<SideInput, 'account' | 'follow' | 'tools'> & { chat: string },
-  deps: SideWaitDeps = {},
-): Promise<Required<Pick<SideInput, 'after' | 'expect'>> | undefined> {
-  const id = given.chat
-  const chat = await getSide(rt, id)
-  const behind = chat.turns.at(-1)
-  if (behind?.status !== 'answering') return undefined
-  const { account, place } = await readNow(rt, chat, given, deps)
-  deps.waiting?.(behind.id)
-  const nap = deps.sleep ?? ((ms, signal) => sleep(ms, undefined, { signal }).catch(() => {}))
-  const clock = deps.now ?? Date.now
-  const until = clock() + SIDE_WAIT_MS
-  for (;;) {
-    await nap(SIDE_LOOK_MS, deps.signal)
-    if (deps.signal?.aborted) throw queueHeld(id, 'The wait was ended before the answer was')
-    const last = (await getSide(rt, id)).turns.at(-1)
-    if (last?.id !== behind.id || (last.status !== 'done' && last.status !== 'answering')) throw queueHeld(id)
-    if (last.stopAsked) throw queueHeld(id, STOP_TAKEN)
-    if (last.status === 'done')
-      return {
-        after: { turn: behind.id, mode: place.mode },
-        expect: { account: account.ref, service: serviceOf(account), tools: place.can },
-      }
-    if (clock() >= until)
-      throw queueHeld(id, 'The answer this question waited for was not done after 30 minutes')
-  }
+/** ADR-0171: an id that a turn of the side chat carries is spent, whichever page sends it, however often. */
+function onlyOnce(chat: SideChat | undefined, queued?: string): void {
+  if (queued && chat?.turns.some((t) => t.queued === queued))
+    throw fail(
+      'asked-already',
+      `This question was asked already, here or from another page; look at it with \`sideby sidechat show ${chat.id}\``,
+    )
 }
 
 export async function getSide(rt: Runtime, id: string): Promise<SideChat> {

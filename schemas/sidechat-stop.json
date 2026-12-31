@@ -514,14 +514,9 @@
                   }
                 }
               },
-              "stopAsked": {
-                "type": "boolean",
-                "const": true,
-                "description": "sideby took a stop for this question before its end was known, or could not look whether it had. With `done` the answer was whole all the same; no question that waited for it is asked by itself."
-              },
               "queued": {
                 "type": "string",
-                "description": "Asked from a question that waited in the Orca panel: the id it had there."
+                "description": "Asked from a question kept above the box in the Orca panel: the id it had there."
               }
             }
           }

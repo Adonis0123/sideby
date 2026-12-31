@@ -66,5 +66,5 @@ A Host can load one named skill without giving it a permission and with the requ
 ## Amended 2026-12-31
 
 - **Decision 9**: after the first step the panel says "Thinking" again while no step runs and no word has come. The Host has said by then that the step ended, and the line before that looked like a slow command.
-- **Decision 8**: a question that waits for the answer before it (ADR-0171) is kept beside the draft of its side chat, in `<chat>.next.json`, with the same folder, lock and age. A request about the box never touches it.
+- **Decision 8**: the next question, kept above the box while an answer is written (ADR-0171), is a draft beside that of its side chat, in `<chat>.next.json`, with the same folder, lock and age.
 - The skills are listed as in Orca Chat: those of the project first, then by name. By how often each is called, one that commits and pushes could stand first, where Enter takes it.

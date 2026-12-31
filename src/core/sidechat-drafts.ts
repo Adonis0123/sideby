@@ -16,17 +16,8 @@ export interface StoredDraft {
   files?: { id: string; name: string }[]
   skills?: { name: string }[]
   savedAt: string
-  /**
-   * ADR-0171: only of a question that waits. `queued`: the id its page gave it. What sideby itself read when it was
-   * kept, and only then: `behind` the turn it waits for, `account` who answers and `service` whose service that is,
-   * `tools` and `mode` what the answer may do.
-   */
+  /** ADR-0171: only of the question kept above the box: the id its page gave it. */
   queued?: string
-  behind?: string
-  account?: string
-  service?: string
-  tools?: boolean
-  mode?: string
 }
 
 export const MAX_DRAFTS_PER_SESSION = 5
@@ -37,7 +28,7 @@ const MAX_BYTES = 1024 * 1024
 const OWN = /^([a-f0-9]{16})\.json$/
 const NEXT = /^([a-f0-9]{16})\.next\.json$/
 const TEMP = /^\.[a-f0-9]{16}(?:\.next)?\.json\.sideby-[a-f0-9]{12}\.tmp$/
-/** ADR-0171: `next`: the question that waits for the answer before it, in a file of its own beside the box's draft. */
+/** ADR-0171: `next`: the question kept above the box, in a file of its own beside the box's draft. */
 const nameOf = (id: string, next = false) => `${id}${next ? '.next' : ''}.json`
 
 const tooOld = (at: number) => Date.now() - at > DRAFT_MS
@@ -63,8 +54,7 @@ const isDraft = (v: unknown, id: string): v is StoredDraft =>
   each(v.quotes, text) &&
   each(v.files, (x) => has(x, 'id', 'name')) &&
   each(v.skills, (x) => has(x, 'name')) &&
-  ['queued', 'behind', 'account', 'service', 'mode'].every((k) => v[k] === undefined || text(v[k])) &&
-  (v.tools === undefined || typeof v.tools === 'boolean')
+  (v.queued === undefined || text(v.queued))
 
 /** Whether two drafts hold the same, whenever and by whichever page they were saved. */
 export const sameWords = (a: StoredDraft, b: StoredDraft): boolean =>
@@ -104,7 +94,7 @@ export class SideDrafts {
     try {
       v = JSON.parse(r.data)
     } catch {}
-    if (!isDraft(v, id) || (next && v.chat !== id)) throw unreadable('unexpected content')
+    if (!isDraft(v, id) || (next && (v.chat !== id || !v.queued))) throw unreadable('unexpected content')
     return v
   }
 
@@ -166,7 +156,7 @@ export class SideDrafts {
     return dir ? (await stat(join(dir, nameOf(id, next))).catch(() => undefined))?.mtimeMs : undefined
   }
 
-  /** ADR-0171: waiting questions over their age, by the time their file had when that was judged. */
+  /** ADR-0171: kept questions over their age, by the time their file had when that was judged. */
   async overNext(): Promise<{ id: string; at: number }[]> {
     const all = await Promise.all(
       (await this.ids(true)).map(async (id) => ({ id, at: (await this.changed(id, true)) ?? Number.NaN })),
@@ -184,7 +174,7 @@ export class SideDrafts {
     }
   }
 
-  /** ADR-0165: the ids of drafts that belong to a side chat. ADR-0171: a waiting question always does, by its name. */
+  /** ADR-0165: the ids of drafts that belong to a side chat. ADR-0171: a kept question always does, by its name. */
   async ofChats(): Promise<string[]> {
     const all = await Promise.all((await this.ids()).map((id) => this.get(id).catch(() => undefined)))
     return [...new Set([...all.flatMap((d) => (d?.chat ? [d.id] : [])), ...(await this.ids(true))])]

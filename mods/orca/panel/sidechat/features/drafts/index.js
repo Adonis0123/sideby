@@ -8,7 +8,10 @@ export default function drafts(side) {
   /**
    * ADR-0165: by draft id, which for a side chat that was asked is its own. `sent`: the `wantOf` sideby was last asked to
    * keep, null when nobody knows what it has; `first`: the time of the first change after that; `s`: whose box it is
-   * while its side chat was not asked yet.
+   * while its side chat was not asked yet. ADR-0171: `back`: words of a kept question that Edit put into the box, until
+   * its user changes them: sideby writes them only where no other words are, `is` says how far that is (`new` to be asked,
+   * `asked`, `stays` other words are there), and until sideby has them, what it has is not this box's to take away.
+   * `given`: what the box held when it was given to be kept above it, while sideby has not answered.
    */
   const records = new Map()
   const ids = new WeakMap()
@@ -25,7 +28,17 @@ export default function drafts(side) {
     if (own && !ids.has(s)) ids.set(s, newId())
     const id = idOf(s)
     if (!records.has(id))
-      records.set(id, { id, s: own ? s : null, sent: '', first: 0, timer: null, lost: null, long: false })
+      records.set(id, {
+        id,
+        s: own ? s : null,
+        sent: '',
+        first: 0,
+        timer: null,
+        lost: null,
+        long: false,
+        back: null,
+        given: null,
+      })
     return records.get(id)
   }
   /** WHY: a draft is nobody's once its side chat was closed or, asked now, has a draft under its own id: its box is empty. */
@@ -53,8 +66,8 @@ export default function drafts(side) {
     clearTimeout(d.timer)
     d.timer = setTimeout(() => void put(d), dueIn(Date.now(), d.first))
   }
-  /** WHY: `now`: the user leaves, so what is in the box is kept whatever is still on its way. */
-  async function put(d, now = false, yields = false) {
+  /** WHY: `now`: the user leaves, so what is in the box is kept whatever is still on its way. True when sideby said it is. */
+  async function put(d, now = false) {
     clearTimeout(d.timer)
     d.first = 0
     // WHY: a removed side chat took its draft along.
@@ -62,22 +75,37 @@ export default function drafts(side) {
     const { s, body, want } = holds(d)
     d.long = tooLong(body)
     if (s && s === current()) draw(s)
-    if (want === d.sent || d.long) return
+    if (d.back && d.back.want !== want) {
+      // WHY: whether sideby wrote them is not known yet; the box is looked at again when it has answered.
+      if (d.back.is === 'asked' && want === '') return
+      d.back = null
+    }
+    if (want === d.sent || d.long || d.given === want || (d.back && d.back.is !== 'new')) return
     // WHY: until it is taken, a question can come back, and its draft is the only copy that outlives the panel.
     if (s?.sending?.typed && !now) return later(d)
     const some = ![ASKED, LOST, ''].includes(want)
     const about = some && aboutOf(s)
     if (some && !about) return
     d.sent = want
+    const { back } = d
+    if (back) back.is = 'asked'
     const got = await ask('draft', {
       ...(d.s ? { id: d.id } : { chat: d.id }),
       ...about,
       ...(some ? body : EMPTY),
-      ...(yields ? { yields } : {}),
+      ...(back ? { yields: true } : {}),
     })
     // WHY: `sent` is what sideby was asked to keep; only its answer says that it does.
-    // ADR-0171: `kept: false`: other words are there, of another page; they stay until this box is changed by its user.
-    if (got.ok) return got.kept || !some ? want : undefined
+    const yes = got.ok && (got.kept || !some)
+    if (back) {
+      back.is = got.ok ? 'stays' : 'new'
+      // WHY: a box whose words sideby did not write has nothing there: emptied or sent, it takes nothing away.
+      if (d.back === back && yes) d.back = null
+      else if (d.back === back) d.sent = ''
+      // WHY: a failed one is not tried again until something changes, or its user leaves.
+      if (holds(d).want !== want) later(d)
+    }
+    if (got.ok) return yes
     if (got.code === 'old') off = true
     // WHY: nobody asked for a save, so a failed one is not told; the next change, tab or leaving tries again.
     if (d.sent === want) d.sent = null
@@ -92,17 +120,32 @@ export default function drafts(side) {
     for (const d of records.values()) void put(d, true)
   }
   /**
-   * ADR-0171: sideby is asked, now, to keep what this box holds, and has answered that it does. What it was asked
-   * before says nothing here: another page may have put its own words there since.
+   * ADR-0171: for words that move between the box and the card above it. `leave`: the box is empty, and is about to be
+   * filled again. `now`: words of a card stand in it: true once sideby has answered that it keeps them. `give`: what it
+   * holds is about to be given to be kept above it; sideby has the box as it is by then, and gives up a box with these
+   * words in the hold that takes them. `gave`: whether sideby took them.
    */
   side.add('keeper', {
     id: 'drafts',
+    leave: (s) => void put(recordOf(s), true),
     async now(s) {
-      if (off) return false
       const d = recordOf(s)
-      d.sent = null
-      const kept = await put(d, true, true)
-      return kept !== undefined && kept === d.sent && kept === holds(d).want
+      const { want } = holds(d)
+      Object.assign(d, { back: { want, is: 'new' }, sent: '' })
+      return (await put(d, true)) === true && d.sent === want && holds(d).want === want
+    },
+    give(s) {
+      const d = recordOf(s)
+      // WHY: said before the question is, so the words are kept also when sideby refuses that and the panel is gone.
+      void put(d, true)
+      d.given = holds(d).want
+    },
+    gave(s, ok) {
+      const d = recordOf(s)
+      // WHY: what sideby had of these very words went with them, also when that was a save still on its way.
+      if (ok && d.sent === d.given) Object.assign(d, { sent: '', back: null })
+      d.given = null
+      later(d)
     },
   })
 
@@ -154,6 +197,7 @@ export default function drafts(side) {
     of(s, typed) {
       if (off || !typed) return undefined
       const d = recordOf(s)
+      if (d.back) Object.assign(d, { back: null, sent: '' })
       if (d.sent === '') return undefined
       // WHY: a question that comes back may find its draft gone, with a chat removed meanwhile; it is then saved anew.
       d.sent = ASKED

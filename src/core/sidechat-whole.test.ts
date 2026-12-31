@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { EventEmitter, once } from 'node:events'
-import fsp, { appendFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { it } from 'node:test'
@@ -34,7 +33,6 @@ import {
   sideAccounts,
   sideDraftOf,
   stopSide,
-  waitSide,
 } from './sidechat.ts'
 import { SideRunProcesses } from './sidechat-end.ts'
 import { newId, SidechatStore } from './sidechat-store.ts'
@@ -1439,125 +1437,35 @@ it('what an answer with tools started ends with it, also when sideby itself is k
   assert.deepEqual(alive(), [])
 })
 
-it('a question that waited is taken once, only behind the newest answer that ended whole, and in no wider mode than its user saw (ADR-0171)', async () => {
+it('a question kept above the box is asked once by its id, as any other question asked at that moment, and the box stays (ADR-0171)', async () => {
   await withFakeHome(async (h) => {
     const t = await withTools(h, 'bypassPermissions')
     const ok = () => t.tell(starts('m'), says('ok'), ends(50_000))
     const mode = (now: string) => appendFile(join(h.home, RECORD), moded(now))
     const first = await t.go()
     const chat = first.chat.id
-    const st = new SidechatStore(t.rt.paths.stateDir)
     const dir = join(t.rt.paths.stateDir, 'sidechat')
-    const [one, two, three, other] = [newId(), newId(), newId(), newId()]
-    const sees = { account: 'claude:main', service: 'claude', tools: true }
-    const keeps = (queued: string, question: string, more: object = {}) =>
+    const [one, two] = [newId(), newId()]
+    const keeps = (queued: string, question: string, next = true) =>
       saveSideDraft(t.rt, {
-        ...{ session: SID, sessionAccount: 'claude:main', chat, next: true, queued, question },
-        ...{ follow: true, expect: sees, ...more },
+        ...{ session: SID, sessionAccount: 'claude:main', chat, question },
+        ...(next ? { next, queued } : {}),
       })
-    const waited = (turn: string, queued: string, more: Partial<SideInput> = {}) =>
-      t.start({ chat, question: 'and then?', after: { turn, mode: 'bypassPermissions' }, queued, ...more })
-    // WHY: what a page shows is not what sideby reads, by Account or by service: kept, and only its user sends it.
-    for (const shown of [{ account: 'claude:work' }, { service: 'api claude:main' }])
-      assert.equal((await keeps(one, 'and then?', { expect: { ...sees, ...shown } })).armed, false)
-    // WHY: the session is in `plan` when the question is given, whatever a page still shows, and wider again later.
-    // WHY: a mode wider than the page shows is not armed, and one that was wider only at the first reading does not stay.
-    const seen = (now: string) => keeps(one, 'and then?', { expect: { ...sees, mode: now } })
-    assert.equal((await seen('acceptEdits')).armed, false)
-    await mode('plan')
-    assert.equal((await seen('acceptEdits')).armed, true)
-    const ask = {
-      session: SID,
-      sessionAccount: 'claude:main',
-      chat,
-      next: true,
-      queued: one,
-      question: 'and then?',
-    }
-    const wide = { behind: first.turn.id, account: 'claude:main', service: 'claude', tools: true }
-    const read1 = Promise.resolve({ ...wide, mode: 'bypassPermissions' })
-    const twice = await saveSideDraft(t.rt, { ...ask, follow: true, expect: sees }, { read: read1 })
-    assert.deepEqual([twice.armed, (await st.next(chat))?.mode], [true, 'plan'])
-    const older = Promise.resolve({ ...wide, behind: 'feedc0de', mode: 'plan' })
-    assert.equal(
-      (await saveSideDraft(t.rt, { ...ask, follow: true, expect: sees }, { read: older })).armed,
-      false,
-    )
-    // It is read when the page's request comes, also while an earlier save of the box still waits for the side chat.
-    await mode('plan')
-    const bridge = createOrcaBridgeHandler({ getRuntime: async () => t.rt, env: h.env })
-    const about = { session: SID, sessionAccount: 'claude:main', chat, question: 'and then?' }
-    let [letGo, look] = [() => {}, () => {}]
-    const free = new Promise<void>((r) => (letGo = r))
-    const looked = new Promise<void>((r) => (look = r))
-    let holds = () => {}
-    const holding = new Promise<void>((r) => (holds = r))
-    const held = st['draftLocked'](chat, () => {
-      holds()
-      return free
-    })
-    await holding
-    const { stat } = fsp
-    fsp.stat = (async (...a: Parameters<typeof stat>) => {
-      if (String(a[0]) === h.path('work')) look()
-      return stat(...a)
-    }) as typeof stat
-    syncBuiltinESMExports()
-    let boxed = false
-    const box = bridge.handle('sidechat.draft', about).finally(() => (boxed = true))
-    const next1 = { ...about, next: true, queued: one, follow: true, expect: sees }
-    const card = bridge.handle('sidechat.draft', next1) as Promise<{ armed?: boolean }>
-    await looked
-    fsp.stat = stat
-    syncBuiltinESMExports()
-    assert.equal(boxed, false, 'read before the save in front of it is through')
-    await mode('bypassPermissions')
-    letGo()
-    await Promise.all([held, box])
-    assert.equal((await card).armed, true)
-    const refused = async (say: string, ask: () => Promise<unknown>) => {
-      const before = await snapshot(dir)
-      await assert.rejects(ask(), { code: 'queue-held' }, say)
-      assert.deepEqual([diffSnapshots(before, await snapshot(dir)), t.runs.length], [[], 1], say)
-    }
-    // WHY: too early is not `busy`: a page that is wrong about the end was not asked to wait again.
-    await refused('while the answer it waits for is still written', () => waited(first.turn.id, one))
+    const sends = (queued: string, question: string) => t.start({ chat, question, queued })
+    await keeps(one, 'and then?')
+    await assert.rejects(sends(one, 'and then?'), { code: 'busy' }, 'the answer is still written')
+    await assert.rejects(t.start({ question: 'q', queued: one }), { code: 'bad-value' })
     ok()
-    const t1 = await first.done
+    await first.done
+    assert.equal(t.runs.length, 1, 'the end of the answer asks nothing')
 
-    const error = { code: 'timeout', message: 'x' }
-    const t2 = { ...t1, id: 'feedc0de' }
-    for (const [say, turns, turn] of [
-      ['failed', [{ ...t1, status: 'failed' as const, error }], t1.id],
-      ['stopped', [{ ...t1, status: 'stopped' as const }], t1.id],
-      ['an older one', [t1, t2], t1.id],
-      ['none of this side chat', [t1], 'nope'],
-      ['still answered', [t1, { ...t2, status: 'answering' as const, answer: '' }], t2.id],
-    ] as const) {
-      await st.update(chat, (c) => ({ ...c!, turns: [...turns] }))
-      await refused(say, () => waited(turn, one))
-    }
-    await assert.rejects(t.start({ question: 'q', after: { turn: t1.id } }), { code: 'bad-value' })
-    await st.update(chat, (c) => ({ ...c!, turns: [t1] }))
-    await refused('one sideby does not keep', () => waited(t1.id, other))
-    await refused('to another Account than it was given under', () =>
-      waited(t1.id, one, { account: 'claude:work' }),
-    )
-    await refused('with other words than sideby keeps', () => waited(t1.id, one, { question: 'and now?' }))
-    // WHY: the same reference can come to name another service: what sideby read then is not what would answer now.
-    const record = join(dir, 'drafts', `${chat}.next.json`)
-    const read = await readFile(record, 'utf8')
-    await writeFile(record, JSON.stringify({ ...JSON.parse(read), service: 'api claude:main' }))
-    await refused('to another service under the same Account', () => waited(t1.id, one))
-    await writeFile(record, read)
-
-    // WHY: two pages with a card behind one answer, or one request that arrives twice.
-    const both = await Promise.allSettled([1, 2].map(() => waited(t1.id, one)))
+    // WHY: the session is stricter by the time its user presses Send, and that is what counts.
+    await mode('plan')
+    await keeps('', 'and then?', false)
+    // WHY: two pages with the same card, or one request that arrives twice.
+    const both = await Promise.allSettled([1, 2].map(() => sends(one, 'and then?')))
     const taken = both.flatMap((x) => (x.status === 'fulfilled' ? [x.value] : []))
-    assert.deepEqual(both.map((x) => (x.status === 'rejected' ? x.reason.code : 'taken')).sort(), [
-      'queue-held',
-      'taken',
-    ])
+    assert.equal(taken.length, 1)
     await t.until(() => t.runs.length > 1)
     const second = taken[0]!
     assert.deepEqual([t.runs.length, t.of('--permission-mode'), second.turn.queued], [2, 'plan', one])
@@ -1565,63 +1473,13 @@ it('a question that waited is taken once, only behind the newest answer that end
       (await sideDraftOf(t.rt, chat))?.question,
       (await sideDraftOf(t.rt, chat, true))?.question,
     ]
-    assert.deepEqual(
-      await kept(),
-      ['and then?', undefined],
-      'it waits no more; the same words in the box stay',
-    )
-    await assert.rejects(waited(t1.id, one), { code: 'queue-held' }, 'the same request once more')
-    // WHY: a page that still shows it, and whose user presses Send: the id is spent, so it is not asked twice.
-    await assert.rejects(t.start({ chat, question: 'and then?', queued: one }), /asked already/)
-
-    await mode('acceptEdits')
-    assert.equal((await keeps(two, 'something else')).armed, true)
-    await assert.rejects(keeps(three, 'a second one'), { code: 'queue-full' })
-    await mode('bypassPermissions')
-    // WHY: a page asks in the moment it hears of the end, which is before `done` is given.
-    const heard = t.until(() => t.said.some((ev) => ev.type === 'end' && ev.turn.id === second.turn.id))
-    const asked = heard.then(() => waited(second.turn.id, two, { question: 'something else' }))
+    assert.deepEqual(await kept(), ['and then?', undefined], 'the same words in the box are another question')
     ok()
-    const next = await second.done
-    assert.deepEqual([next.mode, next.status], ['plan', 'done'])
-    const third = await asked
-    await t.until(() => t.runs.length > 2)
-    // WHY: a command that waits says the Account it read when it was given, so no other one answers for it.
-    const command = waitSide(t.rt, { chat, follow: true, tools: true }, { sleep: async () => {} })
-    ok()
-    assert.deepEqual([(await third.done).mode, t.runs.length], ['acceptEdits', 3])
-    const { expect, after } = (await command)!
-    assert.deepEqual(
-      [expect.account, expect.tools, after],
-      ['claude:main', true, { turn: third.turn.id, mode: 'bypassPermissions' }],
-    )
-
-    // WHY: a stop that was taken while the Host was already ending: the answer is whole, and nothing follows it.
-    const fourth = await t.go({ chat, question: 'fourth' }, { flushMs: 60_000 })
-    assert.equal((await keeps(three, 'after a stop')).armed, true)
-    assert.equal((await stopSide(t.rt, chat)).stopped, true)
-    // WHY: the disk fails while the end is published, once for the folder, and then says of the stop's mark that it is
-    // not there: the end is said all the same, as for any question, and what could not be looked at counts as a stop.
-    const { lstat } = fsp
-    let folders = 0
-    fsp.lstat = (async (...a: Parameters<typeof lstat>) => {
-      const at = String(a[0])
-      const code = at.endsWith('.stop') ? 'ENOENT' : at.endsWith('/chats') && !folders++ && 'EIO'
-      if (code) throw Object.assign(new Error(code), { code })
-      return lstat(...a)
-    }) as typeof lstat
-    syncBuiltinESMExports()
-    ok()
-    const t4 = await fourth.done.finally(() => {
-      fsp.lstat = lstat
-      syncBuiltinESMExports()
-    })
-    assert.ok(folders > 0, 'the folder was looked at, and failed once')
-    assert.deepEqual(
-      [t4.status, t4.stopAsked, (await getSide(t.rt, chat)).turns.at(-1)?.stopAsked],
-      ['done', true, true],
-    )
-    await assert.rejects(waited(t4.id, three, { question: 'after a stop' }), /was stopped/)
-    assert.deepEqual([t.runs.length, (await kept())[1]], [4, 'after a stop'], 'it stays, and no Host started')
+    await second.done
+    await keeps(two, 'something else')
+    const before = await snapshot(dir)
+    await assert.rejects(sends(one, 'and then?'), { code: 'asked-already' }, 'a page that still shows it')
+    assert.deepEqual([diffSnapshots(before, await snapshot(dir)), t.runs.length], [[], 2])
+    assert.deepEqual(await kept(), ['and then?', 'something else'])
   })
 })

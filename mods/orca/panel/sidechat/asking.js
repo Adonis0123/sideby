@@ -42,9 +42,8 @@ export function createAsking(side) {
   }
   /**
    * ADR-0150: every question goes through here: typed, an example, asked again, a follow-up, to another account.
-   * ADR-0171: `quiet`: one that waited above the box, by its id. Nobody pressed a key for this moment, so nothing the
-   * user has in hand moves: the box, an open list, the place they scrolled to. Refused, it never comes back into the
-   * box. What happens to it is told with that id (`sent`, `unsent`, `refused`), so only its own card is touched.
+   * ADR-0171: `quiet`: the one from the card above the box, by its id. What stands in the box is another question, so
+   * the box is left alone; refused, this one never comes back into it. What happens to it is told with that id (`sent`, `unsent`, `refused`), so only its own card is touched.
    */
   async function send(id, asks, only = null, quiet = false) {
     const s = slotOf(id)
@@ -70,7 +69,7 @@ export function createAsking(side) {
     s.pickSaid = null
     s.gap = false
     s.stopFailed = ''
-    if (!quiet) s.stick = true
+    s.stick = true
     if (!quiet && side.draft.sameAsk(side.draft.inBox(s), mine)) {
       mine.typed = side.draft.take(s)
     }
@@ -79,7 +78,7 @@ export function createAsking(side) {
       const value = x.of(s, Boolean(mine.typed), mine)
       return value === undefined ? [] : [[x.id, value]]
     })
-    if (!quiet) side.menus.closePop()
+    side.menus.closePop()
     side.shell.draw()
     // WHY: ADR-0150: what is on screen is only as good as the last read of the accounts; when that failed, or is still
     // under way, nothing goes before it worked and says the same.
@@ -208,7 +207,6 @@ export function createAsking(side) {
   function stop() {
     const s = current()
     if (!s || stoppingNow(s)) return
-    side.tell('stopping', s)
     if (s.sending && !s.sending.asked) return unsend(s)
     s.stopping = s.sending ? SENDING : turnOf(s.id)
     if (s.sending) s.stopWanted = true
@@ -224,7 +222,6 @@ export function createAsking(side) {
   }
   /** ADR-0150: `turn` is the question the user saw; sideby stops no other one. */
   async function stopChat(s, turn) {
-    side.tell('stopping', s)
     s.stopWanted = false
     s.stopping = turn
     s.stopFailed = ''

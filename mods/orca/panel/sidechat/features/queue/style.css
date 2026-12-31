@@ -53,7 +53,7 @@
   overflow-wrap: anywhere;
 }
 
-.f-queue-card:not([data-held=""]) > .f-queue-line {
+.f-queue-card[data-ready="true"] > .f-queue-line {
   color: var(--sb-warn);
 }
 

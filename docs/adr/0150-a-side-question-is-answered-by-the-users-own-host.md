@@ -89,7 +89,6 @@ Grok Build or Antigravity CLI can start one run without the user's hooks, a Host
 - **Decision 3 has one exception** (ADR-0156): a fork of a Claude Code session keeps its tools declared, and every call is refused.
 - **Skills stay switched off, and one can still be chosen** (ADR-0165, 2026-12-30): the user may name a skill for one question, and sideby puts the text of its `SKILL.md` into that question. The Host loads none.
 - **Decision 9 now holds for Claude Code too** (ADR-0165): it lists its models when asked over stdin; the aliases are what is left when it does not answer.
-- **Decision 2, a question can wait** (ADR-0171, 2026-12-31): one the user submitted while the answer before it was still written goes once that answer ended whole, from the page or command it was given to. It is still the user's own question, and nothing retries it.
 
 ## Amended 2026-12-31: a Chat in front whose program has ended
 

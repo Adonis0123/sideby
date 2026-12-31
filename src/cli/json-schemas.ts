@@ -1319,14 +1319,10 @@ const SideTurnJson = Type.Object({
       ),
     }),
   ),
-  stopAsked: Type.Optional(
-    Type.Literal(true, {
-      description:
-        'sideby took a stop for this question before its end was known, or could not look whether it had. With `done` the answer was whole all the same; no question that waited for it is asked by itself.',
-    }),
-  ),
   queued: Type.Optional(
-    Type.String({ description: 'Asked from a question that waited in the Orca panel: the id it had there.' }),
+    Type.String({
+      description: 'Asked from a question kept above the box in the Orca panel: the id it had there.',
+    }),
   ),
 })
 const SideTakenJson = Type.Object({
@@ -2831,18 +2827,6 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
   ),
   'sidechat-ask': Type.Union(
     [
-      Type.Object(
-        {
-          schemaVersion: Version,
-          type: Type.Literal('waiting'),
-          chat: Str,
-          after: Type.String({ description: 'The question whose answer is waited for.' }),
-        },
-        {
-          description:
-            'Only with --wait, and only when the side chat is still answering: the first line. The question is asked once that answer is done; else the next line is an error and nothing was asked.',
-        },
-      ),
       Type.Object({
         schemaVersion: Version,
         type: Type.Literal('start'),

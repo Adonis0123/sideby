@@ -59,7 +59,6 @@ import {
   listSide,
   listSideDrafts,
   readSideFile,
-  readWaiting,
   removeSide,
   replySide,
   type SideAsk,
@@ -1352,14 +1351,9 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
           ),
         )
         if (typeof params.draft === 'string') await draftTurns.get(params.draft)
-        // WHY: ADR-0171: its save may still be on the way, and would bring the waiting question back after it was taken.
+        // WHY: ADR-0171: its save may still be on the way, and would bring the kept question back after it was taken.
         const queued = str(params, 'queued')
         if (queued && optional.chat) await draftTurns.get(optional.chat)
-        // WHY: ADR-0171: a page names what sideby keeps of the question; what it may do is read from there, never from
-        // the page, so only the turn of `after` is passed on.
-        const behind = (params.after as { turn?: unknown } | null | undefined)?.turn
-        if (params.after != null && (!queued || typeof behind !== 'string'))
-          throw new Error('A question that waited names the answer it waited for and what sideby keeps of it')
         const { chat, turn } = await (opts.askSide ?? askSide)(
           rt,
           {
@@ -1375,7 +1369,6 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
             ...(params.draft == null ? {} : { draft: params.draft as string }),
             ...(params.expect ? { expect: params.expect } : {}),
             ...(queued ? { queued } : {}),
-            ...(typeof behind === 'string' ? { after: { turn: behind } } : {}),
           },
           side.on,
           { ...(known ? { live: known } : {}), ...(signal ? { signal } : {}) },
@@ -1427,10 +1420,9 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
       // ADR-0165: a question typed and not sent; with nothing in it what was kept goes.
       case 'sidechat.draft': {
         const { id, chat, session, sessionAccount, question, quotes, files, skills } = params
-        // ADR-0171: `next` is the question that waits, in the same row as the box of its side chat. It comes with its
-        // id and with how an ask would say who answers, so that sideby reads that itself.
+        // ADR-0171: `next` is the question kept above the box, in the same row as the box of its side chat.
         const next = params.next === true ? true : undefined
-        const { queued, replaces, account, expect } = next ? params : ({} as typeof params)
+        const { queued, replaces } = next ? params : ({} as typeof params)
         const given = {
           id,
           chat,
@@ -1443,17 +1435,11 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
           next,
           queued,
           replaces,
-          account,
-          expect,
-          follow: next && params.follow === true ? true : undefined,
           yields: !next && params.yields === true ? true : undefined,
         }
         const draft = Object.fromEntries(Object.entries(given).filter(([, v]) => v != null))
-        const input = draft as unknown as SideDraftInput
-        // WHY: ADR-0171: read when the request comes: behind an earlier save the session's mode could have changed.
-        const read = next ? readWaiting(rt, input, sideLive()) : undefined
         return draftTurn(str(params, 'chat') ?? str(params, 'id'), () =>
-          saveSideDraft(rt, input, { ...sideLive(), ...(read ? { read } : {}) }),
+          saveSideDraft(rt, draft as unknown as SideDraftInput),
         )
       }
 
@@ -1479,7 +1465,7 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
         ])
         return {
           // ADR-0171: what this sideby can do that an older one cannot; a panel asks for it only when this says so.
-          ...(drafts ? { drafts, can: { wait: true } } : {}),
+          ...(drafts ? { drafts, can: { next: true } } : {}),
           chats: chats.map(({ turns, kept, ...c }) => ({
             ...c,
             // WHY: a list of every chat must stay inside Orca's frame limit; `show` brings the text.

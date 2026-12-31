@@ -416,8 +416,7 @@ test('what a question and a refusal carry goes through the worker whole', async 
     files,
     skills: [{ name: 'plan' }],
     draft: '0123456789abcdef',
-    // ADR-0171: without them sideby would take a question that waited as one asked just now, and not judge it.
-    after: { turn: 't1' },
+    // ADR-0171: without it sideby could take the question from the card above the box twice.
     queued: 'fedcba9876543210',
   }
   const got = await worker.request('sidechat.ask', { chat: 'c1', question: 'why?', ...choice })
@@ -446,14 +445,8 @@ test('what a question and a refusal carry goes through the worker whole', async 
       'draft',
       {
         ...{ chat: 'c1', session: 's', sessionAccount: 'claude:work', question: 'and then?' },
-        // ADR-0171: its id, the one it takes the place of, and how an ask would say who answers, so that sideby reads that itself.
-        ...{
-          next: true,
-          queued: 'fedcba9876543210',
-          replaces: '0123456789abcdef',
-          follow: true,
-          expect: { account: 'claude:work', tools: true },
-        },
+        // ADR-0171: without `next` it would be kept as the box; with it come its id and the one it takes the place of.
+        ...{ next: true, queued: 'fedcba9876543210', replaces: '0123456789abcdef' },
       },
     ],
     ['reply', { chat: 'c1', turn: 't1', ask: 'a1', allow: true, answers: { q1: { options: ['o1'] } } }],

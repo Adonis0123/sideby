@@ -442,7 +442,7 @@ it('saving an older turn does not take over the answer another process is writin
     const file = join(rt.paths.stateDir, 'sidechat', 'chats', `${c.id}.json`)
     const answering = { turn: 'bbbb', pid: process.ppid }
     await writeFile(file, J({ ...c, answering }))
-    assert.equal((await st.finish(c.id, turn('aaaa', 'done'))).failed, undefined)
+    assert.equal(await st.finish(c.id, turn('aaaa', 'done')), undefined)
     assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).answering, answering)
   })
 })
