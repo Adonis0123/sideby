@@ -1319,6 +1319,15 @@ const SideTurnJson = Type.Object({
       ),
     }),
   ),
+  stopAsked: Type.Optional(
+    Type.Literal(true, {
+      description:
+        'sideby took a stop for this question before its end was known. With `done` the answer was whole all the same; no question that waited for it is asked by itself.',
+    }),
+  ),
+  queued: Type.Optional(
+    Type.String({ description: 'Asked from a question that waited in the Orca panel: the id it had there.' }),
+  ),
 })
 const SideTakenJson = Type.Object({
   at: Str,

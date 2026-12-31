@@ -333,8 +333,9 @@ test('what a question and a refusal carry goes through the worker whole', async 
     files,
     skills: [{ name: 'plan' }],
     draft: '0123456789abcdef',
-    // ADR-0169: without it sideby would take a question that waited as one asked just now, and not judge it.
-    after: { turn: 't1', mode: 'plan' },
+    // ADR-0170: without them sideby would take a question that waited as one asked just now, and not judge it.
+    after: { turn: 't1' },
+    queued: 'fedcba9876543210',
   }
   const got = await worker.request('sidechat.ask', { chat: 'c1', question: 'why?', ...choice })
   assert.equal(got.command, 'sideby login claude:work')
@@ -358,7 +359,20 @@ test('what a question and a refusal carry goes through the worker whole', async 
     ['skills', { session: 's', sessionAccount: 'claude:work' }],
     ['files', { session: 's', sessionAccount: 'claude:work', q: 'a' }],
     ['draft', { id: 'd1', session: 's', sessionAccount: 'claude:work', question: 'so', files, skills: [] }],
-    ['draft', { chat: 'c1', session: 's', sessionAccount: 'claude:work', question: 'and then?', next: true }],
+    [
+      'draft',
+      {
+        ...{ chat: 'c1', session: 's', sessionAccount: 'claude:work', question: 'and then?' },
+        // ADR-0170: its id, the one it takes the place of, and how an ask would say who answers, so that sideby reads that itself.
+        ...{
+          next: true,
+          queued: 'fedcba9876543210',
+          replaces: '0123456789abcdef',
+          follow: true,
+          expect: { account: 'claude:work', tools: true },
+        },
+      },
+    ],
     ['reply', { chat: 'c1', turn: 't1', ask: 'a1', allow: true, answers: { q1: { options: ['o1'] } } }],
     ['reply', { chat: 'c1', turn: 't1', ask: 'a1', allow: false }],
   ]

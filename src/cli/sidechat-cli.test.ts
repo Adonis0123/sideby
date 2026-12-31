@@ -316,7 +316,7 @@ it('a yes counts only from a person at a terminal, and an answer nobody can be a
   })
 })
 
-it('sidechat ask --wait asks once when the answer before it ended whole, and nothing after one that failed; without it a busy side chat refuses as before (ADR-0169)', async () => {
+it('sidechat ask --wait asks once when the answer before it ended whole, and nothing after one that failed; without it a busy side chat refuses as before (ADR-0170)', async () => {
   await withFakeHome(async (h) => {
     await h.write('.claude/settings.json', '{}')
     await h.write('.claude.json', JSON.stringify({ oauthAccount: { emailAddress: 'me@example.com' } }))

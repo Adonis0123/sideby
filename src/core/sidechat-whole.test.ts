@@ -33,9 +33,10 @@ import {
   sideAccounts,
   sideDraftOf,
   stopSide,
+  waitSide,
 } from './sidechat.ts'
 import { SideRunProcesses } from './sidechat-end.ts'
-import { SidechatStore } from './sidechat-store.ts'
+import { newId, SidechatStore } from './sidechat-store.ts'
 
 const SID = '11111111-2222-4333-8444-555555555555'
 const RECORD = `.claude/projects/-work-demo/${SID}.jsonl`
@@ -1437,20 +1438,44 @@ it('what an answer with tools started ends with it, also when sideby itself is k
   assert.deepEqual(alive(), [])
 })
 
-it('a question that waited is taken once, only behind the newest answer that ended whole, and in no wider mode than its user saw (ADR-0169)', async () => {
+it('a question that waited is taken once, only behind the newest answer that ended whole, and in no wider mode than its user saw (ADR-0170)', async () => {
   await withFakeHome(async (h) => {
     const t = await withTools(h, 'bypassPermissions')
     const ok = () => t.tell(starts('m'), says('ok'), ends(50_000))
+    const mode = (now: string) => appendFile(join(h.home, RECORD), moded(now))
     const first = await t.go()
-    ok()
-    const t1 = await first.done
     const chat = first.chat.id
     const st = new SidechatStore(t.rt.paths.stateDir)
     const dir = join(t.rt.paths.stateDir, 'sidechat')
-    const keeps = (question: string) =>
-      saveSideDraft(t.rt, { session: SID, sessionAccount: 'claude:main', chat, next: true, question })
-    const waited = (after: SideInput['after'], more: Partial<SideInput> = {}) =>
-      t.start({ chat, question: 'and then?', after, ...more })
+    const [one, two, three, other] = [newId(), newId(), newId(), newId()]
+    const sees = { account: 'claude:main', tools: true }
+    const keeps = (queued: string, question: string, more: object = {}) =>
+      saveSideDraft(t.rt, {
+        ...{ session: SID, sessionAccount: 'claude:main', chat, next: true, queued, question },
+        ...{ follow: true, expect: sees, ...more },
+      })
+    const waited = (turn: string, queued: string, more: Partial<SideInput> = {}) =>
+      t.start({ chat, question: 'and then?', after: { turn, mode: 'bypassPermissions' }, queued, ...more })
+    // WHY: what a page shows is not what sideby reads: kept, and only its user sends it.
+    assert.equal(
+      (await keeps(one, 'and then?', { expect: { ...sees, account: 'claude:work' } })).armed,
+      false,
+    )
+    // WHY: the session is in `plan` when the question is given, whatever a page still shows, and wider again later.
+    await mode('plan')
+    assert.equal((await keeps(one, 'and then?')).armed, true)
+    await mode('bypassPermissions')
+    await saveSideDraft(t.rt, { session: SID, sessionAccount: 'claude:main', chat, question: 'and then?' })
+    const refused = async (say: string, ask: () => Promise<unknown>) => {
+      const before = await snapshot(dir)
+      await assert.rejects(ask(), { code: 'queue-held' }, say)
+      assert.deepEqual([diffSnapshots(before, await snapshot(dir)), t.runs.length], [[], 1], say)
+    }
+    // WHY: too early is not `busy`: a page that is wrong about the end was not asked to wait again.
+    await refused('while the answer it waits for is still written', () => waited(first.turn.id, one))
+    ok()
+    const t1 = await first.done
+
     const error = { code: 'timeout', message: 'x' }
     const t2 = { ...t1, id: 'feedc0de' }
     for (const [say, turns, turn] of [
@@ -1461,38 +1486,72 @@ it('a question that waited is taken once, only behind the newest answer that end
       ['still answered', [t1, { ...t2, status: 'answering' as const, answer: '' }], t2.id],
     ] as const) {
       await st.update(chat, (c) => ({ ...c!, turns: [...turns] }))
-      const before = await snapshot(dir)
-      await assert.rejects(waited({ turn }), { code: 'queue-held' }, say)
-      assert.deepEqual([diffSnapshots(before, await snapshot(dir)), t.runs.length], [[], 1], say)
+      await refused(say, () => waited(turn, one))
     }
     await assert.rejects(t.start({ question: 'q', after: { turn: t1.id } }), { code: 'bad-value' })
     await st.update(chat, (c) => ({ ...c!, turns: [t1] }))
-    await keeps('and then?')
+    await refused('one sideby does not keep', () => waited(t1.id, other))
+    await refused('to another Account than it was given under', () =>
+      waited(t1.id, one, { account: 'claude:work' }),
+    )
+    await refused('with other words than sideby keeps', () => waited(t1.id, one, { question: 'and now?' }))
 
     // WHY: two pages with a card behind one answer, or one request that arrives twice.
-    const two = await Promise.allSettled([1, 2].map(() => waited({ turn: t1.id, mode: 'plan' })))
-    const taken = two.flatMap((x) => (x.status === 'fulfilled' ? [x.value] : []))
-    assert.deepEqual(two.map((x) => (x.status === 'rejected' ? x.reason.code : 'taken')).sort(), [
+    const both = await Promise.allSettled([1, 2].map(() => waited(t1.id, one)))
+    const taken = both.flatMap((x) => (x.status === 'fulfilled' ? [x.value] : []))
+    assert.deepEqual(both.map((x) => (x.status === 'rejected' ? x.reason.code : 'taken')).sort(), [
       'queue-held',
       'taken',
     ])
     await t.until(() => t.runs.length > 1)
     const second = taken[0]!
-    assert.deepEqual([t.runs.length, t.of('--permission-mode')], [2, 'plan'])
-    assert.equal(await sideDraftOf(t.rt, chat, true), undefined, 'it waits no more')
-    await assert.rejects(waited({ turn: t1.id }), { code: 'queue-held' }, 'the same request once more')
+    assert.deepEqual([t.runs.length, t.of('--permission-mode'), second.turn.queued], [2, 'plan', one])
+    const kept = async () => [
+      (await sideDraftOf(t.rt, chat))?.question,
+      (await sideDraftOf(t.rt, chat, true))?.question,
+    ]
+    assert.deepEqual(
+      await kept(),
+      ['and then?', undefined],
+      'it waits no more; the same words in the box stay',
+    )
+    await assert.rejects(waited(t1.id, one), { code: 'queue-held' }, 'the same request once more')
+    // WHY: a page that still shows it, and whose user presses Send: the id is spent, so it is not asked twice.
+    await assert.rejects(t.start({ chat, question: 'and then?', queued: one }), /asked already/)
 
-    await keeps('something else')
+    await mode('acceptEdits')
+    assert.equal((await keeps(two, 'something else')).armed, true)
+    await assert.rejects(keeps(three, 'a second one'), { code: 'queue-full' })
+    await mode('bypassPermissions')
     // WHY: a page asks in the moment it hears of the end, which is before `done` is given.
     const heard = t.until(() => t.said.some((ev) => ev.type === 'end' && ev.turn.id === second.turn.id))
-    const asked = heard.then(() => waited({ turn: second.turn.id, mode: 'someNewMode' }))
+    const asked = heard.then(() => waited(second.turn.id, two, { question: 'something else' }))
     ok()
     const next = await second.done
     assert.deepEqual([next.mode, next.status], ['plan', 'done'])
     const third = await asked
     await t.until(() => t.runs.length > 2)
+    // WHY: a command that waits says the Account it read when it was given, so no other one answers for it.
+    const command = waitSide(t.rt, { chat, follow: true, tools: true }, { sleep: async () => {} })
     ok()
-    assert.deepEqual([(await third.done).mode, t.runs.length], ['default', 3])
-    assert.equal((await sideDraftOf(t.rt, chat, true))?.question, 'something else', 'another one stays')
+    assert.deepEqual([(await third.done).mode, t.runs.length], ['acceptEdits', 3])
+    const { expect, after } = (await command)!
+    assert.deepEqual(
+      [expect.account, expect.tools, after],
+      ['claude:main', true, { turn: third.turn.id, mode: 'bypassPermissions' }],
+    )
+
+    // WHY: a stop that was taken while the Host was already ending: the answer is whole, and nothing follows it.
+    const fourth = await t.go({ chat, question: 'fourth' }, { flushMs: 60_000 })
+    assert.equal((await keeps(three, 'after a stop')).armed, true)
+    assert.equal((await stopSide(t.rt, chat)).stopped, true)
+    ok()
+    const t4 = await fourth.done
+    assert.deepEqual(
+      [t4.status, t4.stopAsked, (await getSide(t.rt, chat)).turns.at(-1)?.stopAsked],
+      ['done', true, true],
+    )
+    await assert.rejects(waited(t4.id, three, { question: 'after a stop' }), /was stopped/)
+    assert.deepEqual([t.runs.length, (await kept())[1]], [4, 'after a stop'], 'it stays, and no Host started')
   })
 })

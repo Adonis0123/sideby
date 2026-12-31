@@ -4818,8 +4818,10 @@ export default function activate(orca) {
       ...(input?.files === undefined ? {} : { files: input.files }),
       ...(input?.skills === undefined ? {} : { skills: input.skills }),
       ...(input?.draft === undefined ? {} : { draft: input.draft }),
-      // ADR-0169: the answer this question waited for; sideby takes it only while that one is the newest and ended whole.
+      // ADR-0170: the answer this question waited for, and the id sideby keeps the question under: sideby takes it only
+      // while that answer is the newest and ended whole, and judges it by what it kept itself.
       ...(input?.after === undefined ? {} : { after: input.after }),
+      ...(input?.queued === undefined ? {} : { queued: input.queued }),
     }).finally(() => sideAsks--)
     if (res.ok && !sideEnded.delete(res.turn.id))
       sideAnswers.set(res.chat.id, { turn: res.turn.id, bridge: res.bridge })
@@ -4847,8 +4849,10 @@ export default function activate(orca) {
   orca.panels.handle('sidechat.draft', async (input) => {
     if (sideHuge(input?.question, input?.quotes)) return { ok: false, code: 'draft-too-long' }
     const { id, chat, session, sessionAccount, question, quotes, files, skills } = input ?? {}
-    // ADR-0169: without `next` it would be kept as the box's own draft, over what the user is typing.
-    const next = input?.next === true ? { next: true } : {}
+    // ADR-0170: without `next` it would be kept as the box's own draft, over what the user is typing. With it come its
+    // id and how an ask would say who answers.
+    const { queued, replaces, account, follow, expect } = input ?? {}
+    const next = input?.next === true ? { next: true, queued, replaces, account, follow, expect } : {}
     return side('draft', { id, chat, session, sessionAccount, question, quotes, files, skills, ...next })
   })
   orca.panels.handle('sidechat.file', async (input) => {

@@ -61,7 +61,6 @@ import {
   readSideFile,
   removeSide,
   replySide,
-  type SideAfter,
   type SideAsk,
   type SideDraftInput,
   type SideEvent,
@@ -1352,8 +1351,14 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
           ),
         )
         if (typeof params.draft === 'string') await draftTurns.get(params.draft)
-        // WHY: ADR-0169: its save may still be on the way, and would bring the waiting question back after it was taken.
-        if (params.after != null && optional.chat) await draftTurns.get(optional.chat)
+        // WHY: ADR-0170: its save may still be on the way, and would bring the waiting question back after it was taken.
+        const queued = str(params, 'queued')
+        if (queued && optional.chat) await draftTurns.get(optional.chat)
+        // WHY: ADR-0170: a page names what sideby keeps of the question; what it may do is read from there, never from
+        // the page, so only the turn of `after` is passed on.
+        const behind = (params.after as { turn?: unknown } | null | undefined)?.turn
+        if (params.after != null && (!queued || typeof behind !== 'string'))
+          throw new Error('A question that waited names the answer it waited for and what sideby keeps of it')
         const { chat, turn } = await (opts.askSide ?? askSide)(
           rt,
           {
@@ -1368,7 +1373,8 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
             ...(params.skills == null ? {} : { skills: params.skills as { name: string }[] }),
             ...(params.draft == null ? {} : { draft: params.draft as string }),
             ...(params.expect ? { expect: params.expect } : {}),
-            ...(params.after == null ? {} : { after: params.after as SideAfter }),
+            ...(queued ? { queued } : {}),
+            ...(typeof behind === 'string' ? { after: { turn: behind } } : {}),
           },
           side.on,
           { ...(known ? { live: known } : {}), ...(signal ? { signal } : {}) },
@@ -1420,8 +1426,10 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
       // ADR-0165: a question typed and not sent; with nothing in it what was kept goes.
       case 'sidechat.draft': {
         const { id, chat, session, sessionAccount, question, quotes, files, skills } = params
-        // ADR-0169: `next` is the question that waits, in the same row as the box of its side chat.
+        // ADR-0170: `next` is the question that waits, in the same row as the box of its side chat. It comes with its
+        // id and with how an ask would say who answers, so that sideby reads that itself.
         const next = params.next === true ? true : undefined
+        const { queued, replaces, account, expect } = next ? params : ({} as typeof params)
         const given = {
           id,
           chat,
@@ -1432,10 +1440,16 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
           files,
           skills,
           next,
+          queued,
+          replaces,
+          account,
+          expect,
+          follow: next && params.follow === true ? true : undefined,
         }
         const draft = Object.fromEntries(Object.entries(given).filter(([, v]) => v != null))
+        const known = shown?.listed.sessions ?? liveCache.listed?.sessions
         return draftTurn(str(params, 'chat') ?? str(params, 'id'), () =>
-          saveSideDraft(rt, draft as unknown as SideDraftInput),
+          saveSideDraft(rt, draft as unknown as SideDraftInput, known ? { live: known } : {}),
         )
       }
 
@@ -1460,7 +1474,7 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
           session && listSideDrafts(rt, session),
         ])
         return {
-          // ADR-0169: what this sideby can do that an older one cannot; a panel asks for it only when this says so.
+          // ADR-0170: what this sideby can do that an older one cannot; a panel asks for it only when this says so.
           ...(drafts ? { drafts, can: { wait: true } } : {}),
           chats: chats.map(({ turns, kept, ...c }) => ({
             ...c,

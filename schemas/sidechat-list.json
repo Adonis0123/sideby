@@ -511,6 +511,15 @@
                       "description": "With `whole-failed`: sideby ended the run because a tool was not refused."
                     }
                   }
+                },
+                "stopAsked": {
+                  "type": "boolean",
+                  "const": true,
+                  "description": "sideby took a stop for this question before its end was known. With `done` the answer was whole all the same; no question that waited for it is asked by itself."
+                },
+                "queued": {
+                  "type": "string",
+                  "description": "Asked from a question that waited in the Orca panel: the id it had there."
                 }
               }
             }

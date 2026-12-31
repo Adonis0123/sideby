@@ -944,13 +944,13 @@
       },
       {
         "date": "2026-12-31",
-        "reason": "ADR-0169: a question that waited must start no Host after a stop, a failure or twice, nor in a wider mode than its user saw (permissions); and the file it is kept in beside the box (data write)",
+        "reason": "ADR-0170: a question that waited must start no Host after a stop, a failure or twice, nor in a wider mode than its user saw (permissions); and the file it is kept in beside the box (data write)",
         "from": 991,
         "to": 993
       },
       {
         "date": "2026-12-31",
-        "reason": "ADR-0169: a command that waits must ask once after the answer before it ended whole and start no Host after one that failed (permissions)",
+        "reason": "ADR-0170: a command that waits must ask once after the answer before it ended whole and start no Host after one that failed (permissions)",
         "from": 993,
         "to": 994
       }
