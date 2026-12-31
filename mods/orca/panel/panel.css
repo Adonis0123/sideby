@@ -4643,11 +4643,11 @@ button.k-eye:hover,
 
 .c-tab {
   position: relative;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
   display: flex;
   align-items: center;
   height: 26px;
-  min-width: 0;
+  min-width: 88px;
   max-width: 148px;
   interpolate-size: allow-keywords;
   border-radius: var(--c-r-md);
@@ -4659,6 +4659,7 @@ button.k-eye:hover,
 @keyframes c-tab-in {
   from {
     width: 28px;
+    min-width: 28px;
     opacity: 0.5;
   }
 }
@@ -4674,6 +4675,7 @@ button.k-eye:hover,
 }
 
 .c-tab-go {
+  flex: 1;
   min-width: 0;
   height: 100%;
   padding: 0 24px 0 8px;
@@ -4681,10 +4683,15 @@ button.k-eye:hover,
   border: none;
   border-radius: var(--c-r-md);
   background: transparent;
+  text-align: left;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: var(--c-xs);
   cursor: pointer;
+}
+
+.c-tab.alone {
+  min-width: 0;
 }
 
 .c-tab.alone .c-tab-go {
