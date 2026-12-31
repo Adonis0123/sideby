@@ -3931,3 +3931,28 @@ test('a file pasted or dropped in Find is not added to the draft, and Enter ther
   await side.tick()
   assert.deepEqual([side.of('attach'), side.of('ask'), focused], [[], [], []])
 })
+
+test('the close key closes the side chat in front as its × does, and takes no key it has no use for', async () => {
+  const side = await mountSide()
+  const mac = /mac/i.test(globalThis.navigator?.platform ?? '')
+  const press = (more) => {
+    let taken = false
+    const stop = () => (taken = true)
+    const ev = { key: 'W', shiftKey: true, metaKey: mac, ctrlKey: !mac, target: side.input, ...more }
+    for (const fn of side.docListeners.get('keydown'))
+      fn({ ...ev, preventDefault: stop, stopPropagation() {} })
+    return taken
+  }
+  const tabs = () => side.root.querySelectorAll('.c-tab-go').map((x) => x.textContent)
+  // WHY: the one side chat that was not asked yet shows no ×, so there is nothing to close.
+  assert.deepEqual([press(), tabs()], [false, ['New side chat']])
+  await side.send('why?')
+  assert.match(
+    side.root.querySelector('.c-tab.on .c-tab-x').getAttribute('title'),
+    /^Close.*\((⇧⌘W|Ctrl\+Shift\+W)\)$/,
+  )
+  const others = [{ isComposing: true }, { shiftKey: false }, { altKey: true }, { target: side.root }]
+  assert.deepEqual([others.map(press), tabs()], [[false, false, false, false], ['why?']])
+  assert.deepEqual([press({ repeat: true }), tabs()], [true, ['why?']])
+  assert.deepEqual([press(), tabs(), press()], [true, ['New side chat'], false])
+})
