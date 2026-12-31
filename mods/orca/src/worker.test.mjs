@@ -2739,7 +2739,7 @@ test('a click types the call of the AI in front and copies it after; anywhere el
   )
 })
 
-test('skills clicked in a Chat stay picked, toggle on a second click, end with a space, and carry Claude manual paths (ADR-0162, ADR-0164)', async () => {
+test('skills clicked in a Chat stay picked, toggle on a second click, end with a space, and carry Claude manual paths (ADR-0162, ADR-0168)', async () => {
   let clip = 'nothing yet'
   const writes = []
   let works = true
@@ -3241,7 +3241,7 @@ test('skills clicked in a Chat stay picked, toggle on a second click, end with a
   assert.deepEqual([chatBFallback.say, chatBFallback.taken], ['paste', []])
   assert.deepEqual((await ask('skills.front', { stay: 'two' })).taken, [], 'does not merge into another Chat')
 
-  // ADR-0164: an unsent `+ New Chat` gets its sessionId once its first message is sent, ending that set.
+  // ADR-0168: an unsent `+ New Chat` gets its sessionId once its first message is sent, ending that set.
   chat('claude', undefined, 'tab_new')
   await click('draft', 'two')
   assert.deepEqual((await ask('skills.front', { stay: 'two' })).taken, ['draft'])

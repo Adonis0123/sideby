@@ -2590,7 +2590,7 @@ export default function activate(orca) {
     lastSnapshot = { ...lastSnapshot, twoCopies }
     orca.panels.post('sessions.updated', lastSnapshot)
   }
-  // ADR-0139, ADR-0164: each skill's calls by Family and Claude-hidden SKILL.md path, as last listed; a copy comes from here, never from the panel's text.
+  // ADR-0139, ADR-0168: each skill's calls by Family and Claude-hidden SKILL.md path, as last listed; a copy comes from here, never from the panel's text.
   const skillCalls = new Map()
   const skillMeta = new Map()
   // ADR-0136: follow-up skills by account and folder, read beside the list and never on its way to the panel.
@@ -4164,7 +4164,7 @@ export default function activate(orca) {
     shownSkills.clear()
     return { ok: true, changed: res.data?.changed !== false, list: await skillsNow() }
   })
-  // ADR-0162, ADR-0164: the skills clicked in one Chat stay picked across focus changes until cleared, sent, or replaced.
+  // ADR-0162, ADR-0168: the skills clicked in one Chat stay picked across focus changes until cleared, sent, or replaced.
   let together = null
   const chatTokens = new Map()
   let chatTokenSeq = 0
@@ -4395,7 +4395,7 @@ export default function activate(orca) {
   const copyLast = async (text) => (await copyAs(++copies, () => ({ text }))) === 'copied'
 
   // WHY: a space in front keeps the text apart from a word or a paste before it. Codex finds `$name` anywhere; Claude
-  // Code and Antigravity ACP run leading slash skills only from character 0, so they get none (ADR-0162, ADR-0164).
+  // Code and Antigravity ACP run leading slash skills only from character 0, so they get none (ADR-0162, ADR-0168).
   const SPACE_FIRST = new Set(['codex'])
   const chatTextOf = (picks, family) => {
     const apart = SPACE_FIRST.has(family)
@@ -4424,7 +4424,7 @@ export default function activate(orca) {
     let removed = false
     const keys = chatKeysOf(at)
     // WHY: worked out in the clipboard's own queue, from the calls as they were copied: another copy can end the set
-    // while this one waits, and a second click on a picked row takes it out and renumbers the rest (ADR-0164).
+    // while this one waits, and a second click on a picked row takes it out and renumbers the rest (ADR-0168).
     const got = await copyAs(
       n,
       () => {
@@ -4461,7 +4461,7 @@ export default function activate(orca) {
     }
   }
 
-  // ADR-0139, ADR-0164: one click does one thing. The call goes to the AI's input in the terminal in front (or the panel
+  // ADR-0139, ADR-0168: one click does one thing. The call goes to the AI's input in the terminal in front (or the panel
   // already put it into a Chat through `chat.insertInput`), and always to the clipboard too, after it.
   async function useSkill(name, at, since, n, stay, opts = {}, sinceSeq = 0) {
     reconcileTogether(at)
@@ -4525,7 +4525,7 @@ export default function activate(orca) {
   /**
    * One click, where the user was when they clicked. WHY: with `again` the panel lost the keyboard since the same row was
    * pressed; the 500 ms double-click guard holds within the same terminal or the same Chat, while switching destinations
-   * or retrying a failed copy counts (ADR-0162, ADR-0164).
+   * or retrying a failed copy counts (ADR-0162, ADR-0168).
    */
   function clicked(input, run) {
     const clickedSeq = ++clockSeq
@@ -4580,7 +4580,7 @@ export default function activate(orca) {
       return done
     }),
   )
-  // ADR-0164: re-copy the picked set after another program changed the clipboard, or clear the set explicitly.
+  // ADR-0168: re-copy the picked set after another program changed the clipboard, or clear the set explicitly.
   orca.panels.handle('skills.recopy', (input) =>
     clicked(input, ({ at: look, stay, n, clickedSeq }) => {
       const run = using.then(async () => {
@@ -5765,7 +5765,7 @@ export default function activate(orca) {
         cliAgentsInvalidationGen++
         lastCliAgentsAt = 0
       }
-      // ADR-0164: sending a prompt transitions the Chat's main agent to `working`; clear the picked set for the next turn,
+      // ADR-0168: sending a prompt transitions the Chat's main agent to `working`; clear the picked set for the next turn,
       // while a set picked during an already-running turn waits for that main turn to end first.
       const turnState = mainTurnStateOf(event)
       const eventKeys = [

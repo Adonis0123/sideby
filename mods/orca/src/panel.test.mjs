@@ -1038,7 +1038,7 @@ async function mountSkills({ chat = true, family = 'claude', names = ['draft', '
   }
 }
 
-test('the line at the bottom of a Chat keeps picked skills across blur, supports Copy and Clear, and omits Tab (ADR-0162, ADR-0164)', async () => {
+test('the line at the bottom of a Chat keeps picked skills across blur, supports Copy and Clear, and omits Tab (ADR-0162, ADR-0168)', async () => {
   const at = await mountSkills()
   const open = () => at.foot().className.includes('open')
   assert.ok(open())
@@ -1155,7 +1155,7 @@ test('the line at the bottom of a Chat keeps picked skills across blur, supports
   assert.doesNotMatch(nobody.text(), /combine/, 'no set where the AI is unknown')
 })
 
-test('chat.insertInput inserts directly, guards cold-start ordering, and falls back to copy on refusal (ADR-0164)', async () => {
+test('chat.insertInput inserts directly, guards cold-start ordering, and falls back to copy on refusal (ADR-0168)', async () => {
   const inserted = []
   let impl = async (params) => {
     inserted.push(params.skill)
@@ -1273,7 +1273,7 @@ test('chat.insertInput inserts directly, guards cold-start ordering, and falls b
   }
 })
 
-test('one row twice within 500 ms is one click; after leaving or 500 ms it counts, and selected text ignores clicks (ADR-0162, ADR-0164)', async () => {
+test('one row twice within 500 ms is one click; after leaving or 500 ms it counts, and selected text ignores clicks (ADR-0162, ADR-0168)', async () => {
   const term = await mountSkills({ chat: false })
   term.set({ answer: () => ({ say: null, family: 'claude', taken: [] }) })
   await term.tap(0)
@@ -1329,7 +1329,7 @@ test('one row twice within 500 ms is one click; after leaving or 500 ms it count
   }
 })
 
-test('an answer that comes after blur, or not at all, still leaves true words and numbers (ADR-0162, ADR-0164)', async () => {
+test('an answer that comes after blur, or not at all, still leaves true words and numbers (ADR-0162, ADR-0168)', async () => {
   const at = await mountSkills()
   let go
   const later = (got) =>

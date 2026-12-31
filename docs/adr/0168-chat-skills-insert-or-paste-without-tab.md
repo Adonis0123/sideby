@@ -1,4 +1,4 @@
-# ADR-0164: Insert a skill directly when Orca offers `chat.insertInput`, and otherwise keep the Chat set across focus changes without Tab
+# ADR-0168: Insert a skill directly when Orca offers `chat.insertInput`, and otherwise keep the Chat set across focus changes without Tab
 
 Date: 2026-12-30. Status: accepted. Amends ADR-0162, ADR-0160 decision 4, ADR-0135 (`agy` manual skills) and ADR-0143. Clicks into a terminal stay as they were.
 

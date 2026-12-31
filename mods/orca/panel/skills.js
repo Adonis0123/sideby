@@ -1,4 +1,4 @@
-// ADR-0139, ADR-0140, ADR-0162, ADR-0164, spec §3.61: find a skill, click it, and its call is where the user types. One
+// ADR-0139, ADR-0140, ADR-0162, ADR-0168, spec §3.61: find a skill, click it, and its call is where the user types. One
 // search box and one list; the worker looks what is in front and says in one word what happened, shown in the clicked row.
 import { findSkills } from './shared.js'
 
@@ -227,7 +227,7 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
   /** The AI in front, whether it is a Chat, and whether Orca kept from us which tab that is. */
   let front = { family: '', chat: false, chatKey: '', cutOff: false }
   let newestFrontSeq = 0
-  // ADR-0162, ADR-0164: skills clicked in a Chat stay picked across focus changes until cleared, sent, or replaced.
+  // ADR-0162, ADR-0168: skills clicked in a Chat stay picked across focus changes until cleared, sent, or replaced.
   let stays = 0
   let actionSeq = 0
   let recopySeq = 0
@@ -378,7 +378,7 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
   let last = { id: '', row: '', at: 0, busy: false }
   async function ask(id, method, params, at, call = '') {
     // WHY: after "Click again" the next click counts everywhere; in a Chat, a focus bounce within 500 ms must not toggle
-    // the row back off, while in a terminal `again` tells the worker the panel lost focus between presses (ADR-0162, ADR-0164).
+    // the row back off, while in a terminal `again` tells the worker the panel lost focus between presses (ADR-0162, ADR-0168).
     const twice = last.id === id && !last.failed && (last.busy || Date.now() - last.at < DOUBLE_MS)
     const again = twice && last.left === true
     if (twice && !again) {
@@ -424,7 +424,7 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
       tell(at, clip.taken.includes(params.name) ? null : outdated(got.say, Date.now()), more)
     return got
   }
-  // ADR-0164: when Orca offers `chat.insertInput`, call it synchronously inside the user gesture; while a cold first pick
+  // ADR-0168: when Orca offers `chat.insertInput`, call it synchronously inside the user gesture; while a cold first pick
   // awaits Orca's list, hold off overlapping clicks so a warm second pick never commits ahead of it.
   async function chooseSkill(s, at, id = `use ${at}`) {
     if (front.chat && canInsert) {
@@ -1159,7 +1159,7 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
     draw()
   }
 
-  // ADR-0162, ADR-0164: what a click does here, said before it when copying is used. It folds, so nothing above it moves.
+  // ADR-0162, ADR-0168: what a click does here, said before it when copying is used. It folds, so nothing above it moves.
   function drawFoot() {
     const n = taken.length
     const says =

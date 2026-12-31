@@ -138,7 +138,7 @@ export const SKILL_HOSTS: readonly SkillHostRow[] = [
     needs: 'description',
     honours: { manual: true, hidden: false },
   },
-  // ADR-0135, ADR-0164: the commands Antigravity CLI 1.6.4 announced over `agy acp` in a throwaway HOME, 2026-12-25, for
+  // ADR-0135, ADR-0168: the commands Antigravity CLI 1.6.4 announced over `agy acp` in a throwaway HOME, 2026-12-25, for
   // the main and a second app data folder; `/name` from its changelog; `disable-model-invocation: true` honoured in 1.6.5
   // (2026-12-30). The folders beside the Account's are the machine's own.
   {
