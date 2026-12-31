@@ -46,7 +46,7 @@ function run(argv) {
   var out = ObjC.unwrap($.NSTemporaryDirectory()) + 'sideby-menubar-' + $.NSProcessInfo.processInfo.processIdentifier + '.json';
   var snap = null, task = null, handle = null, lastStart = 0, lastOk = 0, failed = false;
   var latest = null;
-  var refs = [], actions = [], footer = null, appearance = '', manual = false;
+  var actions = [], footer = null, appearance = '', manual = false;
   var zh = /^zh/i.test(lang);
   var LOADING = zh ? ${JSON.stringify(MENUBAR_STRINGS.zh.loading)} : ${JSON.stringify(MENUBAR_STRINGS.en.loading)};
   var OPEN_PANEL = zh ? ${JSON.stringify(MENUBAR_STRINGS.zh.openPanel)} : ${JSON.stringify(MENUBAR_STRINGS.en.openPanel)};
@@ -69,7 +69,7 @@ function run(argv) {
   var forceNext = false;
   var refreshSince = '', peekTask = null, peekHandle = null, peekOut = out + '.peek', peekManual = false;
   // WHY: run the 2s peek timer only while a snapshot task is active and adapt tick interval when idle or screen-locked.
-  var peekTimer = null, tickTimer = null, tickInterval = 0, screenLocked = false, menuDirty = false, builtKey = '';
+  var peekTimer = null, tickTimer = null, tickInterval = 0, screenLocked = false, builtKey = '';
   // WHY: ADR-0094 menuWillOpen async unattended-only refresh and monotonic sequence counter.
   var uaTask = null, uaHandle = null, uaOut = out + '.ua', uaTimer = null, uaStarted = 0, uaSeq = 0, uaTaskSeq = 0;
   var askNext = '', askDue = false;
@@ -273,8 +273,6 @@ function run(argv) {
     iconSeen = seen;
   }
   function openMenu() {
-    // WHY: ensure deferred menu updates are built before measuring item.menu.size.width for off-notch pop-up placement.
-    if (menuDirty) build();
     var w = item.button.window;
     if (w && !w.isNil() && (w.occlusionState & $.NSWindowOcclusionStateVisible)) { item.button.performClick(null); return; }
     var screen = $.NSScreen.mainScreen;
@@ -394,7 +392,8 @@ function run(argv) {
   function renderSig() {
     return snapKey(snap) + '\0' + (stale() ? '1' : '0') + '\0' + (failed ? '1' : '0') + '\0' + hotkeyStatus + '\0' + (hotkeyWant ? hotkeyWant.label : '') + '\0' + ObjC.unwrap(app.effectiveAppearance.name);
   }
-  // WHY: skip tearing down and rebuilding NSMenu when visual state is unchanged, and defer rebuilds while the menu is closed.
+  // WHY: skip rebuilding NSMenu when visual state is unchanged; otherwise build now, also while the menu is closed, because
+  // a build left for the next open is time the user waits after the key press.
   function refreshMenu() {
     var sig = renderSig();
     if (sig === builtKey) {
@@ -402,8 +401,7 @@ function run(argv) {
       if (menuOpen) updateFooter();
       return;
     }
-    if (menuOpen) build();
-    else { menuDirty = true; drawTitle(); }
+    build();
   }
   function makeItem(title, action, tag, key) {
     var mi = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent(title, action || null, key || '');
@@ -595,8 +593,8 @@ function run(argv) {
     return line;
   }
   function accountItem(menu, r, L) {
-    refs.push(r.ref);
-    var mi = add(menu, r.label, 'start:', refs.length);
+    var mi = add(menu, r.label, 'start:');
+    mi.representedObject = $(r.ref);
     mi.attributedTitle = rowTitle({ label: r.label, bars: r.bars, reset: r.reset, resetLabel: r.resetLabel, resetTime: r.resetTime, refreshing: r.refreshing, refreshFailed: r.refreshFailed, stale: barsStale(r), note: r.note, aside: aside(r) }, L);
     mi.image = GUTTER;
     mi.toolTip = r.tip;
@@ -609,16 +607,16 @@ function run(argv) {
       }
     }
     (r.groups || []).forEach(function (g) {
-      refs.push(r.ref);
-      var gi = add(menu, g.label, 'start:', refs.length);
+      var gi = add(menu, g.label, 'start:');
+      gi.representedObject = $(r.ref);
       gi.attributedTitle = rowTitle({ label: GROUP_INDENT + g.label, bars: g.bars, reset: g.reset, resetLabel: g.resetLabel, resetTime: g.resetTime, refreshing: r.refreshing, refreshFailed: r.refreshFailed, stale: groupStale(r, g), note: g.reset }, L);
       gi.image = GUTTER;
       gi.toolTip = g.tip;
     });
     // The way to using a Limit Reset (ADR-0072), under the account: it opens a page and uses nothing by itself.
     if (r.useReset) {
-      refs.push(r.ref);
-      var ui = add(menu, GROUP_INDENT + r.useReset.title, 'useReset:', refs.length);
+      var ui = add(menu, GROUP_INDENT + r.useReset.title, 'useReset:');
+      ui.representedObject = $(r.ref);
       ui.attributedTitle = str(GROUP_INDENT + r.useReset.title, attrs($.NSColor.secondaryLabelColor, L.font, L.para));
       ui.image = GUTTER;
       ui.toolTip = r.useReset.tip;
@@ -773,7 +771,6 @@ function run(argv) {
     appearance = ObjC.unwrap(app.effectiveAppearance.name);
     drawTitle();
     menu.removeAllItems;
-    refs = [];
     uaAnchor = null;
     uaItems = [];
     if (snap) {
@@ -818,7 +815,6 @@ function run(argv) {
     menu.delegate = target;
     item.menu = menu;
     builtKey = renderSig();
-    menuDirty = false;
   }
 
   ObjC.registerSubclass({
@@ -830,8 +826,7 @@ function run(argv) {
         implementation: function () {
           screenLocked = false;
           menuOpen = true;
-          if (menuDirty) build();
-          else updateFooter();
+          updateFooter();
           syncTick();
           try { unregisterHotkey(); } catch (e) {}
           if (askNext) { askDue = true; }
@@ -848,9 +843,7 @@ function run(argv) {
       'themeChanged:': {
         types: ['void', ['id']],
         implementation: function () {
-          appearance = ObjC.unwrap(app.effectiveAppearance.name);
-          if (menuOpen) build();
-          else { menuDirty = true; drawTitle(); }
+          build();
         },
       },
       'screenLock:': {
@@ -874,15 +867,12 @@ function run(argv) {
           if (task && task.running && now() - lastStart > TIMEOUT) task.terminate;
           if (task && !task.running) finishSnapshot();
           lookAtIcon();
-          // WHY: not in menuDidClose, which may run before the clicked item's action that still reads refs.
+          // WHY: not in menuDidClose, which may run before the clicked item's action.
           if (!menuOpen && latest && snap !== latest) { snap = latest; refreshMenu(); }
           if (!task && (forceNext || askDue || lookDue || (!screenLocked && now() - lastStart >= SNAPSHOT) || hotkeyReport() !== hotkeyReported || iconStable !== iconReported)) startSnapshot();
           var curApp = ObjC.unwrap(app.effectiveAppearance.name);
-          if (curApp !== appearance) {
-            appearance = curApp;
-            if (menuOpen) build();
-            else { menuDirty = true; drawTitle(); }
-          } else drawTitle();
+          if (curApp !== appearance) build();
+          else drawTitle();
           if (menuOpen) updateFooter();
           syncTick();
         },
@@ -965,14 +955,14 @@ function run(argv) {
       'start:': {
         types: ['void', ['id']],
         implementation: function (sender) {
-          var ref = refs[sender.tag - 1];
+          var ref = ObjC.unwrap(sender.representedObject);
           if (ref) act(['menubar', 'start', ref]);
         },
       },
       'useReset:': {
         types: ['void', ['id']],
         implementation: function (sender) {
-          var ref = refs[sender.tag - 1];
+          var ref = ObjC.unwrap(sender.representedObject);
           if (!ref) return;
           askNext = ref;
           act(['menubar', 'reset', ref]);

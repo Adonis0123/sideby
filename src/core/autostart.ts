@@ -22,6 +22,8 @@ export interface LoginAgent {
   launcherPaths: (args: readonly string[]) => string[]
   later: string
   restartOnCrash?: boolean
+  // WHY: launchd runs a job without a ProcessType at a low CPU priority, so on a busy Mac what it draws waits seconds.
+  interactive?: boolean
   // WHY: launchd starts jobs with only `/usr/bin:/bin:/usr/sbin:/sbin`, where most Hosts are not found.
   environment?: (env: Env) => Record<string, string>
 }
@@ -135,7 +137,7 @@ ${vars.map(([k, v]) => `    <key>${xml(k)}</key>\n    <string>${xml(v)}</string>
   </dict>
 `
     : ''
-}  <key>RunAtLoad</key>
+}${agent.interactive ? '  <key>ProcessType</key>\n  <string>Interactive</string>\n' : ''}  <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
 ${

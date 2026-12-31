@@ -62,6 +62,7 @@ describe('menu bar LaunchAgent', () => {
       assert.match(content, /Written by `sideby menubar`/)
       assert.match(content, /<key>KeepAlive<\/key>\s*<dict>\s*<key>SuccessfulExit<\/key>\s*<false\/>/)
       assert.doesNotMatch(content, /AbandonProcessGroup/)
+      assert.match(content, /<key>ProcessType<\/key>\s*<string>Interactive<\/string>/)
       assert.match(
         content,
         /<key>EnvironmentVariables<\/key>\s*<dict>\s*<key>PATH<\/key>\s*<string>\/opt\/fake\/bin:\/usr\/bin<\/string>\s*<key>XDG_STATE_HOME<\/key>\s*<string>\/fake\/state<\/string>\s*<\/dict>/,
