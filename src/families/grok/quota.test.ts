@@ -7,6 +7,7 @@ import { quotaStoreFile, readQuotaStore, writeQuotaStore } from '../../core/quot
 import { createRuntime } from '../../runtime.ts'
 import { grokAccountFromEnv, grokHookReader } from './handoff-hook.ts'
 import { grokPlugin } from './index.ts'
+import { fetchGrokQuota } from './quota.ts'
 import {
   GROK_BILLING_MSG,
   grokQuota,
@@ -36,7 +37,30 @@ const billing = (pct: number, end = END) => ({
   user_id: SECRETS[0],
 })
 
-async function fakeGrok(h: FakeHome, mode = 'ok', pct = 6): Promise<void> {
+const usagePayload = (pct: number, end = END) => ({
+  status: 'ok',
+  plan: 'Ultra',
+  period: 'monthly',
+  usedPercent: pct,
+  resetsAt: end,
+  userId: SECRETS[0],
+})
+
+type UnsupportedUsageKind =
+  | 'unexpected-arg'
+  | 'unexpected-arg-with-help'
+  | 'unexpected-arg-with-ansi'
+  | 'unrecognized-subcommand'
+  | 'unrecognized-subcommand-with-help'
+  | 'unrecognized-subcommand-with-ansi'
+  | 'silent-exit'
+
+async function fakeGrok(
+  h: FakeHome,
+  mode = 'usage-ok',
+  pct = 6,
+  unsupportedUsage: UnsupportedUsageKind = 'unexpected-arg',
+): Promise<void> {
   await writeFile(join(h.bin, 'grok.mode'), mode)
   const answers = {
     ok: { result: billing(pct) },
@@ -60,13 +84,113 @@ async function fakeGrok(h: FakeHome, mode = 'ok', pct = 6): Promise<void> {
       error: { code: -32603, message: 'Internal error', data: `Billing service error: ${SECRETS[1]}` },
     },
   }
+  const usageOk = usagePayload(pct)
   const script = `#!${process.execPath}
 const fs = require('node:fs')
 const log = ${JSON.stringify(join(h.bin, 'grok.log'))}
 const rec = (o) => fs.appendFileSync(log, JSON.stringify(o) + '\\n')
 process.on('SIGTERM', () => { rec({ signal: 'SIGTERM' }); process.exit(143) })
-rec({ argv: process.argv.slice(2), grokHome: process.env.GROK_HOME ?? null, noUpdate: process.env.GROK_DISABLE_AUTOUPDATER ?? null, xai: process.env.XAI_API_KEY ?? null })
+const argv = process.argv.slice(2)
+rec({ argv, grokHome: process.env.GROK_HOME ?? null, noUpdate: process.env.GROK_DISABLE_AUTOUPDATER ?? null, xai: process.env.XAI_API_KEY ?? null })
 const mode = fs.readFileSync(${JSON.stringify(join(h.bin, 'grok.mode'))}, 'utf8').trim()
+if (argv[0] === 'usage') {
+  if (mode === 'usage-ok') {
+    process.stdout.write(JSON.stringify(${JSON.stringify(usageOk)}) + '\\n')
+    process.exit(0)
+  }
+  if (mode === 'usage-not-signed-in') {
+    process.stderr.write('Error: Not signed in. Run \`grok login\` to authenticate. ${SECRETS[1]}\\n')
+    process.exit(1)
+  }
+  if (mode === 'usage-team') {
+    process.stderr.write('Error: Usage limits are managed by your team (${SECRETS[2]}).\\n')
+    process.exit(1)
+  }
+  if (mode === 'usage-garbage') {
+    process.stdout.write(JSON.stringify({ status: 'ok', nothing: ${JSON.stringify(SECRETS[0])} }) + '\\n')
+    process.exit(0)
+  }
+  if (mode === 'usage-runtime-error') {
+    process.stderr.write('Error: failed to connect to daemon (${SECRETS[1]})\\n')
+    process.exit(1)
+  }
+  if (mode === 'usage-einval') {
+    process.stderr.write('Error: failed to connect to daemon: Invalid argument (os error 22)\\n')
+    process.exit(1)
+  }
+  if (mode === 'usage-einval-mentioning-usage') {
+    process.stderr.write('Error: failed to fetch usage: Invalid argument (os error 22)\\n')
+    process.exit(1)
+  }
+  if (mode === 'usage-invalid-arg-usage-limit') {
+    process.stderr.write('Error: failed to fetch usage: invalid argument: usage limit exceeded\\n')
+    process.exit(1)
+  }
+  if (mode === 'usage-unrelated-flag') {
+    process.stderr.write("error: unknown flag '--foo'\\n")
+    process.exit(2)
+  }
+  if (mode === 'usage-unrelated-flag-ansi') {
+    process.stderr.write("\\x1b[31merror:\\x1b[0m unknown flag '\\x1b[33m--foo\\x1b[0m'\\n")
+    process.exit(2)
+  }
+  if (mode === 'usage-crossline-lf') {
+    process.stderr.write('error: invalid argument\\n\\nUsage: grok usage [OPTIONS]\\n')
+    process.exit(2)
+  }
+  if (mode === 'usage-crossline-crlf') {
+    process.stderr.write('error: invalid argument\\r\\n\\r\\nUsage: grok usage [OPTIONS]\\r\\n')
+    process.exit(2)
+  }
+  if (mode === 'usage-json-with-unsupported-stderr') {
+    process.stdout.write(JSON.stringify({ status: 'error', message: ${JSON.stringify(SECRETS[1])} }) + '\\n')
+    process.stderr.write("error: unrecognized subcommand 'usage'\\n")
+    process.exit(2)
+  }
+  if (mode === 'usage-help-with-json-array') {
+    process.stdout.write('Usage: grok [OPTIONS] [PROMPT]\\n["' + ${JSON.stringify(SECRETS[1])} + '"]\\n')
+    process.stderr.write("error: unrecognized subcommand 'usage'\\n")
+    process.exit(2)
+  }
+  if (mode === 'usage-json-error') {
+    process.stdout.write(JSON.stringify({ status: 'error', message: ${JSON.stringify(SECRETS[1])} }) + '\\n')
+    process.exit(1)
+  }
+  if (mode === 'usage-hang') {
+    setInterval(() => {}, 1000)
+    return
+  }
+  const unsupported = ${JSON.stringify(unsupportedUsage)}
+  if (unsupported === 'unexpected-arg') {
+    process.stderr.write("error: unexpected argument '--json' found\\n\\n  tip: a similar argument exists: '--json-schema'\\n")
+    process.exit(2)
+  }
+  if (unsupported === 'unexpected-arg-with-help') {
+    process.stdout.write('Usage: grok [OPTIONS] [PROMPT]\\n\\nArguments:\\n  [PROMPT]  Initial prompt\\n')
+    process.stderr.write("error: unexpected argument '--json' found\\n")
+    process.exit(2)
+  }
+  if (unsupported === 'unexpected-arg-with-ansi') {
+    process.stdout.write('\\x1b[1;4mUsage:\\x1b[0m grok [OPTIONS] [PROMPT]\\n  [PROMPT]  Initial prompt\\n')
+    process.stderr.write("\\x1b[31merror:\\x1b[0m unexpected argument '\\x1b[33m--json\\x1b[0m' found\\n")
+    process.exit(2)
+  }
+  if (unsupported === 'unrecognized-subcommand') {
+    process.stderr.write("error: unrecognized subcommand 'usage'\\n")
+    process.exit(2)
+  }
+  if (unsupported === 'unrecognized-subcommand-with-help') {
+    process.stdout.write('Usage: grok [OPTIONS] [PROMPT]\\n\\nArguments:\\n  [PROMPT]  Initial prompt\\n')
+    process.stderr.write("error: unrecognized subcommand 'usage'\\n")
+    process.exit(2)
+  }
+  if (unsupported === 'unrecognized-subcommand-with-ansi') {
+    process.stdout.write('\\x1b[1;4mUsage:\\x1b[0m grok [OPTIONS] [PROMPT]\\n  [PROMPT]  Initial prompt\\n')
+    process.stderr.write("\\x1b[31merror:\\x1b[0m unrecognized subcommand '\\x1b[33musage\\x1b[0m'\\n")
+    process.exit(2)
+  }
+  process.exit(0)
+}
 const answers = ${JSON.stringify(answers)}
 if (mode === 'exit') process.exit(0)
 let buf = ''
@@ -79,7 +203,7 @@ process.stdin.on('data', (d) => {
     rec({ req })
     if (mode === 'hang') continue
     const once = { expired: answers.internal, authonce: answers.auth }[mode]
-    const answer = once ? (req.id === 1 ? once : answers.ok) : answers[mode]
+    const answer = once ? (req.id === 1 ? once : answers.ok) : mode.startsWith('usage-') ? answers.notfound : answers[mode]
     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, ...answer }) + '\\n')
   }
 })
@@ -101,6 +225,8 @@ async function grokLog(h: FakeHome): Promise<Record<string, unknown>[]> {
 }
 
 const starts = async (h: FakeHome) => (await grokLog(h)).filter((r) => r.argv).length
+const agentStarts = async (h: FakeHome) =>
+  (await grokLog(h)).filter((r) => Array.isArray(r.argv) && r.argv[0] === 'agent').length
 
 async function seed(h: FakeHome, ...names: string[]) {
   await h.write('.grok/auth.json', '{}', 0o600)
@@ -119,10 +245,10 @@ const assertNoSecrets = (text: string) => {
 }
 
 describe('Grok quota (spec §3.26)', () => {
-  it('asks the Grok CLI of each account, with its own GROK_HOME and nothing else of sideby', async () => {
+  it('on Grok 2.0+ asks `grok usage --json` directly without starting `grok agent`, with each account GROK_HOME', async () => {
     await withFakeHome(async (h) => {
       await seed(h, 'work')
-      await fakeGrok(h)
+      await fakeGrok(h, 'usage-ok', 12.5)
       const rt = await createRuntime({ env: { ...h.env, XAI_API_KEY: 'leak-me' }, builtins })
       const before = await snapshot(h.home)
       const main = await rt.quota(await rt.resolve('grok:main'))
@@ -131,9 +257,10 @@ describe('Grok quota (spec §3.26)', () => {
         assert.equal(q.status, 'ok')
         if (q.status !== 'ok') return
         assert.equal(q.fetched, true)
-        assert.equal(q.plan, 'SuperGrok Heavy')
+        assert.equal(q.plan, 'Ultra')
+        assert.equal(q.source, 'grok usage')
         assert.deepEqual(q.windows, [
-          { label: '7d', windowMinutes: 10080, usedPercent: 6, resetsAt: new Date(END).toISOString() },
+          { label: '30d', windowMinutes: 43200, usedPercent: 12.5, resetsAt: new Date(END).toISOString() },
         ])
         assertNoSecrets(JSON.stringify(q))
       }
@@ -142,16 +269,13 @@ describe('Grok quota (spec §3.26)', () => {
       assert.deepEqual(
         runs.map((r) => r.argv),
         [
-          ['agent', '--no-leader', 'stdio'],
-          ['agent', '--no-leader', 'stdio'],
+          ['usage', '--json'],
+          ['usage', '--json'],
         ],
       )
       assert.deepEqual(runs.map((r) => r.grokHome).sort(), [h.path('.grok-work'), null].sort())
       assert.ok(runs.every((r) => r.noUpdate === '1' && r.xai === null))
-      assert.deepEqual(
-        log.filter((r) => r.req).map((r) => (r.req as { method: string }).method),
-        ['_x.ai/billing', '_x.ai/billing'],
-      )
+      assert.equal(log.filter((r) => r.req).length, 0, 'Grok 2.0+ must never invoke deprecated _x.ai/billing')
       const changed = diffSnapshots(before, await snapshot(h.home))
       assert.ok(changed.length > 0)
       assert.deepEqual(
@@ -165,10 +289,183 @@ describe('Grok quota (spec §3.26)', () => {
     })
   })
 
+  it('on Grok 2.0+ errors and aborts never falls back to `grok agent`, leaks no secrets, and keeps the last good answer', async () => {
+    const cases: [string, RegExp][] = [
+      ['usage-not-signed-in', /not signed in.*run `sideby login grok:main`/],
+      ['usage-team', /managed by its team/],
+      ['usage-garbage', /does not recognise/],
+      ['usage-runtime-error', /could not report the quota/],
+      ['usage-einval', /could not report the quota/],
+      ['usage-einval-mentioning-usage', /could not report the quota/],
+      ['usage-invalid-arg-usage-limit', /could not report the quota/],
+      ['usage-unrelated-flag', /could not report the quota/],
+      ['usage-unrelated-flag-ansi', /could not report the quota/],
+      ['usage-crossline-lf', /could not report the quota/],
+      ['usage-crossline-crlf', /could not report the quota/],
+      ['usage-json-with-unsupported-stderr', /could not report the quota/],
+      ['usage-help-with-json-array', /could not report the quota/],
+      ['usage-json-error', /could not report the quota/],
+    ]
+    for (const [mode, want] of cases)
+      await withFakeHome(async (h) => {
+        await seed(h)
+        await fakeGrok(h, mode)
+        const rt = await createRuntime({ env: h.env, builtins })
+        const q = await rt.quota(await rt.resolve('grok:main'))
+        assert.equal(q.status, 'unavailable', mode)
+        if (q.status !== 'unavailable') return
+        assert.equal(q.reason, 'fetch-failed', mode)
+        assert.match(q.detail ?? '', want, mode)
+        assertNoSecrets(JSON.stringify(q))
+        assert.equal(await starts(h), 1, `${mode} should spawn grok once`)
+        assert.equal(await agentStarts(h), 0, `${mode} must not fall back to grok agent`)
+      })
+
+    await withFakeHome(async (h) => {
+      await seed(h)
+      await fakeGrok(h, 'usage-ok', 35)
+      const rt = await createRuntime({ env: h.env, builtins })
+      const main = await rt.resolve('grok:main')
+      await rt.quota(main)
+      await fakeGrok(h, 'usage-runtime-error')
+      await rt.refreshQuota([main])
+      const q = await rt.quota(main)
+      assert.equal(q.status, 'ok')
+      if (q.status !== 'ok') return
+      assert.equal(q.windows[0]!.usedPercent, 35)
+      assert.match(q.fetchError ?? '', /could not report the quota/)
+      assert.equal(await agentStarts(h), 0)
+    })
+
+    await withFakeHome(async (h) => {
+      await seed(h)
+      await fakeGrok(h, 'usage-hang')
+      const rt = await createRuntime({ env: h.env, builtins })
+      const main = await rt.resolve('grok:main')
+      const aborted = await fetchGrokQuota(main, {
+        home: h.home,
+        env: h.env,
+        hostEnv: h.env,
+        configDir: rt.paths.configDir,
+        stateDir: rt.paths.stateDir,
+        now: new Date(),
+        signal: AbortSignal.abort(),
+      })
+      assert.equal(aborted.status, 'unavailable')
+      if (aborted.status === 'unavailable') assert.match(aborted.detail ?? '', /quota check was stopped/)
+      assert.equal(await starts(h), 0)
+
+      const ac = new AbortController()
+      const pending = fetchGrokQuota(main, {
+        home: h.home,
+        env: h.env,
+        hostEnv: h.env,
+        configDir: rt.paths.configDir,
+        stateDir: rt.paths.stateDir,
+        now: new Date(),
+        signal: ac.signal,
+      })
+      const deadline = Date.now() + 5000
+      while ((await starts(h)) < 1 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25))
+      assert.equal(await starts(h), 1)
+      ac.abort()
+      const q = await pending
+      assert.equal(q.status, 'unavailable')
+      if (q.status === 'unavailable') assert.match(q.detail ?? '', /quota check was stopped/)
+      while (!(await grokLog(h)).some((r) => r.signal === 'SIGTERM') && Date.now() < deadline)
+        await new Promise((r) => setTimeout(r, 25))
+      assert.ok((await grokLog(h)).some((r) => r.signal === 'SIGTERM'))
+      assert.equal(await starts(h), 1)
+      assert.equal(await agentStarts(h), 0)
+    })
+
+    await withFakeHome(async (h) => {
+      await seed(h)
+      const rt = await createRuntime({ env: { ...h.env, PATH: h.bin }, builtins })
+      const main = await rt.resolve('grok:main')
+      const q = await fetchGrokQuota(main, {
+        home: h.home,
+        env: { ...h.env, PATH: h.bin },
+        hostEnv: { ...h.env, PATH: h.bin },
+        configDir: rt.paths.configDir,
+        stateDir: rt.paths.stateDir,
+        now: new Date(),
+        signal: AbortSignal.timeout(5000),
+      })
+      assert.equal(q.status, 'unavailable')
+      if (q.status === 'unavailable') assert.match(q.detail ?? '', /not installed or not on PATH/)
+    })
+  })
+
+  it('falls back to `_x.ai/billing` when an older Grok CLI rejects `grok usage --json`', async () => {
+    for (const kind of [
+      'unexpected-arg',
+      'unexpected-arg-with-help',
+      'unexpected-arg-with-ansi',
+      'unrecognized-subcommand',
+      'unrecognized-subcommand-with-help',
+      'unrecognized-subcommand-with-ansi',
+      'silent-exit',
+    ] as const)
+      await withFakeHome(async (h) => {
+        await seed(h, 'work')
+        await fakeGrok(h, 'ok', 6, kind)
+        const rt = await createRuntime({ env: { ...h.env, XAI_API_KEY: 'leak-me' }, builtins })
+        const before = await snapshot(h.home)
+        const main = await rt.quota(await rt.resolve('grok:main'))
+        const work = await rt.quota(await rt.resolve('grok:work'))
+        for (const q of [main, work]) {
+          assert.equal(q.status, 'ok', kind)
+          if (q.status !== 'ok') return
+          assert.equal(q.fetched, true, kind)
+          assert.equal(q.plan, 'SuperGrok Heavy', kind)
+          assert.equal(q.source, 'grok agent', kind)
+          assert.deepEqual(
+            q.windows,
+            [{ label: '7d', windowMinutes: 10080, usedPercent: 6, resetsAt: new Date(END).toISOString() }],
+            kind,
+          )
+          assertNoSecrets(JSON.stringify(q))
+        }
+        const log = await grokLog(h)
+        const runs = log.filter((r) => r.argv)
+        const agentRuns = runs.filter((r) => Array.isArray(r.argv) && r.argv[0] === 'agent')
+        assert.deepEqual(
+          agentRuns.map((r) => r.argv),
+          [
+            ['agent', '--no-leader', 'stdio'],
+            ['agent', '--no-leader', 'stdio'],
+          ],
+          kind,
+        )
+        assert.deepEqual(agentRuns.map((r) => r.grokHome).sort(), [h.path('.grok-work'), null].sort(), kind)
+        assert.ok(
+          runs.every((r) => r.noUpdate === '1' && r.xai === null),
+          kind,
+        )
+        assert.deepEqual(
+          log.filter((r) => r.req).map((r) => (r.req as { method: string }).method),
+          ['_x.ai/billing', '_x.ai/billing'],
+          kind,
+        )
+        const changed = diffSnapshots(before, await snapshot(h.home))
+        assert.ok(changed.length > 0, kind)
+        assert.deepEqual(
+          changed.filter(
+            (p) => !['.local', '.local/state'].includes(p) && !p.startsWith('.local/state/sideby'),
+          ),
+          [],
+          kind,
+        )
+        const kept = await readFile(quotaStoreFile(rt.paths.stateDir, 'grok', 'main'), 'utf8')
+        assertNoSecrets(kept)
+      })
+  })
+
   it('asks again only after 15 minutes or on refresh, and never when turned off, in CI, signed out or for an API account', async () => {
     await withFakeHome(async (h) => {
       await seed(h)
-      await fakeGrok(h)
+      await fakeGrok(h, 'usage-ok')
       const rt = await createRuntime({ env: h.env, builtins })
       const main = await rt.resolve('grok:main')
       await rt.quota(main)
@@ -184,13 +481,14 @@ describe('Grok quota (spec §3.26)', () => {
       await writeQuotaStore(file, { ...entry, attemptedAt: iso(-1) })
       await rt.quota(main, { fetch: 'never' })
       assert.equal(await starts(h), 3)
+      assert.equal(await agentStarts(h), 0)
     })
     await withFakeHome(async (h) => {
       await seed(h)
       await h.mkdir('.grok-out')
       await h.write('.grok-out/config.toml', '')
       await h.write('.grok-key/proxy.env', 'XAI_API_KEY=x\n', 0o600)
-      await fakeGrok(h)
+      await fakeGrok(h, 'usage-ok')
       const off = await createRuntime({ env: h.env, builtins })
       assert.deepEqual(await off.setQuotaCheck('grok', false), { changed: true })
       const q = await off.quota(await off.resolve('grok:main'))
@@ -213,7 +511,7 @@ describe('Grok quota (spec §3.26)', () => {
     })
   })
 
-  it('on a failed answer asks once more in the same Grok, then says why and what to do, and keeps the last good answer on show', async () => {
+  it('on a failed legacy billing answer asks once more in the same Grok, then says why and what to do, and keeps the last good answer on show', async () => {
     const cases: [string, RegExp][] = [
       ['notfound', /cannot report the quota; update Grok/],
       ['auth', /expired; run `sideby login grok:main`/],
@@ -243,7 +541,7 @@ describe('Grok quota (spec §3.26)', () => {
         const main = await rt.resolve('grok:main')
         const q = await rt.quota(main)
         assert.equal(q.status === 'ok' && q.windows[0]?.usedPercent, 6, mode)
-        assert.equal(await starts(h), 1, mode)
+        assert.equal(await agentStarts(h), 1, mode)
         assert.deepEqual(
           (await grokLog(h)).filter((r) => r.req).map((r) => (r.req as { id: number }).id),
           [1, 2],

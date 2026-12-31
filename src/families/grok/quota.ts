@@ -1,10 +1,11 @@
-// Asks the Grok CLI for an Account's Quota (spec §3.26, ADR-0025): `grok agent --no-leader stdio` answers the ACP
-// extension method `_x.ai/billing` with the request it makes itself, using the login of the `GROK_HOME` it runs under.
-// Grok Build 2.0 dropped that method; then `grok usage --json` answers instead (ADR-0124).
+// Asks the Grok CLI for an Account's Quota (spec §3.26, ADR-0025, ADR-0124): Grok Build 2.0+ answers
+// `grok usage --json` directly, avoiding cold-starts of the deprecated `grok agent --no-leader stdio` daemon.
+// Older Grok Builds that reject `usage --json` fall back to the ACP extension method `_x.ai/billing`.
 // sideby never reads the token and never sends a request of its own; no session is started.
 import { spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { createInterface } from 'node:readline'
+import { stripVTControlCharacters } from 'node:util'
 import type { Account, QuotaFetch, QuotaFetchContext, QuotaResult } from '../../types.ts'
 import { grokQuota, grokUsageQuota } from './quota-log.ts'
 
@@ -14,16 +15,66 @@ const EXIT_GRACE_MS = 10_000
 
 const RETRY_MS = 1500
 const METHOD_NOT_FOUND = -32601
-/** `_x.ai/billing` is gone (Grok Build 2.0.15, 2026-12-12): the Quota comes from `grok usage --json` (ADR-0124). */
-const NO_BILLING = Symbol('no-billing')
+/** `grok usage --json` is not supported by this Grok version; fall back to `_x.ai/billing` (ADR-0025). */
+const NO_USAGE = Symbol('no-usage')
 export const GROK_USAGE_ARGS = ['usage', '--json'] as const
 const USAGE_TIMEOUT_MS = 15_000
 const KILL_GRACE_MS = 5_000
 const AUTH_REQUIRED = -32000
+/**
+ * WHY: older Grok Builds lack the `usage` subcommand and fail CLI parsing before starting a daemon (clap's
+ * `unexpected argument '--json'` or `unrecognized subcommand 'usage'`). Matching line-by-line with horizontal
+ * whitespace and binding the rejected token to `--json` or `usage` prevents cross-line `Usage:` headings,
+ * OS/runtime errors (e.g. `Invalid argument (os error 22)`), and unrelated flags from falling back.
+ */
+const UNSUPPORTED_USAGE_PATTERNS = [
+  /(?:unexpected|unknown|invalid|unrecognized)[ \t]+(?:subcommand|command)(?::[ \t]*|[ \t]+)(?:['"`]usage['"`](?:$|[ \t.,:;)])|usage(?:$|[ \t.,;)]))/i,
+  /(?:unexpected|unknown|invalid|unrecognized)[ \t]+(?:argument|flag|option)(?::[ \t]*|[ \t]+)(?:['"`]--json['"`](?:$|[ \t.,:;)])|--json(?:$|[ \t.,;)]))/i,
+  /(?:unexpected|unknown|unrecognized)[ \t]+argument(?::[ \t]*|[ \t]+)['"`]usage['"`](?:$|[ \t.,:;)])/i,
+  /found[ \t]+argument[ \t]+['"`]?(?:--json|usage)['"`]?[ \t]+which[ \t]+wasn't[ \t]+expected/i,
+  /subcommand[ \t]+['"`]?usage['"`]?[ \t]+wasn't[ \t]+recognized/i,
+] as const
 
 type FailedQuota = Extract<QuotaResult, { status: 'unavailable' }>
 
 const failed = (detail: string): FailedQuota => ({ status: 'unavailable', reason: 'fetch-failed', detail })
+
+function hasUnsupportedUsageStderr(err: string): boolean {
+  return stripVTControlCharacters(err)
+    .split(/\r?\n/)
+    .some((line) => UNSUPPORTED_USAGE_PATTERNS.some((re) => re.test(line)))
+}
+
+function isJsonContainer(text: string): boolean {
+  if (!text.startsWith('{') && !text.startsWith('[')) return false
+  try {
+    const parsed = JSON.parse(text)
+    return typeof parsed === 'object' && parsed !== null
+  } catch {
+    return false
+  }
+}
+
+function isHelpOrEmptyStdout(out: string): boolean {
+  const clean = stripVTControlCharacters(out).trim()
+  if (!clean) return true
+  if (isJsonContainer(clean)) return false
+  const lines = clean.split(/\r?\n/)
+  if (
+    lines.some((line) => {
+      const t = line.trim()
+      return t.startsWith('{') || isJsonContainer(t) || /^\[(?:$|["{[\d-]|(?:true|false|null)\b)/.test(t)
+    })
+  )
+    return false
+  return lines.some((line) => /^usage:[ \t]+\S/i.test(line.trim()))
+}
+
+function isUnsupportedUsage(code: number | null, out: string, err: string, hasJson: boolean): boolean {
+  if (code === 0) return !out.trim() && !err.trim()
+  if (code === null || hasJson) return false
+  return hasUnsupportedUsageStderr(err) && isHelpOrEmptyStdout(out)
+}
 
 /** WHY: Grok's grok.com text means an API-key login, which has no subscription Quota: not an expired login. */
 const mentionsGrokCom = (error: { data?: unknown; message?: unknown }): boolean =>
@@ -42,10 +93,7 @@ function errorDetail(account: Account, error: { code?: unknown; data?: unknown; 
   return `Grok could not get the quota from xAI (error ${typeof error.code === 'number' ? error.code : 'unknown'}); sideby asks again later, or start Grok in this account once`
 }
 
-async function askBilling(
-  account: Account,
-  ctx: QuotaFetchContext,
-): Promise<QuotaResult | typeof NO_BILLING> {
+async function askBilling(account: Account, ctx: QuotaFetchContext): Promise<QuotaResult> {
   if (ctx.signal.aborted) return failed('the quota check was stopped')
   const child = spawn('grok', [...GROK_QUOTA_ARGS], {
     cwd: tmpdir(),
@@ -64,10 +112,10 @@ async function askBilling(
   }
   ctx.signal.addEventListener('abort', stop, { once: true })
   try {
-    return await new Promise<QuotaResult | typeof NO_BILLING>((resolve) => {
+    return await new Promise<QuotaResult>((resolve) => {
       const lines = createInterface({ input: child.stdout })
       let done = false
-      const settle = (r: QuotaResult | typeof NO_BILLING) => {
+      const settle = (r: QuotaResult) => {
         if (done) return
         done = true
         lines.close()
@@ -114,7 +162,6 @@ async function askBilling(
             }, RETRY_MS).unref()
             return
           }
-          if (error.code === METHOD_NOT_FOUND) return settle(NO_BILLING)
           const r = failed(errorDetail(account, error))
           // Grok asked twice for a sign-in while auth.json is still there: its login expired (ADR-0071; Grok Build
           // 1.0.98, 2026-12-03).
@@ -136,9 +183,9 @@ async function askBilling(
  * Grok Build 2.0's own `grok usage --json` (ADR-0124): Grok asks for the plan's usage with its own login; sideby keeps
  * only the numbers, the reset time and the plan. Grok's stderr is matched, never repeated.
  */
-function askUsage(account: Account, ctx: QuotaFetchContext): Promise<QuotaResult> {
+function askUsage(account: Account, ctx: QuotaFetchContext): Promise<QuotaResult | typeof NO_USAGE> {
   if (ctx.signal.aborted) return Promise.resolve(failed('the quota check was stopped'))
-  return new Promise<QuotaResult>((resolve) => {
+  return new Promise<QuotaResult | typeof NO_USAGE>((resolve) => {
     const child = spawn('grok', [...GROK_USAGE_ARGS], {
       cwd: tmpdir(),
       env: { ...ctx.hostEnv, GROK_DISABLE_AUTOUPDATER: '1' },
@@ -147,7 +194,7 @@ function askUsage(account: Account, ctx: QuotaFetchContext): Promise<QuotaResult
     let out = ''
     let err = ''
     let done = false
-    const settle = (r: QuotaResult) => {
+    const settle = (r: QuotaResult | typeof NO_USAGE) => {
       if (done) return
       done = true
       clearTimeout(timer)
@@ -206,13 +253,12 @@ function askUsage(account: Account, ctx: QuotaFetchContext): Promise<QuotaResult
           reason: 'fetch-failed',
           detail: "this account's usage limits are managed by its team",
         })
+      if (isUnsupportedUsage(code, out, err, answer !== undefined)) return settle(NO_USAGE)
       settle(
         failed(
-          !out.trim()
-            ? 'this Grok version cannot report the quota; update Grok, then refresh'
-            : code === 0
-              ? 'Grok answered in a form sideby does not recognise; update sideby'
-              : 'Grok could not report the quota; sideby asks again later, or start Grok in this account once',
+          code === 0 && out.trim()
+            ? 'Grok answered in a form sideby does not recognise; update sideby'
+            : 'Grok could not report the quota; sideby asks again later, or start Grok in this account once',
         ),
       )
     })
@@ -220,8 +266,8 @@ function askUsage(account: Account, ctx: QuotaFetchContext): Promise<QuotaResult
 }
 
 export async function fetchGrokQuota(account: Account, ctx: QuotaFetchContext): Promise<QuotaResult> {
-  const r = await askBilling(account, ctx)
-  return r === NO_BILLING ? askUsage(account, ctx) : r
+  const r = await askUsage(account, ctx)
+  return r === NO_USAGE ? askBilling(account, ctx) : r
 }
 
 export const grokQuotaFetch: QuotaFetch = {
