@@ -1621,6 +1621,12 @@ const en = {
   'hist.openChatFor': 'Continue in Orca Chat: {title}',
   'hist.openChatTip':
     'Starts a new Orca Chat on this agy account and points it at this session’s transcript so it picks up where you left off.',
+  'hist.reopen': 'Reopen',
+  'hist.reopenFor': 'Reopen chat: {title}',
+  'hist.reopenTip': 'Reopen this chat in Orca with its full history so you can keep typing.',
+  'hist.reopened': 'Reopened in {bot}’s tab bar in Orca with its full history.',
+  'hist.reopenRefused':
+    'Orca couldn’t reopen this chat. Make sure Orca is open and try again, or resume it in a terminal.',
   'hist.openTerm': 'Resume in terminal',
   'hist.openedChat': 'Opened Orca Chat on {ref} with this session’s transcript.',
   'hist.openedChatFallback':
@@ -4612,6 +4618,11 @@ const zh: Record<MessageKey, string> = {
   'hist.openChatShort': 'Orca Chat',
   'hist.openChatFor': '在 Orca Chat 继续：{title}',
   'hist.openChatTip': '用原 agy 账号新开一个 Orca Chat，自动带上原记录路径让 AI 读完接续。',
+  'hist.reopen': '重新打开',
+  'hist.reopenFor': '重新打开对话：{title}',
+  'hist.reopenTip': '在 Orca 里重新打开这段对话，历史记录都在，可以直接接着聊。',
+  'hist.reopened': '已在 Orca 里 {bot} 的标签栏重新打开，历史记录都还在。',
+  'hist.reopenRefused': 'Orca 无法重新打开这段对话。请确认 Orca 已打开后重试，也可以在终端恢复。',
   'hist.openTerm': '在终端原地恢复',
   'hist.openedChat': '已在 {ref} 打开 Orca Chat 并附带原对话记录。',
   'hist.openedChatFallback': '原项目未在 Orca 中打开，已改在当前活跃工作区打开。',

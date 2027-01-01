@@ -662,8 +662,8 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     usage: 'sideby history open <id> [--surface chat|terminal]',
     help: 'continue a past session in Orca Chat (for agy) or resume it in a terminal',
     summary: {
-      en: 'Open a past session in Orca Chat or a terminal',
-      zh: '在 Orca Chat 或终端中打开并继续一个历史会话',
+      en: 'Open a past session again: an Orca bot’s own chat, a new Orca Chat or a terminal',
+      zh: '重新打开一个历史会话：Orca bot 原来的对话、新的 Orca Chat 或终端',
     },
     example: 'sideby history open 61230c3d --surface chat',
     feature: 'page.sessions',

@@ -5,6 +5,7 @@ import { type HistoryFile, type HistoryReader, historyReader } from '../families
 import { cutText, SESSION_TEXT_MAX } from '../families/shared/history-text.ts'
 import type { Runtime } from '../runtime.ts'
 import type { Account } from '../types.ts'
+import { botChatsOf } from './bot-chat.ts'
 import { UserError } from './errors.ts'
 import { isHandoffBoilerplatePrompt } from './handoff-title.ts'
 import {
@@ -68,6 +69,8 @@ export interface HistorySession {
   startedAt: string
   updatedAt: string
   closedAt?: string
+  /** ADR-0175: it ran as a chat of an Orca bot, and `history open` opens that chat again. */
+  botChat?: true
   messages: number
   script: boolean
   parent?: string
@@ -1127,6 +1130,12 @@ function toSession(
   return out
 }
 
+/** ADR-0175: says which of these `sideby history open` opens again as their own bot chat. */
+async function markBotChats(rt: Runtime, sessions: HistorySession[]): Promise<void> {
+  const chats = await botChatsOf(rt.paths.stateDir, sessions)
+  for (const s of chats.keys()) s.botChat = true
+}
+
 export const splitWords = (q: string | undefined): string[] =>
   [...(q ?? '').matchAll(/"([^"]*)"?|(\S+)/g)].map((m) => (m[1] ?? m[2] ?? '').trim()).filter(Boolean)
 
@@ -1373,6 +1382,7 @@ async function search(
     if (end?.known) out.closedAt = iso(end.at)
     return out
   })
+  await markBotChats(rt, sessions)
   const result: HistoryResult = {
     sessions,
     total,
@@ -1655,6 +1665,7 @@ async function show(
     session: toSession(rt, r, labels, names, { children: idx.children([r]).get(r.id) ?? 0 }),
     messages: window,
   }
+  await markBotChats(rt, [out.session])
   if (window[0] && window[0].n > 1) out.before = window[0].n
   return out
 }
@@ -1839,15 +1850,14 @@ async function* scan(
     const key = liveKey(row.account, row.sessionId)
     if (opts.skip?.has(key)) continue
     yielded.add(key)
-    yield {
-      session: {
-        ...toSession(rt, row, labels, names, {
-          snippet: found,
-          live: !ended && (opts.live?.has(key) ?? false),
-        }),
-        ...(end?.known ? { closedAt: iso(end.at) } : {}),
-      },
-      snippet: found,
+    const session = {
+      ...toSession(rt, row, labels, names, {
+        snippet: found,
+        live: !ended && (opts.live?.has(key) ?? false),
+      }),
+      ...(end?.known ? { closedAt: iso(end.at) } : {}),
     }
+    await markBotChats(rt, [session])
+    yield { session, snippet: found }
   }
 }

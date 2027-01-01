@@ -66,6 +66,10 @@
     "worktreeFallback": {
       "type": "boolean"
     },
+    "bot": {
+      "type": "string",
+      "description": "The Orca bot whose own chat was opened again, with its history; nothing new started (ADR-0175)."
+    },
     "reason": {
       "type": "string",
       "enum": [

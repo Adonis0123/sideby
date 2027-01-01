@@ -43,7 +43,7 @@
     }
   },
   "tests": {
-    "total": 996,
+    "total": 998,
     "files": {
       "mods/claude/hooks/register.test.ts": 7,
       "scripts/leak-check.test.ts": 1,
@@ -82,6 +82,7 @@
       "src/core/ask.test.ts": 4,
       "src/core/attachments.test.ts": 6,
       "src/core/autostart.test.ts": 6,
+      "src/core/bot-chat.test.ts": 2,
       "src/core/browser-profiles.test.ts": 13,
       "src/core/claude-memory-launch.test.ts": 5,
       "src/core/claude-memory.test.ts": 18,
@@ -959,6 +960,12 @@
         "reason": "reproduces two bugs by failing first: an exclusive hold macOS did not release was forgotten, and a newly chosen shortcut was reported with the old one's result",
         "from": 994,
         "to": 996
+      },
+      {
+        "date": "2027-01-01",
+        "reason": "pure logic callable without rendering: which chat reopens, and that nothing new starts",
+        "from": 996,
+        "to": 998
       }
     ]
   },

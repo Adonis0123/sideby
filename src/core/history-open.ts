@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { agyTranscriptPath } from '../families/agy/live-sessions.ts'
 import type { Runtime } from '../runtime.ts'
 import { type AiTaskReason, openResumeInTerminal, taskLang, terminals } from './ask.ts'
+import { botChatsOf, reopenBotChat } from './bot-chat.ts'
 import { type OrcaSurface, orcaSurfaceOf } from './config.ts'
 import { depsFor } from './desktop-app.ts'
 import { disabledLaunchError, isAccountDisabled } from './disabled.ts'
@@ -35,6 +36,8 @@ export interface HistoryOpenResult {
   /** The handle of the new Orca terminal, for a caller that switches back to it (ADR-0116 amendment). */
   orcaTerminal?: string
   worktreeFallback?: boolean
+  /** ADR-0175: the Orca bot whose own chat was opened again. Nothing new was started. */
+  bot?: string
   reason?: AiTaskReason
   detail?: string
 }
@@ -107,6 +110,42 @@ export async function openHistorySession(rt: Runtime, opts: HistoryOpenOptions):
       },
     )
   }
+  const choices = await terminals(rt)
+  // WHY: ADR-0175: Orca may have opened the chat and only its answer was lost, or the session runs in it. So a refusal
+  // never starts anything else by itself; the user asks for a terminal when they want one.
+  const chat =
+    opts.surface !== 'terminal' && (opts.terminal ?? 'orca') === 'orca'
+      ? (await botChatsOf(rt.paths.stateDir, [session])).get(session)
+      : undefined
+  if (chat) {
+    const deps = depsFor(rt)
+    const orca = choices.installed.find((t) => t.id === 'orca')?.executable ?? 'orca'
+    const bot = await reopenBotChat(
+      async (args) => {
+        const r = await deps.exec(orca, args)
+        return { exitCode: r.code ?? 1, stdout: r.stdout }
+      },
+      chat,
+      session.cwd,
+    )
+    if (!bot)
+      throw new UserError(
+        'Orca did not open this bot chat. Make sure Orca is open and try again, or resume the session in a terminal: add `--surface terminal`.',
+        { code: 'orca-refused' },
+      )
+    return {
+      schemaVersion: 1,
+      sessionId: session.sessionId,
+      account: session.account,
+      family: session.family,
+      terminal: 'orca',
+      surface: 'chat',
+      opened: true,
+      continueCommand: session.continueCommand,
+      orcaSessionId: chat,
+      bot,
+    }
+  }
   const acct = await rt.resolve(session.account)
   const dis = rt.disabled()
   if (isAccountDisabled(acct, dis)) throw disabledLaunchError(acct, dis)
@@ -116,7 +155,6 @@ export async function openHistorySession(rt: Runtime, opts: HistoryOpenOptions):
     })
   }
 
-  const choices = await terminals(rt)
   let terminal = opts.terminal ?? choices.guess.id
   if (opts.surface === 'chat') {
     if (acct.family !== 'agy') {

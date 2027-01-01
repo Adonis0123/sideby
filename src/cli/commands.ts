@@ -5592,6 +5592,10 @@ async function historyOpenCmd(a: ParsedArgs, args: string[], io: Io): Promise<nu
     return res.opened ? 0 : 1
   }
   if (res.opened) {
+    if (res.bot) {
+      io.out(`Opened the chat again in the tab bar of ${res.bot} in Orca, with its history.`)
+      return 0
+    }
     const where = res.terminal === 'orca' && res.surface === 'chat' ? 'Orca Chat' : res.terminal
     io.out(`Opened ${where} for ${res.account} (${res.sessionId.slice(0, 8)}).`)
     if (res.worktreeFallback) {

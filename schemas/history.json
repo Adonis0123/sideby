@@ -114,6 +114,11 @@
             "type": "string",
             "description": "With --closed: when it was closed, ISO time; left out when sideby did not see it end (it is then placed by `updatedAt`)."
           },
+          "botChat": {
+            "type": "boolean",
+            "const": true,
+            "description": "It ran as a chat of an Orca bot, and `sideby history open` opens that same chat again (ADR-0175)."
+          },
           "messages": {
             "type": "integer",
             "description": "Prompts plus replies."

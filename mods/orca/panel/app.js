@@ -163,6 +163,10 @@ const STR = ZH
       dayOlder: '更早',
       jump: '跳转 ↗',
       resume: '恢复',
+      reopen: '重新打开',
+      reopenTip: '在 Orca 里重新打开这段对话，历史记录都在，可以直接接着聊。',
+      reopened: (bot) => `已在 ${bot} 的标签栏里重新打开，历史记录都还在。`,
+      reopenRefused: 'Orca 无法重新打开这段对话。请确认 Orca 已打开后重试，也可以在终端恢复。',
       justEnded: '这个会话已经结束',
       openErr: {
         group: '这个 Bot 是在群聊里说的，请从 Orca 左侧栏打开那个群',
@@ -419,6 +423,11 @@ const STR = ZH
       dayOlder: 'Older',
       jump: 'Jump ↗',
       resume: 'Resume',
+      reopen: 'Reopen',
+      reopenTip: 'Reopen this chat in Orca with its full history so you can keep typing.',
+      reopened: (bot) => `Reopened in ${bot}’s tab bar with its full history.`,
+      reopenRefused:
+        'Orca couldn’t reopen this chat. Make sure Orca is open and try again, or resume it in a terminal.',
       justEnded: 'This session has ended.',
       openErr: {},
       started: 'Started',
@@ -2981,6 +2990,8 @@ async function doOpenOrResumeHistory(rawRow, surface, jumpOnly = false) {
   const match = isJump ? matchLiveSession(row) : null
   const target = match ? { ...match } : null
   state.busyKey = row.key
+  // WHY: a button left in the last message could not act while this runs.
+  els.toast?.classList.remove('show')
   if (isJump) state.jumpingKey = row.key
   state.frontOld = state.frontAsked
   keepPlace(target)
@@ -3003,11 +3014,13 @@ async function doOpenOrResumeHistory(rawRow, surface, jumpOnly = false) {
       if (isJump) {
         const folder = row.projectName || shortFolder(row.cwd)
         toast(res.kind === 'tab' ? STR.switchedTab : STR.switchedWs(folder))
+      } else if (res.bot) {
+        toast(STR.reopened(res.bot))
       } else {
         // WHY: a button kept from an earlier draw holds that draw's row, not the one the list shows now.
         const lists = [state.history?.rows, state.toolScan?.hits, ...foldedRows.values(), [rawRow]]
         for (const r of new Set(lists.flatMap((l) => l || []).filter((x) => x.key === rawRow.key))) {
-          if (r.action === 'resume') r.action = 'started'
+          if (r.action === 'resume' && !r.botChat) r.action = 'started'
           if (!res.switched) r.hasTab = Boolean(res.hasTab)
         }
         const place = row.projectName || shortFolder(row.cwd)
@@ -3026,6 +3039,13 @@ async function doOpenOrResumeHistory(rawRow, surface, jumpOnly = false) {
     }
     if (res?.code === 'ended') {
       offerResume({ ...rawRow, key: res.key })
+      return
+    }
+    if (res?.code === 'orca-refused') {
+      toast(STR.reopenRefused, {
+        text: STR.openTerm,
+        run: () => void doOpenOrResumeHistory(rawRow, 'terminal'),
+      })
       return
     }
     if (res?.continueCommand) {
@@ -4043,7 +4063,8 @@ function buildHistoryRow(rawRow, words, hideProject) {
           class: 'act-pill',
           type: 'button',
           disabled: busy,
-          text: busy ? STR.opening : STR.resume,
+          text: busy ? STR.opening : r.botChat ? STR.reopen : STR.resume,
+          title: r.botChat ? STR.reopenTip : undefined,
           onclick: (ev) => {
             ev.stopPropagation()
             void doOpenOrResumeHistory(rawRow)
@@ -4073,7 +4094,7 @@ function buildHistoryRow(rawRow, words, hideProject) {
       : null
 
   const chatBtn =
-    normalizeFamily(r.family, r.account) === 'agy' && !r.live
+    normalizeFamily(r.family, r.account) === 'agy' && !r.live && !r.botChat
       ? el('button', {
           key: 'chat',
           class: 'act-pill',
@@ -5237,7 +5258,8 @@ function buildReaderPrimaryCta(rawSession, compact = false) {
       class: `btn btn-primary${compact ? ' btn-sm' : ''}`,
       type: 'button',
       disabled: busy,
-      text: busy ? STR.opening : compact ? STR.resume : STR.openTerm,
+      text: busy ? STR.opening : s.botChat ? STR.reopen : compact ? STR.resume : STR.openTerm,
+      title: s.botChat ? STR.reopenTip : undefined,
       onclick: () => void doOpenOrResumeHistory(rawSession),
     })
   }
@@ -5560,7 +5582,7 @@ function renderReader(scrollToBottom = false) {
   const busy = state.busyKey === s.key || state.busyKey === `open:${s.sessionId}`
   const primary = buildReaderPrimaryCta(s, false)
   const chatBtn =
-    normFam === 'agy' && !s.live && !s._live
+    normFam === 'agy' && !s.live && !s._live && !s.botChat
       ? el('button', {
           key: 'chat',
           class: 'btn',
@@ -6548,7 +6570,19 @@ function renderPopover() {
       )
     }
     if (rowKind === 'history') {
-      if (normalizeFamily(row.family, row.account) === 'agy' && !row.live) {
+      if (row.botChat && row.action === 'resume') {
+        items.push(
+          el('button', {
+            class: 'pop-opt',
+            type: 'button',
+            text: STR.reopen,
+            onclick: () => {
+              closePopover()
+              void doOpenOrResumeHistory(rawRow)
+            },
+          }),
+        )
+      } else if (normalizeFamily(row.family, row.account) === 'agy' && !row.live) {
         items.push(
           el('button', {
             class: 'pop-opt',

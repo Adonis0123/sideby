@@ -1301,6 +1301,7 @@ test('associates History rows with live Orca tabs/worktrees even when cold bridg
   let shownAs = ''
   const opened = []
   const closedTabs = new Set()
+  let botName = ''
   let resumes = 0
   let copied = ''
   let problems = []
@@ -1394,10 +1395,13 @@ test('associates History rows with live Orca tabs/worktrees even when cold bridg
         ? { ok: false, gone: true }
         : { ok: true, ...(shownAs ? { kind: shownAs } : {}) }
     },
-    resumeHistory: async () => ({
-      ok: true,
-      data: { opened: true, surface: 'terminal', orcaTerminal: `term_resumed-${++resumes}` },
-    }),
+    resumeHistory: async () =>
+      botName
+        ? { ok: true, data: { opened: true, surface: 'chat', bot: botName } }
+        : {
+            ok: true,
+            data: { opened: true, surface: 'terminal', orcaTerminal: `term_resumed-${++resumes}` },
+          },
     copyText: async (text) => {
       copied = text
       return true
@@ -1462,8 +1466,14 @@ test('associates History rows with live Orca tabs/worktrees even when cold bridg
     { kind: 'workspace', path: '/work/truncated-wt' },
   ])
 
-  // ADR-0116: a second press goes back to the tab the first one opened; once that tab is closed it starts again.
   const resume = () => activeWorker.request('history.resume', { key: rEnd.key })
+  // ADR-0175: a bot's own chat opens again with every press, since nothing starts.
+  botName = 'help desk'
+  for (const _ of [1, 2])
+    assert.deepEqual(await resume(), { ok: true, surface: 'chat', hasTab: false, bot: 'help desk' })
+  botName = ''
+
+  // ADR-0116: a second press goes back to the tab the first one opened; once that tab is closed it starts again.
   assert.deepEqual(await resume(), { ok: true, surface: 'terminal', hasTab: true })
   assert.deepEqual(await resume(), { ok: true, switched: true, kind: 'tab' })
   assert.deepEqual(opened.at(-1), { kind: 'tab', handle: 'term_resumed-1' })

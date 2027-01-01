@@ -485,6 +485,7 @@ export function toPanelHistoryRow(raw, openTargets, openAccounts, liveInfo) {
     ...(str(raw?.foundIn) ? { foundIn: str(raw.foundIn) } : {}),
     ...(str(raw?.updatedAt) ? { updatedAt: str(raw.updatedAt) } : {}),
     ...(str(raw?.closedAt) ? { closedAt: str(raw.closedAt) } : {}),
+    ...(raw?.botChat === true ? { botChat: true } : {}),
     ...(snippet ? { snippet: snippet.replace(/\s+/g, ' ').slice(0, 240) } : {}),
     ...(preview && preview !== snippet ? { preview: preview.replace(/\s+/g, ' ').slice(0, 240) } : {}),
     live,
@@ -1476,7 +1477,11 @@ async function runSidebyJsonCommand(args, signal, timeout = COMMAND_TIMEOUT_MS) 
         try {
           const parsed = JSON.parse(String(stdout ?? ''))
           if (typeof parsed?.error === 'string' && parsed.error) {
-            resolve({ ok: false, error: parsed.error })
+            resolve({
+              ok: false,
+              error: parsed.error,
+              ...(typeof parsed.code === 'string' ? { code: parsed.code } : {}),
+            })
             return
           }
           if (parsed && typeof parsed === 'object') {
@@ -3859,7 +3864,11 @@ export default function activate(orca) {
     for (const r of rawList) {
       const row = toPanelHistoryRow(r, openTargets, openAccounts, liveInfo)
       if (!row) continue
-      if (row.action === 'resume' && Date.now() - (resuming.get(row.key)?.at ?? 0) < RESUME_GUARD_MS)
+      if (
+        row.action === 'resume' &&
+        !row.botChat &&
+        Date.now() - (resuming.get(row.key)?.at ?? 0) < RESUME_GUARD_MS
+      )
         Object.assign(row, { action: 'started', hasTab: Boolean(resuming.get(row.key)?.handle) })
       if (r.account) row.seenRef = refOf(r.account)
       recordHistoryTarget(r, row)
@@ -5447,6 +5456,12 @@ export default function activate(orca) {
     const lang = input?.lang === 'zh' ? 'zh' : 'en'
     const res = await deps.resumeHistory(sessionId, target.account, controller.signal, surface, lang)
     if (res?.ok && res.data?.opened === true) {
+      // WHY: ADR-0175: its own chat is open again and nothing started, so the row can open it once more at any time.
+      if (typeof res.data.bot === 'string' && res.data.bot) {
+        resuming.delete(key)
+        void refresh(true, undefined, true)
+        return { ok: true, surface: 'chat', hasTab: false, bot: res.data.bot }
+      }
       target.row.action = 'started'
       if (typeof res.data.orcaTerminal === 'string' && res.data.orcaTerminal)
         resuming.set(key, { at: Date.now(), handle: res.data.orcaTerminal })
@@ -5458,6 +5473,7 @@ export default function activate(orca) {
       }
     }
     resuming.delete(key)
+    if (res?.code === 'orca-refused') return { ok: false, code: res.code, error: String(res.error) }
     const why =
       (res?.ok ? res.data?.detail || res.data?.reason : res?.error) || 'Orca did not open the session.'
     const continueCommand =

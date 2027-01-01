@@ -12151,7 +12151,9 @@ function historyItems(at, s) {
     [{ icon: 'eye', label: t('hist.open'), run: () => openHistoryView(s, at) }],
     BOOT.readOnly ? [] : [{ icon: 'messages', label: t('sc.ask'), run: () => openSideAsk(s) }],
   )
-  if (!BOOT.readOnly && s.family === 'agy') {
+  if (!BOOT.readOnly && s.botChat) {
+    out.push({ icon: 'tabSessions', label: t('hist.reopen'), run: () => openHistoryIn(s, undefined, at) })
+  } else if (!BOOT.readOnly && s.family === 'agy') {
     out.push({ icon: 'tabSessions', label: t('hist.openChat'), run: () => openHistoryIn(s, 'chat', at) })
   }
   if (!BOOT.readOnly) {
@@ -12192,6 +12194,10 @@ async function openHistoryIn(s, surface, btn) {
   try {
     const r = await api('/api/history/open', { id: s.sessionId, account: s.account, surface, lang })
     if (r.opened) {
+      if (r.bot) {
+        toast(t('hist.reopened', { bot: r.bot }), { kind: 'ok', key: 'hist-open' })
+        return
+      }
       if (r.surface === 'chat') {
         toast(t('hist.openedChat', { ref: r.account }), { kind: 'ok', key: 'hist-open' })
         if (r.worktreeFallback) toast(t('hist.openedChatFallback'), { kind: 'info', key: 'hist-open-wt' })
@@ -12207,6 +12213,16 @@ async function openHistoryIn(s, surface, btn) {
     if (cmd) copyText(cmd, t('hist.copiedContinue')).catch(() => {})
     toast(r.detail || t('hist.openFailed'), { kind: 'fail', key: 'hist-open', duration: 9000 })
   } catch (e) {
+    if (e.code === 'orca-refused') {
+      toast(t('hist.reopenRefused'), {
+        kind: 'fail',
+        // WHY: each row's own, or a second refusal would keep the first row's button.
+        key: 'hist-open-' + s.account + s.sessionId,
+        duration: 12000,
+        action: { label: t('hist.openTerm'), run: () => openHistoryIn(s, 'terminal', undefined) },
+      })
+      return
+    }
     if (s.continueCommand) copyText(s.continueCommand, t('hist.copiedContinue')).catch(() => {})
     toast(e.message || t('hist.openFailed'), { kind: 'fail', key: 'hist-open', duration: 9000 })
   } finally {
@@ -12271,21 +12287,22 @@ function historyRow(s, words, noProject = undefined) {
   )
   view.addEventListener('click', () => openHistoryView(s, view))
   const openChat =
-    !BOOT.readOnly && s.family === 'agy'
+    !BOOT.readOnly && (s.botChat || s.family === 'agy')
       ? h(
           'button',
           {
             class: 'btn btn-sm hist-chat',
             type: 'button',
             'data-key': 'hist-chat-' + k,
-            'aria-label': t('hist.openChatFor', { title }),
-            'data-tip': t('hist.openChatTip'),
+            'aria-label': t(s.botChat ? 'hist.reopenFor' : 'hist.openChatFor', { title }),
+            'data-tip': t(s.botChat ? 'hist.reopenTip' : 'hist.openChatTip'),
           },
           icon('tabSessions'),
-          h('span', null, t('hist.openChatShort')),
+          h('span', null, t(s.botChat ? 'hist.reopen' : 'hist.openChatShort')),
         )
       : null
-  if (openChat) openChat.addEventListener('click', () => openHistoryIn(s, 'chat', openChat))
+  if (openChat)
+    openChat.addEventListener('click', () => openHistoryIn(s, s.botChat ? undefined : 'chat', openChat))
   const cont = h(
     'button',
     {
@@ -12305,7 +12322,15 @@ function historyRow(s, words, noProject = undefined) {
       class: 'hist-row' + (s.live ? ' is-live' : ''),
       role: 'listitem',
       'data-key': 'hr-' + k,
-      'data-sig': sig([s.continueCommand, s.reference, s.cwd, s.updatedAt, s.closedAt, Boolean(noProject)]),
+      'data-sig': sig([
+        s.continueCommand,
+        s.reference,
+        s.cwd,
+        s.updatedAt,
+        s.closedAt,
+        s.botChat,
+        Boolean(noProject),
+      ]),
       'data-enter': 'h-' + k,
     },
     badge(s.family, 'sm'),
@@ -12411,6 +12436,7 @@ function rowsShape(list) {
     s.cwdGone,
     s.branch,
     s.script,
+    s.botChat,
   ])
 }
 function renderHistoryParts() {
@@ -13109,7 +13135,7 @@ function renderHistoryView() {
   ]
   const ai = h('button', { class: 'btn', type: 'button' }, icon('copy'), h('span', null, t('spage.copyAi')))
   ai.addEventListener('click', () => sessCopy(ai, s.reference, () => toast(t('spage.copiedToast'))))
-  const isAgyChat = !BOOT.readOnly && s.family === 'agy'
+  const isAgyChat = !BOOT.readOnly && (s.botChat || s.family === 'agy')
   const cont = h(
     'button',
     {
@@ -13124,12 +13150,17 @@ function renderHistoryView() {
   const openChat = isAgyChat
     ? h(
         'button',
-        { class: 'btn btn-primary', type: 'button', 'data-tip': t('hist.openChatTip') },
+        {
+          class: 'btn btn-primary',
+          type: 'button',
+          'data-tip': t(s.botChat ? 'hist.reopenTip' : 'hist.openChatTip'),
+        },
         icon('tabSessions'),
-        h('span', null, t('hist.openChat')),
+        h('span', null, t(s.botChat ? 'hist.reopen' : 'hist.openChat')),
       )
     : null
-  if (openChat) openChat.addEventListener('click', () => openHistoryIn(s, 'chat', openChat))
+  if (openChat)
+    openChat.addEventListener('click', () => openHistoryIn(s, s.botChat ? undefined : 'chat', openChat))
   readerParts(
     hv.s.title || s.title || t('hist.untitled'),
     s.family,

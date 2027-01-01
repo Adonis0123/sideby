@@ -1076,6 +1076,12 @@ const HistorySession = Type.Object({
         'With --closed: when it was closed, ISO time; left out when sideby did not see it end (it is then placed by `updatedAt`).',
     }),
   ),
+  botChat: Type.Optional(
+    Type.Literal(true, {
+      description:
+        'It ran as a chat of an Orca bot, and `sideby history open` opens that same chat again (ADR-0175).',
+    }),
+  ),
   messages: Type.Integer({ description: 'Prompts plus replies.' }),
   script: Type.Boolean({ description: 'A Script Session: started by a script, an SDK or another agent.' }),
   parent: Type.Optional(
@@ -5599,6 +5605,12 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
       orcaSessionId: Type.Optional(Str),
       orcaTerminal: Type.Optional(Str),
       worktreeFallback: Type.Optional(Type.Boolean()),
+      bot: Type.Optional(
+        Type.String({
+          description:
+            'The Orca bot whose own chat was opened again, with its history; nothing new started (ADR-0175).',
+        }),
+      ),
       reason: Type.Optional(
         Type.String({
           enum: [
