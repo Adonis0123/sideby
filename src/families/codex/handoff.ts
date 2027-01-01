@@ -9,7 +9,6 @@ import {
   promptAfterDashes,
 } from '../shared/handoff-args.ts'
 import { topLevelTomlString } from '../shared/toml.ts'
-import { codexBrief } from './brief.ts'
 
 export const CODEX_ARGS: ArgRules = {
   valued: [
@@ -126,5 +125,5 @@ export const codexHandoff: FamilyHandoff = {
       }
     return { start: true, receive: true, ...(sandbox === 'read-only' ? { agentBrief: false } : {}) }
   },
-  briefFromSession: codexBrief,
+  briefFromSession: async (account, session) => (await import('./brief.ts')).codexBrief(account, session),
 }

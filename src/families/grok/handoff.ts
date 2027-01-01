@@ -12,7 +12,6 @@ import {
   promptAfterDashes,
 } from '../shared/handoff-args.ts'
 import { tomlValue } from '../shared/toml.ts'
-import { grokBrief } from './brief.ts'
 
 export const GROK_ARGS: ArgRules = {
   valued: [
@@ -265,6 +264,6 @@ export const grokHandoff: FamilyHandoff = {
     }
     return grokEligibility(grokPolicy(layers, args, env), args, account.dir)
   },
-  briefFromSession: grokBrief,
+  briefFromSession: async (account, session) => (await import('./brief.ts')).grokBrief(account, session),
   hookSetup: grokHookSetup,
 }

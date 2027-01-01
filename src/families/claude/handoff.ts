@@ -4,7 +4,6 @@ import { locate, readObject } from '../../core/claude-settings-file.ts'
 import { writeFileAtomic } from '../../core/fs-safe.ts'
 import type { FamilyHandoff } from '../../types.ts'
 import { type ArgRules, carryArgs, hasOption, promptAfterDashes } from '../shared/handoff-args.ts'
-import { claudeBrief } from './brief.ts'
 
 export const CLAUDE_ARGS: ArgRules = {
   valued: [
@@ -128,7 +127,7 @@ export const claudeHandoff: FamilyHandoff = {
       }
     return { start: true, receive: true }
   },
-  briefFromSession: claudeBrief,
+  briefFromSession: async (account, session) => (await import('./brief.ts')).claudeBrief(account, session),
   // ADR-0018: Claude Code's default is true. Managed and project settings can set it too; sideby does not read them.
   async resumesAtReset(account) {
     const where = await locate(account)

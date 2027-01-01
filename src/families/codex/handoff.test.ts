@@ -92,7 +92,18 @@ describe('codex handoff', () => {
           item({
             type: 'message',
             role: 'user',
-            content: [{ type: 'input_text', text: 'Rename the config key' }],
+            content: [
+              { type: 'input_text', text: '# AGENTS.md instructions for /repo' },
+              { type: 'input_text', text: 'Rename the config key' },
+              {
+                type: 'input_text',
+                text: '<subagent_notification>{"status":"done"}</subagent_notification>',
+              },
+              {
+                type: 'input_text',
+                text: '<subagent_notification>{"status":"cancelled"}</subagent_notification>\nDo not restart it.',
+              },
+            ],
           }),
           item({
             type: 'custom_tool_call',
@@ -104,11 +115,28 @@ describe('codex handoff', () => {
             role: 'assistant',
             content: [{ type: 'output_text', text: 'Renamed it.' }],
           }),
+          item({
+            type: 'message',
+            role: 'assistant',
+            channel: 'commentary',
+            content: [{ type: 'output_text', text: 'Checking callers.' }],
+          }),
+          item({
+            type: 'function_call',
+            call_id: 'c1',
+            name: 'exec_command',
+            arguments: JSON.stringify({ cmd: `export API_KEY=${'a1B2'.repeat(10)}`, workdir: '/repo' }),
+          }),
         ].join('\n')}\n`,
       )
       const brief = await codexHandoff.briefFromSession!(account, { transcriptPath: file })
       assert.match(brief!, /Rename the config key/)
       assert.match(brief!, /src\/config\.ts/)
+      assert.match(brief!, /Checking callers/)
+      assert.match(brief!, /Do not restart it\./)
+      assert.doesNotMatch(brief!, /"status"/)
+      assert.match(brief!, /export/)
+      assert.doesNotMatch(brief!, /a1B2a1B2/)
       assert.doesNotMatch(brief!, /AGENTS\.md instructions/)
     })
   })

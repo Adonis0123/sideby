@@ -3,7 +3,9 @@ import { join } from 'node:path'
 import { lstatOrNull, readRegularFile, realpathOrNull } from '../../core/fs-safe.ts'
 import { isInside } from '../../core/live-sessions-procs.ts'
 import type { Account } from '../../types.ts'
-import { DigestBuilder, formatDigest } from '../shared/brief.ts'
+import { DigestBuilder } from '../shared/brief.ts'
+import { parseRecord } from '../shared/history-text.ts'
+import { ENTRIES } from '../sidechat.ts'
 
 const MAX_BRIEF_TRANSCRIPT_BYTES = 64 * 1024 * 1024
 const EDIT_TOOL = /edit|write|replace|patch/i
@@ -34,36 +36,19 @@ export async function grokBrief(
   if (!realRoot || !realFile || !isInside(realRoot, realFile)) return undefined
   const read = await readRegularFile(file, { encoding: 'utf8', maxBytes: MAX_BRIEF_TRANSCRIPT_BYTES })
   if (!read.ok) return undefined
-  const text = read.data
   const b = new DigestBuilder()
-  for (const line of text.split('\n')) {
-    let o: { type?: unknown; content?: unknown; tool_calls?: unknown }
-    try {
-      o = JSON.parse(line)
-    } catch {
-      continue
-    }
-    if (o.type === 'user' && Array.isArray(o.content)) {
-      for (const c of o.content as { type?: unknown; text?: unknown }[])
-        if (c?.type === 'text' && typeof c.text === 'string') b.user(c.text)
-    } else if (o.type === 'assistant') {
-      if (typeof o.content === 'string') b.assistant(o.content)
-      for (const call of Array.isArray(o.tool_calls)
-        ? (o.tool_calls as { name?: unknown; arguments?: unknown }[])
-        : []) {
-        if (
-          typeof call?.name !== 'string' ||
-          !EDIT_TOOL.test(call.name) ||
-          typeof call.arguments !== 'string'
-        )
-          continue
-        try {
-          const args = JSON.parse(call.arguments) as Record<string, unknown>
-          b.file(args.path ?? args.file_path ?? args.target_file)
-        } catch {}
-      }
+  for (const line of read.data.split('\n')) {
+    const rec = parseRecord(line)
+    if (!rec) continue
+    b.record(ENTRIES.grok!, rec)
+    if (rec.type !== 'assistant' || !Array.isArray(rec.tool_calls)) continue
+    for (const c of rec.tool_calls as ({ function?: unknown } | undefined)[]) {
+      const call = (c?.function ?? c) as { name?: unknown; arguments?: unknown } | undefined
+      if (typeof call?.name !== 'string' || !EDIT_TOOL.test(call.name) || typeof call.arguments !== 'string')
+        continue
+      const args = parseRecord(call.arguments)
+      b.file(args?.path ?? args?.file_path ?? args?.target_file)
     }
   }
-  const d = b.result()
-  return d ? formatDigest(d) : undefined
+  return b.text()
 }

@@ -195,11 +195,17 @@ export function stripInjected(text: string): string {
   let out = ''
   let at = 0
   let open: { name: string; depth: number } | undefined
+  const closes = new Map<string, number>()
   for (const m of text.matchAll(INJECTED_TAG)) {
     const closing = m[0].startsWith('</')
     const name = m[1]!
     if (!open) {
       if (closing) continue
+      // WHY: a Host starts what it puts in on a line of its own; a tag inside a sentence that never ends is the user's word.
+      if (/[^\s>][ \t]?$/.test(text.slice(Math.max(0, m.index - 2), m.index))) {
+        if (!closes.has(name)) closes.set(name, text.lastIndexOf(`</${name}`))
+        if (closes.get(name)! < m.index) continue
+      }
       out += text.slice(at, m.index)
       open = { name, depth: 1 }
     } else if (name === open.name) {

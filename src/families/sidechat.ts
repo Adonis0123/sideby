@@ -3,6 +3,7 @@
 import { stat } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join } from 'node:path'
 import { openRegularFile, readSmallFile } from '../core/fs-safe.ts'
+import { hostMade } from '../core/prompt-origin.ts'
 import type { Account, FamilyDef, ModelChoice } from '../types.ts'
 import { readAgySummaries, transcriptForRecord, userPromptFrom } from './agy/history.ts'
 import { decodeCwd } from './grok/history.ts'
@@ -26,6 +27,16 @@ type Obj = Record<string, unknown>
 const obj = (v: unknown): Obj => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Obj) : {})
 const list = (v: unknown): Obj[] => (Array.isArray(v) ? v.map(obj) : [])
 
+/** WHY: arguments come as one JSON text without spaces, and a path in it would hide a key beside it from the key filter. */
+function argsText(v: unknown): string {
+  const args = typeof v === 'string' ? parseRecord(v) : undefined
+  return args
+    ? Object.entries(args)
+        .map(([name, x]) => `${name}: ${jsonText(x)}`)
+        .join('\n')
+    : jsonText(v)
+}
+
 function* claudeEntries(rec: Obj, when: { at?: string }): Generator<RecordEntry> {
   if (rec.isSidechain === true) return
   const content = obj(rec.message).content
@@ -43,7 +54,8 @@ function* claudeEntries(rec: Obj, when: { at?: string }): Generator<RecordEntry>
     const text = typedText(blockText(content))
     // WHY: Claude Code names who made a prompt; one from another session or a program is not the user's.
     const by = str(obj(rec.origin).kind)
-    if (text) yield { kind: by && by !== 'human' ? 'message' : 'user', text, ...when }
+    const person = by ? by === 'human' : !hostMade(blockText(content))
+    if (text) yield { kind: person ? 'user' : 'message', text, ...when }
   }
 }
 
@@ -53,7 +65,13 @@ function* codexEntries(rec: Obj, when: { at?: string }): Generator<RecordEntry> 
   const id = str(p.call_id)
   if (p.type === 'message') {
     if (p.role === 'user') {
-      const text = typedText(blockText(p.content, ['input_text']))
+      // WHY: each block by itself: one the Host put in starts like one and must not take the user's words with it.
+      const text = list(p.content)
+        .map((b) => blockText([b], ['input_text']))
+        // WHY: Codex starts a block with this notice; words the user wrote after a pasted one stay.
+        .map((t) => typedText(t.replace(/^\s*<subagent_notification>[\s\S]*?<\/subagent_notification>/, '')))
+        .filter(Boolean)
+        .join('\n')
       if (text) yield { kind: 'user', text, ...when }
     } else if (p.role === 'assistant' && (p.channel === undefined || p.channel === 'final')) {
       const text = blockText(p.content, ['output_text']).trim()
@@ -64,7 +82,7 @@ function* codexEntries(rec: Obj, when: { at?: string }): Generator<RecordEntry> 
       kind: 'call',
       id,
       tool: str(p.name) ?? 'shell',
-      input: jsonText(p.arguments ?? p.input ?? p.action),
+      input: argsText(p.arguments ?? p.input ?? p.action),
       ...when,
     }
   else if (/_call_output$/.test(String(p.type))) yield { kind: 'result', id, text: resultText(p.output) }
@@ -90,7 +108,7 @@ function* grokEntries(rec: Obj, when: { at?: string }): Generator<RecordEntry> {
         kind: 'call',
         id: str(c.id),
         tool: str(fn.name) ?? 'tool',
-        input: jsonText(fn.arguments),
+        input: argsText(fn.arguments),
         ...when,
       }
     }
@@ -283,7 +301,7 @@ function* agyEntries(rec: Obj, when: { at?: string }): Generator<RecordEntry> {
     yield { kind: 'result', text: str(rec.content) ?? str(rec.error) ?? '' }
 }
 
-const ENTRIES: Record<string, (rec: Obj, when: { at?: string }) => Generator<RecordEntry>> = {
+export const ENTRIES: Record<string, (rec: Obj, when: { at?: string }) => Generator<RecordEntry>> = {
   claude: claudeEntries,
   codex: codexEntries,
   grok: grokEntries,

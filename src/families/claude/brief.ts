@@ -3,14 +3,17 @@ import { join } from 'node:path'
 import { lstatOrNull, readRegularFile, realpathOrNull } from '../../core/fs-safe.ts'
 import { isInside } from '../../core/live-sessions-procs.ts'
 import type { Account } from '../../types.ts'
-import { DigestBuilder, formatDigest } from '../shared/brief.ts'
+import { DigestBuilder } from '../shared/brief.ts'
+import { blockText, parseRecord } from '../shared/history-text.ts'
+import { ENTRIES } from '../sidechat.ts'
 
 const MAX_BRIEF_TRANSCRIPT_BYTES = 64 * 1024 * 1024
 const EDITS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
+// WHY: Claude Code 2.1.358 writes the file of a pasted picture as a meta record of its own, right after the prompt.
+const PICTURE = /^\[Image: source: (\/.+)\]$/
 
 type Block = {
   type?: unknown
-  text?: unknown
   name?: unknown
   input?: { file_path?: unknown; notebook_path?: unknown }
 }
@@ -42,27 +45,20 @@ export async function claudeBrief(
   if (!realRoot || !realFile || !isInside(realRoot, realFile)) return undefined
   const read = await readRegularFile(file, { encoding: 'utf8', maxBytes: MAX_BRIEF_TRANSCRIPT_BYTES })
   if (!read.ok) return undefined
-  const text = read.data
   const b = new DigestBuilder()
-  for (const line of text.split('\n')) {
-    let o: { type?: unknown; isMeta?: unknown; message?: { content?: unknown } }
-    try {
-      o = JSON.parse(line)
-    } catch {
-      continue
-    }
-    if ((o.type !== 'user' && o.type !== 'assistant') || o.isMeta === true) continue
-    const content = o.message?.content
-    const blocks: Block[] =
-      typeof content === 'string' ? [{ type: 'text', text: content }] : Array.isArray(content) ? content : []
-    for (const blk of blocks) {
-      if (blk.type === 'text' && typeof blk.text === 'string') {
-        if (o.type === 'user') b.user(blk.text)
-        else b.assistant(blk.text)
-      } else if (blk.type === 'tool_use' && typeof blk.name === 'string' && EDITS.has(blk.name))
-        b.file(blk.input?.file_path ?? blk.input?.notebook_path)
-    }
+  for (const line of read.data.split('\n')) {
+    const rec = parseRecord(line)
+    if (!rec || rec.isSidechain === true) continue
+    b.record(ENTRIES.claude!, rec)
+    const content = (rec.message as { content?: unknown } | undefined)?.content
+    if (rec.type === 'user') {
+      if (rec.isCompactSummary === true) b.summary(blockText(content))
+      const picture = rec.isMeta === true ? PICTURE.exec(blockText(content).trim())?.[1] : undefined
+      if (picture) b.picture(picture)
+    } else if (rec.type === 'assistant' && Array.isArray(content))
+      for (const blk of content as Block[])
+        if (blk?.type === 'tool_use' && typeof blk.name === 'string' && EDITS.has(blk.name))
+          b.file(blk.input?.file_path ?? blk.input?.notebook_path)
   }
-  const d = b.result()
-  return d ? formatDigest(d) : undefined
+  return b.text()
 }

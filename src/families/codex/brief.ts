@@ -1,9 +1,10 @@
 import { readFile } from 'node:fs/promises'
 import type { Account } from '../../types.ts'
-import { DigestBuilder, formatDigest } from '../shared/brief.ts'
+import { DigestBuilder } from '../shared/brief.ts'
+import { blockText, parseRecord } from '../shared/history-text.ts'
+import { ENTRIES } from '../sidechat.ts'
 
-const INJECTED = /^\s*(<|# AGENTS\.md)/
-const PATCH_FILE = /^\*\*\* (?:Update|Add) File: (.+)$/gm
+const PATCH_FILE = /^\*\*\* (?:Update|Add|Delete) File: (.+)$/gm
 
 export async function codexBrief(
   _account: Account,
@@ -20,26 +21,15 @@ export async function codexBrief(
   const b = new DigestBuilder()
   for (const line of text.split('\n')) {
     if (!line.includes('"response_item"')) continue
-    let o: {
-      type?: unknown
-      payload?: { type?: unknown; role?: unknown; content?: unknown; name?: unknown; input?: unknown }
-    }
-    try {
-      o = JSON.parse(line)
-    } catch {
-      continue
-    }
-    const p = o.payload
-    if (o.type !== 'response_item' || !p) continue
-    if (p.type === 'message' && Array.isArray(p.content)) {
-      for (const c of p.content as { type?: unknown; text?: unknown }[]) {
-        if (typeof c?.text !== 'string') continue
-        if (p.role === 'user' && c.type === 'input_text' && !INJECTED.test(c.text)) b.user(c.text)
-        else if (p.role === 'assistant' && c.type === 'output_text') b.assistant(c.text)
-      }
-    } else if (p.type === 'custom_tool_call' && p.name === 'apply_patch' && typeof p.input === 'string')
+    const rec = parseRecord(line)
+    if (!rec) continue
+    b.record(ENTRIES.codex!, rec)
+    const p = rec.payload as Record<string, unknown> | undefined
+    // WHY: a session that stops at its limit ends on commentary, which the side chat leaves out.
+    if (p?.type === 'message' && p.role === 'assistant' && p.channel === 'commentary')
+      b.entry({ kind: 'assistant', text: blockText(p.content, ['output_text']) })
+    if (p?.type === 'custom_tool_call' && p.name === 'apply_patch' && typeof p.input === 'string')
       for (const m of p.input.matchAll(PATCH_FILE)) b.file(m[1]!.trim())
   }
-  const d = b.result()
-  return d ? formatDigest(d) : undefined
+  return b.text()
 }
