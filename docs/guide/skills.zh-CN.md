@@ -314,24 +314,24 @@ AI 会用 `sideby skills list` 查你的 skill，在 `workflows/` 里写一个�
 
 在 Orca 面板里，任何地方的 skill 都能点。结果取决于前面是什么：
 
-- **当前工作区终端里的 AI**：`/deploy` 这样的写法出现在光标处。sideby 不按回车，你接着打字。要用几个 skill 就点几个。
-- **Orca Chat**：当所用 Orca 版本向插件开放 `chat.insertInput` 时，点击会直接把 skill 填进 Chat 输入框并聚焦；否则会复制写法，这一行会写明，由你[粘贴到 Chat 里](#在-chat-里用-skill)。点一下只管一个 skill。
+- **当前工作区终端里的 AI**：`/deploy` 这样的写法出现在光标处。sideby 不按回车，你接着打字。要用几个 skill 就点几个。Codex 终端里，常规名称只有一份来源时，sideby 会在末尾留一个空格，可以直接接着打字。遇到同名或带点的名称，会保留候选供选择。
+- **Orca Chat** 向插件开放 `chat.insertInput` 时，点一下就把 skill 填到光标处。看到技能标签就能接着打字。点击不会发送草稿。[部分 Orca 版本只能复制写法。](#在-chat-里用-skill)
 - **别的内容**，比如文件或网页：只复制写法，由你粘贴到需要的地方。
 
 AI 正在问你，或 sideby 找不到输入的地方时，只复制，这一行会写明原因。
 
-每次点都会同时复制。行里显示的是前面那个 AI 的写法。行尾浅灰的小 `$` 或 `/` 用来复制另一种 AI 的写法，比如 Codex 的 `$deploy`。在 Codex 里，按回车从弹出的列表里选中这个 skill。
+行里显示的是前面那个 AI 的写法。行尾浅灰的小 `$` 或 `/` 用来复制另一种 AI 的写法，比如 Codex 的 `$deploy`。
 
 在面板里，点写法就是复制。
 
 ### 在 Chat 里用 skill
 
-这一行显示「已复制，按 ⌘V 粘贴」（Windows 和 Linux 上是 Ctrl+V）时，点进 Chat 的输入框粘贴。复制的文字末尾自带空格，不会弹出遮挡画面的列表，粘贴后可以直接接着打字。还要用另一个 skill，就再点一个、再粘贴一次。
+Orca 支持直接填入时，每次点击都会请求插入。上一个 skill 还在查找时，也可以继续点下一个。如果 Orca 显示候选列表，请选中对应的 skill。看到「已复制」时，写法只在剪贴板里，需要粘贴到 Chat。剪贴板保留最后一次成功的复制。
 
 另外要知道：
 
 - Claude Code 和 Antigravity CLI 只在消息最开头启动 `/name` skill。如果这个 skill 在「**只在你点的时候用**」里，而且这个 AI 看不到它，sideby 会连它的 `SKILL.md` 路径一起复制（`/deploy (~/.agents/skills/deploy/SKILL.md)`），贴在图片或文字后面 AI 也找得到。其他 skill 请粘贴在最开头。
-- Codex 复制的文字前面自带空格，贴在消息任何位置都能生效。
+- 复制给 Codex 的 `$deploy` 前面有一个空格，能和草稿中的文字隔开。末尾不加空格，Codex 才能显示候选。
 - 如果 skill 与 Chat 内置命令同名（比如 `clear`），请在 `/clear ` 后面先打上提问文字再按回车：Orca 发送时会去掉末尾空格，单独发送 `/clear` 会触发内置清空会话命令。
 
 在 Orca 的「运行中」里，等你下一条提问的会话还会给出最多 3 个你这时最常用的 skill。点那里的 skill 会**直接发送**给那个会话。
@@ -649,6 +649,6 @@ cd "$HOME"
 | 在搜索框里输入步骤里的字，比如「线上」 | 那一步的 skill |
 | 点进终端里的 AI，再点一个 skill | 写法出现在光标处，没有发送 |
 | 点进一个文件，再点一个 skill | 这一行显示「已复制」 |
-| 点进 Orca Chat，再点一个 skill | 写法已在输入框里；或者这一行显示「已复制，按 ⌘V 粘贴」，粘贴后就在输入框里 |
+| 点进 Orca Chat，再点一个 skill | 开启直接填入后，已识别的 skill 出现在光标处，可以继续打字。Orca 只支持复制时，这一行显示「已复制」 |
 
 **清理**：删掉 `broken.json`、`ship2.json`，不想留的话也删掉 `ship.json`，然后运行 `sideby skills workflow auto --yes`。

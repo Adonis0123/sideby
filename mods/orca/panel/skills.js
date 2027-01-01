@@ -9,6 +9,7 @@ const REASON_MS = 6_000
 const DOUBLE_MS = 500
 const FRONT_MS = 2_000
 const RETRY_QUIET_MS = 200
+const PROGRESS_MS = 160
 /** ADR-0168: this Orca lets the plugin put nothing in, so it is not asked again. */
 const REFUSED = ['not_permitted', 'capability_denied', 'unknown_method']
 // WHY: over 30 days of one user's calls, 8 rows ordered by earlier use held 58% of them, and 14 steps held 42% (ADR-0141).
@@ -30,8 +31,11 @@ const AI = {
 const TEXT = {
   en: {
     search: 'Search skills',
-    paste: (key) => `Copied. Press ${key}.`,
-    'chat-busy': () => 'Inserting the previous skill. Click again.',
+    paste: () => 'Copied',
+    limited: () => 'Orca rate limit. Try again shortly.',
+    copying: () => 'Copying…',
+    inserting: () => 'Inserting…',
+    pick: () => 'Select the skill in Chat.',
     copied: (_, call) => `Copied ${call}`.trim(),
     'no-host': () => 'Copied. No AI found. Paste into an AI.',
     'waits-for-you': () => 'Copied. The AI is waiting. Answer first.',
@@ -40,7 +44,6 @@ const TEXT = {
     'no-skill': () => "Copied. The AI doesn't have this skill.",
     'no-answer': () => 'Might be in the input. Check it first.',
     'not-copied': () => "Couldn't copy. Click again.",
-    replaced: () => 'Replaced. Click to copy again.',
     otherForm: (call) => `Copy ${call} for another AI`,
     mostUsed: 'Most used',
     recent: 'Recently installed',
@@ -98,8 +101,11 @@ const TEXT = {
   },
   zh: {
     search: '搜索技能',
-    paste: (key) => `已复制，按 ${key} 粘贴`,
-    'chat-busy': () => '正在填入前一个，再点一次',
+    paste: () => '已复制',
+    limited: () => 'Orca 已限制连点，稍后再试',
+    copying: () => '正在复制…',
+    inserting: () => '正在填入…',
+    pick: () => '请在 Chat 的列表中选中技能',
     copied: (_, call) => `已复制 ${call}`.trim(),
     'no-host': () => '已复制，没找到 AI，请粘贴到 AI 里',
     'waits-for-you': () => '已复制，AI 在等你，先回复它',
@@ -108,7 +114,6 @@ const TEXT = {
     'no-skill': () => '已复制，当前 AI 没有这个技能',
     'no-answer': () => '可能已填入，先看一下输入框',
     'not-copied': () => '复制失败，再点一次',
-    replaced: () => '已被替换，点击重新复制',
     otherForm: (call) => `复制 ${call} 给其他 AI 用`,
     mostUsed: '最常用',
     recent: '最近安装',
@@ -178,11 +183,8 @@ const TEXT = {
 const FIX = { old: 'sideby update', missing: 'npm install -g sideby' }
 const CJK = /[\u3400-\u9fff]/
 
-// WHY: every click copies, so after a later one a row must not say "copied" any more. It says that the call is gone when
-// there was no time to paste it; a word that something went wrong, or was not done, stays.
-const STAYS = ['no-answer', 'not-copied', 'replaced', 'chat-busy']
-const outdated = (say, since) =>
-  !say || STAYS.includes(say) ? say : Date.now() - since < DOUBLE_MS ? 'replaced' : null
+const pending = (say) => say === 'copying' || say === 'inserting'
+const copyHint = (say) => !pending(say) && !['no-answer', 'not-copied', 'pick'].includes(say)
 
 export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh, opened, mostUsed }) {
   const t = TEXT[zh ? 'zh' : 'en']
@@ -195,7 +197,6 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
   let list = null
   let tries = 0
   let canInsert = typeof insertSkill === 'function'
-  let inserting = false
   // WHY: `fresh` is seen since the view was opened (an older look only draws rows); undefined chatKey means unread.
   let front = { family: '', terminal: false, chatKey: undefined, cutOff: false, fresh: false }
   /** WHY: counts what is one stay in this view, so an answer to a question from the stay before says nothing about now. */
@@ -226,6 +227,7 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
   /** What rows say, each for a moment. */
   const said = new Map()
   const hush = new Map()
+  const hints = new Map()
 
   const input = el('input', {
     class: 'sb-search-input',
@@ -251,8 +253,18 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
       } else if (ev.key === 'Enter' && found[picked]) {
         ev.preventDefault()
         const s = found[picked]
-        void chooseSkill(s, `find ${s.name}`, `search ${s.name}`).then((got) => {
-          if (got?.say === null) search('')
+        const query = input.value
+        const choice = chooseSkill(s, `find ${s.name}`, 0, `search ${s.name}`)
+        const mine = last
+        void choice.then((got) => {
+          if (
+            got?.say === null &&
+            last === mine &&
+            mine.stay === stay &&
+            mine.place === list?.place &&
+            input.value === query
+          )
+            search('')
         })
       }
     },
@@ -309,31 +321,52 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
   }
 
   let spoken = ''
+  function announce() {
+    const now = said.get(spoken)
+    const word = now && list?.ok ? sayOf(now) : moveWord()
+    if (live.textContent !== word) live.textContent = word
+  }
+
   function tell(at, say, { quiet, ...more } = {}) {
     clearTimeout(hush.get(at))
+    hush.delete(at)
     if (!say && !said.has(at)) return
     if (say) {
       if (!quiet) spoken = at
-      said.set(at, { say, ...more, since: Date.now() })
-      hush.set(
-        at,
-        setTimeout(() => tell(at), SAID_MS[say] ?? REASON_MS),
-      )
+      said.set(at, { say, ...more })
+      if (!pending(say))
+        hush.set(
+          at,
+          setTimeout(() => tell(at), SAID_MS[say] ?? REASON_MS),
+        )
     } else said.delete(at)
-    draw()
+    // ADR-0173: rebuilding all the folded rows here can cost an entire frame.
+    const hint = hints.get(at)
+    if (hint?.node) {
+      const word = say ? sayOf(said.get(at)) : ''
+      hint.node.className = word ? 'k-say said' : 'k-say'
+      hint.node.textContent = word || hint.normal
+      if (word) hint.node.setAttribute('title', word)
+      else hint.node.removeAttribute('title')
+    }
+    announce()
   }
 
-  /**
-   * The press before: what it asked (`id`), in which row, its number, when it was made, whether it is still on its way or
-   * failed, and what was in front as far as the panel knew. WHY: `at` is the press itself, as Orca can take a second.
-   */
-  let last = { id: '', row: '', at: 0, busy: false }
+  // WHY: the double-click window starts at the press itself, as Orca can take a second to answer.
+  let last = { id: '', row: '', at: 0 }
   let presses = 0
-  function pressed(id, row) {
+  function pressed(id, row, action) {
     const { terminal, chatKey, fresh } = front
     const seen = { stay, place: list?.place, terminal, chatKey, family: fresh ? front.family : '' }
-    last = { id, row, n: ++presses, at: Date.now(), busy: true, ...seen }
+    last = { id, row, n: ++presses, at: Date.now(), ...seen }
+    waitFor(last, action)
     return last
+  }
+  function waitFor(mine, action) {
+    mine.timer = setTimeout(() => {
+      if (last === mine && mine.stay === stay && mine.place === list?.place)
+        tell(mine.row, action, { n: mine.n })
+    }, PROGRESS_MS)
   }
   const sameTarget = () =>
     last.stay === stay &&
@@ -350,9 +383,8 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
   function copied(n, at) {
     if (n < clip) return
     clip = n
-    for (const [row, { say, since, ...more }] of [...said]) {
-      const now = outdated(say, since)
-      if (row !== at && now !== say) tell(row, now, { ...more, quiet: true })
+    for (const [row, { say }] of said) {
+      if (row !== at && copyHint(say)) tell(row)
     }
   }
 
@@ -372,16 +404,23 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
       last.at = Date.now()
       return undefined
     }
-    return send(pressed(id, at), method, withinWindow ? { ...params, again: true } : params, call)
+    const typing = method === 'skills.use' && front.terminal
+    return send(
+      pressed(id, at, typing ? 'inserting' : 'copying'),
+      method,
+      withinWindow ? { ...params, again: true } : params,
+      call,
+    )
   }
   async function send(mine, method, params, call = '') {
     const { row: at, n } = mine
-    const asked = stay
-    const got = (await request(method, params).catch(() => null)) ?? { say: 'no-answer' }
-    mine.busy = false
-    mine.failed = got.say === 'not-copied'
-    stampSeen(mine, got, asked)
-    if (last === mine && asked === stay && got.family !== undefined && isNewest(got)) {
+    const got = (await request(method, params).catch((err) =>
+      err?.code === 'rate_limited' ? { say: 'limited', copied: false } : null,
+    )) ?? { say: 'no-answer' }
+    clearTimeout(mine.timer)
+    mine.failed = got.say === 'not-copied' || got.say === 'limited'
+    stampSeen(mine, got, mine.stay)
+    if (last === mine && mine.stay === stay && got.family !== undefined && isNewest(got)) {
       if (got.family !== front.family) {
         front.family = got.family
         draw()
@@ -389,14 +428,38 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
     }
     if (got.copied ?? !['not-copied', 'replaced', 'no-answer'].includes(got.say)) copied(n, at)
     // WHY: a later press of the same row has its own word.
-    if ((last === mine || last.row !== at) && !hasNewer(at, n))
-      tell(at, n < clip ? outdated(got.say, Date.now()) : got.say, { call, n })
+    if (
+      mine.stay === stay &&
+      mine.place === list?.place &&
+      (last === mine || last.row !== at) &&
+      !hasNewer(at, n)
+    ) {
+      const say = mine.limited && got.say === 'paste' ? 'limited' : got.say
+      const gone = say === 'replaced' || (n < clip && copyHint(say))
+      tell(at, gone ? null : say, { call, n, quiet: last !== mine })
+    }
     return got
   }
 
-  // ADR-0168, ADR-0169, ADR-0170: where Orca lets a panel put a skill into a Chat, that is tried first and inside the
-  // click itself, even when the workspace's active tab is a terminal, because StartPage or a launch card may cover it.
-  async function chooseSkill(s, at, id = `use ${at}`) {
+  // ADR-0173: a second terminal check can finish before the first, but a Chat needs its gesture now.
+  let routed = Promise.resolve()
+  function terminalAtClick() {
+    const target = request('skills.front', { atClick: true }).catch(() => null)
+    const end = Promise.withResolvers()
+    const timer = setTimeout(end.resolve, RETRY_QUIET_MS)
+    const before = routed
+    routed = Promise.all([before, end.promise]).then(() => {})
+    return {
+      ready: Promise.race([Promise.all([before, target]), end.promise]),
+      release() {
+        clearTimeout(timer)
+        end.resolve()
+      },
+    }
+  }
+
+  // ADR-0170: a Chat or launch card can cover an active terminal.
+  async function chooseSkill(s, at, detail, id = `use ${at}`) {
     // WHY: the user can be in another Chat or workspace by the time Orca or the worker has looked, and the worker has to
     // know which skill was clicked and for whom.
     const origin = {
@@ -406,31 +469,39 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
     }
     if (!canInsert) return ask(id, 'skills.use', { name: s.name, ...origin }, at)
     const withinWindow = last.stay === stay && isRecent(id)
-    if (withinWindow && (!front.terminal || !last.left) && sameTarget()) {
+    // The last poll can still name the previous split. Only the host knows the current composer.
+    const newPress = last.left && (front.terminal || detail === 1)
+    if (withinWindow && !last.coalesces && !newPress && sameTarget()) {
       last.at = Date.now()
       return undefined
     }
-    // WHY: Orca may still be reading a Chat's skills, and a second one would land in front of the first.
-    if (inserting) {
-      tell(at, 'chat-busy', { n: ++presses })
-      return { say: 'chat-busy' }
-    }
-    const wasTerminal = front.terminal === true
-    const mine = pressed(id, at)
+    // ADR-0173: only Orca can order two insertions. Waiting here would lose the second gesture.
+    const mine = pressed(id, at, 'inserting')
     const asked = stay
-    inserting = true
+    const turn = front.fresh ? terminalAtClick() : null
     let res
     try {
-      res = { got: (await insertSkill(s.name))?.inserted }
+      const reply = await insertSkill(s.name)
+      mine.coalesces = reply?.coalescesSkillClicks === true
+      res = { got: reply?.inserted }
     } catch (err) {
       res = { code: err?.code }
+      mine.limited = res.code === 'rate_limited'
     }
-    inserting = false
+    const refusedHost = REFUSED.includes(res.code)
+    const check = turn && (res.code === 'unavailable' || refusedHost) && Date.now() - mine.at < RETRY_QUIET_MS
+    const target = check ? (await turn.ready)?.[1]?.terminalKey : ''
+    turn?.release()
+    clearTimeout(mine.timer)
     const latest = last === mine
     if (res.got === 'skill' || res.got === 'text') {
-      mine.busy = false
-      // WHY: a press made while this one was on its way was not done, and its row goes on saying so.
-      if (!hasNewer(at, mine.n)) tell(at)
+      if (
+        asked === stay &&
+        mine.place === list?.place &&
+        !hasNewer(at, mine.n) &&
+        (latest || last.row !== at)
+      )
+        tell(at, res.got === 'text' ? 'pick' : null, { n: mine.n, quiet: !latest })
       void request('skills.use', { name: s.name, inserted: true, mirror: latest, ...origin }).then(
         (got) => {
           stampSeen(mine, got, asked)
@@ -438,25 +509,24 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
         },
         () => {},
       )
-      return { say: null }
+      return { say: res.got === 'text' ? 'pick' : null }
     }
-    const refusedHost = REFUSED.includes(res.code)
     if (refusedHost) {
       canInsert = false
       draw()
     }
-    if (!latest) {
-      mine.busy = false
-      if (last.row !== at && !hasNewer(at, mine.n)) tell(at, 'replaced', { n: mine.n })
+    const forTerminal =
+      target && asked === stay && mine.place === list?.place && Date.now() - mine.at < RETRY_QUIET_MS
+    if (!latest && !forTerminal) {
+      if (said.get(at)?.n === mine.n) tell(at)
       return { say: 'replaced' }
     }
-    // WHY: `unavailable` within a beat means Orca has no Chat or launch surface in front at all, so a terminal that was
-    // already in front still gets the skill typed; `action_failed` or a slow refusal means a Chat owned the click.
-    const forTerminal =
-      wasTerminal && (res.code === 'unavailable' || refusedHost) && Date.now() - mine.at < RETRY_QUIET_MS
+    waitFor(mine, forTerminal ? 'inserting' : 'copying')
     return send(mine, 'skills.use', {
       name: s.name,
-      ...(forTerminal ? (withinWindow ? { again: true } : {}) : { copyOnly: true }),
+      ...(forTerminal ? { terminalKey: target } : { copyOnly: true }),
+      ...(forTerminal && withinWindow ? { again: true } : {}),
+      ...(!latest ? { mirror: false } : {}),
       ...origin,
     })
   }
@@ -484,8 +554,13 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
     const about = !zh && CJK.test(line ?? '') ? (s.description ?? line) : line
     const note = s.manualBy && !mark ? (tag ?? markOf(s)) : ''
     // WHY: what a click answered says what to do next; where the row is too narrow for it, its tooltip has the rest.
-    const say = (text) =>
-      el('span', { class: word ? 'k-say said' : 'k-say', key: 'say', title: word || null }, text)
+    const normal = label && !aside ? call : about || '\u00a0'
+    hints.set(at, { normal })
+    const say = el(
+      'span',
+      { class: word ? 'k-say said' : 'k-say', key: at, title: word || null },
+      word || normal,
+    )
     return el(
       'div',
       { class: `k-row${sel ? ' sel' : ''}`, key: at },
@@ -495,14 +570,15 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
           class: label ? 'k-go one' : 'k-go',
           type: 'button',
           title: label ? (about ?? '') : null,
-          onclick: () => {
+          onclick: (ev) => {
             const sel = window.getSelection?.()
-            if (sel && sel.isCollapsed === false && String(sel).trim()) return
-            void chooseSkill(s, at)
+            // WHY: Chromium forces layout for isCollapsed even with no selection.
+            if (sel?.type === 'Range' && String(sel).trim()) return
+            void chooseSkill(s, at, ev.detail)
           },
         },
         label
-          ? [el('span', { class: 'k-name' }, label), say(word || (aside ? about : call))]
+          ? [el('span', { class: 'k-name' }, label), say]
           : [
               el(
                 'span',
@@ -512,7 +588,7 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
                 note ? el('span', { class: 'k-tag' }, note) : null,
                 day ? el('span', { class: 'k-day' }, day) : null,
               ),
-              say(word || about || '\u00a0'),
+              say,
             ],
       ),
       more ?? null,
@@ -525,7 +601,13 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
               title: t.otherForm(other[1]),
               'aria-label': t.otherForm(other[1]),
               onclick: () =>
-                ask(`other ${at}`, 'skills.copy', { name: s.name, family: other[0] }, at, other[1]),
+                ask(
+                  `other ${at}`,
+                  'skills.copy',
+                  { name: s.name, family: other[0], originPlace: list.place ?? '' },
+                  at,
+                  other[1],
+                ),
             },
             other[1].startsWith('/skill:') ? '/skill:' : other[1][0],
           )
@@ -871,7 +953,7 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
         )
       : null
     return [
-      line(first, at, { label: n.label, more, mark: true }),
+      line(first, `${at} ${first.name}`, { label: n.label, more, mark: true }),
       rest.length
         ? fold(
             at,
@@ -1085,12 +1167,20 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
   function draw() {
     wipe.hidden = !input.value
     if (!shown) return
+    hints.clear()
     morph(box, el('div', { class: 'k-list' }, content()))
-    const now = said.get(spoken)
-    const word = now && list?.ok ? sayOf(now) : moveWord()
-    if (live.textContent !== word) live.textContent = word
+    // WHY: morph keeps the mounted nodes, including the one under the pointer.
+    for (const node of box.querySelectorAll('.k-say')) hints.get(node._key).node = node
+    announce()
     const cannotTell = front.cutOff && !canInsert && list?.ok && list.skills.length > 0
     foot.className = cannotTell ? 'k-foot open' : 'k-foot'
+  }
+
+  function clearFeedback() {
+    for (const timer of hush.values()) clearTimeout(timer)
+    hush.clear()
+    said.clear()
+    spoken = ''
   }
 
   function see(got) {
@@ -1127,6 +1217,7 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
     const uncounted = list?.ranked && !got.ranked && got.workflow === list.workflow
     if (list?.ok && same && (!got.ok || uncounted)) return
     if (JSON.stringify(got) === JSON.stringify(list)) return
+    if (!same) clearFeedback()
     list = got
     draw()
   }
@@ -1188,6 +1279,7 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
     hide() {
       shown = false
       node.hidden = true
+      clearFeedback()
       stay++
       clearInterval(timer)
       timer = null

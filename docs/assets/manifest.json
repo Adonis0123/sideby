@@ -64,7 +64,7 @@
         "scripts/shoot-menubar.ts"
       ],
       "retake": "node scripts/shoot-menubar.ts (macOS; the menu bar needs room for one more icon)",
-      "checked": "91bb3913"
+      "checked": "5a01a9b0"
     },
     {
       "id": "banner",

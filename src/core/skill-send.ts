@@ -70,7 +70,7 @@ export interface SkillSendDeps {
   sessions(): Promise<SeenSessions>
   /** WHY: the listing the user picked from, so a click plans at once; everything is read again before the keys. */
   known?: SeenSessions
-  invocation(s: SkillPlace, name: string): Promise<string | undefined>
+  invocation(s: SkillPlace, name: string): Promise<{ text: string; single: boolean } | undefined>
   lockTerminal(terminal: string): Promise<ReleaseLock | null>
   caller: Caller
 }
@@ -219,7 +219,7 @@ async function plan(
       if (newer(s, t)) return settle(item, 'skipped', 'changed')
       const why = notReady(s, () => (o.apply ? 'done' : agents.get(own.terminal)))
       if (why) return settle(item, 'skipped', why)
-      const text = SKILL_NAME.test(o.name) ? await deps.invocation(s, o.name) : undefined
+      const text = SKILL_NAME.test(o.name) ? (await deps.invocation(s, o.name))?.text : undefined
       if (!text) return settle(item, 'skipped', 'no-skill')
       // WHY: with `apply` Orca is asked once, under the lock and right before the keys.
       const seen = o.apply
@@ -323,18 +323,19 @@ export interface SkillAdd extends SkillPlace {
 }
 
 const HOLD_MS = 5_000
-const held = new Map<string, { text: string; end(): Promise<void> }>()
+type TerminalCall = { text: string; family: string }
+const held = new Map<string, TerminalCall & { end(): Promise<void> }>()
 const REDRAW_MS = 250
-const lastTyped = new Map<string, { text: string; at: number }>()
+const lastTyped = new Map<string, TerminalCall & { at: number }>()
 
 /**
  * WHY: no reading shows a trailing space, so only what sideby typed last says that one is there already. Claude Code
  * 2.1.358 draws no cursor while the click is in the panel, and Orca then leaves its text in the lines, not in `draft`.
+ * Once the call is visible, typing after it wins over the redraw grace period.
  */
-function endsWithCall(screen: Screen, last: string | undefined): boolean {
-  if (!last) return false
+function afterSpace(screen: Screen, last: string, fresh: boolean): boolean {
   const lines = screen.draft ? screen.draft.split('\n') : inputLines(screen.lines)
-  return lines.at(-1)?.endsWith(last) ?? false
+  return !!lines.at(-1)?.endsWith(last) || (fresh && !lines.some((line) => line.includes(last)))
 }
 
 /** WHY: Codex has no line under its input, only its model line, `model · folder`; with no edge at all this is empty. */
@@ -356,8 +357,9 @@ export async function holdSkill(
   deps: Pick<SkillSendDeps, 'invocation' | 'lockTerminal'>,
   o: SkillAdd,
 ): Promise<{ text: string } | { reason: SkillSendReason }> {
-  if (!skillHostOf(o.family)?.box) return { reason: 'not-supported' }
-  const [release, call] = await Promise.all([
+  const host = skillHostOf(o.family)
+  if (!host?.box) return { reason: 'not-supported' }
+  const [release, invocation] = await Promise.all([
     deps.lockTerminal(o.terminal),
     SKILL_NAME.test(o.name) ? deps.invocation(o, o.name).catch(() => undefined) : undefined,
   ])
@@ -366,32 +368,35 @@ export async function holdSkill(
     await release().catch(() => {})
     return { reason }
   }
-  if (!call) return no('no-skill')
+  if (!invocation?.text) return no('no-skill')
+  const { text: call, single } = invocation
   const screen = screenFrom(o.screen)
   const state = stateIn(o.family, screen, true)
   if (state === 'unreadable') return no('screen-unreadable')
-  const last = lastTyped.get(o.terminal)
-  // WHY: right after a call the screen may not show it yet; its space is there.
+  const previous = lastTyped.get(o.terminal)
+  const last = previous?.family === o.family ? previous : undefined
+  // WHY: a fresh call can precede the screen redraw. Only a completed call left its own space.
   const fresh = last !== undefined && Date.now() - last.at < REDRAW_MS
-  const spaced = state !== 'typed' || fresh || endsWithCall(screen!, last?.text)
+  const spaced = last?.text.endsWith(' ') && afterSpace(screen!, last.text.trimEnd(), fresh)
+  const lead = !spaced && (state === 'typed' || fresh) ? ' ' : ''
+  const text = host.keepPicker?.(call, single) ? call : `${call} `
   const timer = setTimeout(() => void typedSkill({ terminal: o.terminal, typed: false }), HOLD_MS)
   timer.unref()
   held.set(o.terminal, {
-    text: call,
+    text,
+    family: o.family,
     end: async () => {
       clearTimeout(timer)
       await release().catch(() => {})
     },
   })
-  // WHY: with no space after the last call, the next one brings its own.
-  if (skillHostOf(o.family)?.picks) return { text: `${state === 'typed' || fresh ? ' ' : ''}${call}` }
-  return { text: `${spaced ? '' : ' '}${call} ` }
+  return { text: `${lead}${text}` }
 }
 
 /** ADR-0139: ends what `holdSkill` holds, once the text is in the terminal or did not get there. */
 export async function typedSkill(o: { terminal: string; typed: boolean }): Promise<void> {
   const h = held.get(o.terminal)
   held.delete(o.terminal)
-  if (h && o.typed) lastTyped.set(o.terminal, { text: h.text, at: Date.now() })
+  if (h && o.typed) lastTyped.set(o.terminal, { text: h.text, family: h.family, at: Date.now() })
   await h?.end()
 }

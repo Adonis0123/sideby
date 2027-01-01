@@ -16,11 +16,7 @@ export interface SkillHostRow {
   project: readonly string[]
   here?: readonly string[]
   invoke(name: string): string
-  /**
-   * ADR-0139: the Host shows its skill, and lets Enter pick it, only while the cursor touches the name, so no space
-   * follows a call. Where Enter in such a list would run the skill at once, a space closes the list instead.
-   */
-  picks?: true
+  keepPicker?(call: string, single: boolean): boolean
   needs?: 'frontmatter' | 'description'
   honours: { manual: boolean; hidden: boolean }
   excludes?: { user(p: SkillPlaces): string[]; project: string }
@@ -73,8 +69,8 @@ export const SKILL_HOSTS: readonly SkillHostRow[] = [
     user: (p) => [join(p.account, 'skills'), agents(p.home)],
     project: ['.agents/skills', '.codex/skills'],
     invoke: (name) => `$${name}`,
-    // ADR-0139: Codex 0.180.0, 2026-12-26, pasted and typed in a throwaway HOME.
-    picks: true,
+    // ADR-0173: Codex 0.180.0 reads a unique plain mention, but a dot ends the token.
+    keepPicker: (call, single) => !single || !/^\$[\w:-]+$/.test(call),
     needs: 'description',
     honours: { manual: false, hidden: false },
     // ADR-0136, ADR-0139: Codex 0.180.0, 2026-12-26. It shows this hint only while its input is empty. The same sign

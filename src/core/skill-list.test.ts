@@ -5,6 +5,7 @@ import { test } from 'node:test'
 import { diffSnapshots, snapshot, withFakeHome } from '../../testing/index.ts'
 import { seedSkills, skillText } from '../families/shared/skill-test-helpers.ts'
 import { createRuntime } from '../runtime.ts'
+import { typedSkill } from './skill-send.ts'
 
 test('one row per skill, its hint from the file or the description, and nothing is written', async () => {
   await withFakeHome(async (h) => {
@@ -63,5 +64,21 @@ test('one row per skill, its hint from the file or the description, and nothing 
     assert.equal(bad.hintFile.state, 'invalid')
     assert.equal(bad.skills.find((s) => s.name === 'deploy')?.hint, 'marker deploy')
     assert.match(bad.problems.join('\n'), /skill-hints\.json is not used: it is not valid JSON/)
+
+    const terminal = 'term_deploy'
+    const screen = { source: 'screen', tail: ['› Ask Codex to do anything', '  model · ~/app'] }
+    const installed = await snapshot(h.path('.agents'))
+    const account = await snapshot(h.path('.codex'))
+    const add = () =>
+      rt
+        .skillAdd({ family: 'codex', name: 'deploy', cwd: h.path('app'), terminal, screen })
+        .finally(() => typedSkill({ terminal, typed: false }))
+    assert.deepEqual(await add(), { text: '$deploy ' }, 'the Claude link is not a second Codex skill')
+    await h.write('app/.codex/skills/release/SKILL.md', skillText('deploy'))
+    assert.deepEqual(await add(), { text: '$deploy' }, 'a second Codex copy needs a choice immediately')
+    await h.write('app/.codex/skills/release/SKILL.md', skillText('review'))
+    assert.deepEqual(await add(), { text: '$deploy ' }, 'renaming a same-size header clears the ambiguity')
+    assert.deepEqual(diffSnapshots(installed, await snapshot(h.path('.agents'))), [])
+    assert.deepEqual(diffSnapshots(account, await snapshot(h.path('.codex'))), [])
   })
 })

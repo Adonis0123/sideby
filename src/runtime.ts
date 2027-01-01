@@ -279,7 +279,13 @@ import {
   SKILL_DELIVERIES,
   type SkillHost,
 } from './core/skill-delivery.ts'
-import { listSkills, manualSkills, type SkillList, skillFoldersNamed } from './core/skill-list.ts'
+import {
+  listSkills,
+  manualSkills,
+  type SkillFront,
+  type SkillList,
+  skillFoldersNamed,
+} from './core/skill-list.ts'
 import {
   type RepoLayer,
   type RepoSkills,
@@ -2580,7 +2586,54 @@ export async function createRuntime(
         }
       : {}
 
+  const headers = new Map<string, SkillFront>()
+  const skillsFor = async (
+    o: Parameters<Runtime['skillList']>[0],
+    call?: { mode: 'insert' | 'send'; name: string },
+  ) => {
+    const named = o.account === undefined ? undefined : await rt.resolve(o.account)
+    const only = named?.family ?? (o.family === undefined ? undefined : familyOf(o.family).id)
+    if (named && o.family !== undefined && familyOf(o.family).id !== named.family)
+      throw new UserError(
+        `${named.ref} is not a ${familyOf(o.family).title} account; leave out --family, or name one of its accounts.`,
+        { code: 'wrong-family' },
+      )
+    const [all, { scopes, repos, workflow, manual }] = await Promise.all([
+      call && only ? [] : accounts(),
+      skillConfig(),
+    ])
+    const used = [...families.values()].filter((f) => f.id === only || all.some((a) => a.family === f.id))
+    const shown = used.length ? used : [...families.values()]
+    const hosts = shown.map((f) => {
+      const a = named?.family === f.id ? named : all.find((x) => x.family === f.id && x.isMain)
+      return {
+        id: f.id,
+        title: f.title,
+        account: a?.ref ?? `${f.id}:main`,
+        accountDir: a?.dir ?? mainDirOf(f, paths.home),
+      }
+    })
+    const claude = hosts.find((x) => x.id === 'claude')
+    const folders = claude ? await manualFolders(manual, claude.accountDir, o.dir, o.noLinks) : []
+    return listSkills(
+      {
+        home: paths.home,
+        configDir: paths.configDir,
+        dir: o.dir,
+        hosts,
+        ...(only ? { only } : {}),
+        ...(o.all ? { all: true } : {}),
+        ...(o.noLinks ? { noLinks: true } : {}),
+        ...(workflow ? { workflow } : {}),
+        manual,
+        session: await sessionSkills(scopes, repos, o.dir, paths.home, folders),
+      },
+      { headers, ...(call?.mode === 'insert' ? { insert: call.name } : {}) },
+    )
+  }
+
   const skillSendDeps = async (
+    mode: 'insert' | 'send',
     orca?: import('./panel/orca.ts').OrcaDeps,
   ): Promise<import('./core/skill-send.ts').SkillSendDeps> => {
     const [{ terminalLocks }, { systemOrca }, { listWithProcesses }] = await Promise.all([
@@ -2593,13 +2646,14 @@ export async function createRuntime(
       orca: orca ?? systemOrca(rt.env, { timeoutMs: 10_000 }),
       sessions: () => listWithProcesses(rt),
       invocation: async (s, name) => {
-        const { skills } = await rt.skillList({
-          dir: s.cwd ?? paths.home,
-          ...(s.account ? { account: s.account } : { family: s.family }),
-        })
-        const f = skills.find((x) => x.name === name)?.families[s.family]
-        if (!f || f.state === 'off' || f.state === 'missing') return undefined
-        return f.invocation
+        const { skills } = await skillsFor(
+          { dir: s.cwd ?? paths.home, family: s.family, ...(s.account ? { account: s.account } : {}) },
+          { mode, name },
+        )
+        const skill = skills.find((x) => x.name === name)
+        const f = skill?.families[s.family]
+        if (!f?.invocation || f.state === 'off' || f.state === 'missing') return undefined
+        return { text: f.invocation, single: f.state === 'listed' && skill?.origins.length === 1 }
       },
       lockTerminal: terminalLocks(paths.stateDir),
       caller: { pid: process.pid },
@@ -4433,41 +4487,7 @@ export async function createRuntime(
       )
       return { scopes, repoSkills, repoFiles, manualSkills: manual, dir: { path: dir, skills, hosts } }
     },
-    async skillList(o) {
-      const named = o.account === undefined ? undefined : await rt.resolve(o.account)
-      const only = named?.family ?? (o.family === undefined ? undefined : familyOf(o.family).id)
-      if (named && o.family !== undefined && familyOf(o.family).id !== named.family)
-        throw new UserError(
-          `${named.ref} is not a ${familyOf(o.family).title} account; leave out --family, or name one of its accounts.`,
-          { code: 'wrong-family' },
-        )
-      const [all, { scopes, repos, workflow, manual }] = await Promise.all([accounts(), skillConfig()])
-      const used = [...families.values()].filter((f) => f.id === only || all.some((a) => a.family === f.id))
-      const shown = used.length ? used : [...families.values()]
-      const hosts = shown.map((f) => {
-        const a = named?.family === f.id ? named : all.find((x) => x.family === f.id && x.isMain)
-        return {
-          id: f.id,
-          title: f.title,
-          account: a?.ref ?? `${f.id}:main`,
-          accountDir: a?.dir ?? mainDirOf(f, paths.home),
-        }
-      })
-      const claude = hosts.find((x) => x.id === 'claude')
-      const folders = claude ? await manualFolders(manual, claude.accountDir, o.dir, o.noLinks) : []
-      return listSkills({
-        home: paths.home,
-        configDir: paths.configDir,
-        dir: o.dir,
-        hosts,
-        ...(only ? { only } : {}),
-        ...(o.all ? { all: true } : {}),
-        ...(o.noLinks ? { noLinks: true } : {}),
-        ...(workflow ? { workflow } : {}),
-        manual,
-        session: await sessionSkills(scopes, repos, o.dir, paths.home, folders),
-      })
-    },
+    skillList: (o) => skillsFor(o),
     async skillWorkflow(o) {
       const [{ workflow: current, workflows = [] }, { workflow: chosen }] = await Promise.all([
         rt.skillList({ dir: o.dir }),
@@ -4513,12 +4533,12 @@ export async function createRuntime(
     },
     async skillSend({ caller, known, orca, ...o }) {
       const { sendSkill } = await import('./core/skill-send.ts')
-      const deps = await skillSendDeps(orca)
+      const deps = await skillSendDeps('send', orca)
       return sendSkill({ ...deps, ...(known ? { known } : {}), ...(caller ? { caller } : {}) }, o)
     },
     async skillAdd(o) {
       const { holdSkill } = await import('./core/skill-send.ts')
-      return holdSkill(await skillSendDeps(), o)
+      return holdSkill(await skillSendDeps('insert'), o)
     },
     async skillFiles(dir, o) {
       const { scopes, repos } = await skillConfig()

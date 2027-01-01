@@ -288,11 +288,12 @@ class FakeElement extends FakeNode {
     }
     list.push(fn)
   }
-  click() {
+  click(detail = 0) {
     if (this.disabled) return
     const ev = {
       target: this,
       currentTarget: this,
+      detail,
       stopped: false,
       preventDefault() {},
       stopPropagation() {
@@ -1007,7 +1008,10 @@ async function mountSkills({ at = 'chat', names = ['draft', 'plan', 'ship'], hos
     async (method, params) => {
       if (worker && method.startsWith('skills.')) return worker(method, params)
       if (method === 'skills.list') return view.list()
-      if (method === 'skills.front') return view.front
+      if (method === 'skills.front') {
+        if (params?.atClick) return { terminalKey: view.front.terminal ? 't1' : '' }
+        return view.front
+      }
       if (method === 'skills.workflow') return view.workflow(params)
       if (method === 'skills.manual' && view.manual) return view.manual(params)
       if (!['skills.use', 'skills.copy'].includes(method)) return base[method] ?? { ok: true }
@@ -1082,7 +1086,7 @@ async function mountSkills({ at = 'chat', names = ['draft', 'plan', 'ship'], hos
   }
 }
 
-test('a click in a Chat copies one skill, and only the row clicked last says to paste it (ADR-0169)', async () => {
+test('a click in a Chat copies one skill, and only the latest row confirms the copy (ADR-0173)', async () => {
   const origNow = Date.now
   let now = origNow()
   Date.now = () => now
@@ -1090,44 +1094,42 @@ test('a click in a Chat copies one skill, and only the row clicked last says to 
     const at = await mountSkills()
     assert.equal(at.foot(), false, 'nothing is explained before a click')
     await at.tap(0)
-    assert.equal(at.says(0), 'Copied. Press ⌘V.')
-    assert.equal(at.root.querySelector('.k-live').textContent, 'Copied. Press ⌘V.')
+    assert.equal(at.says(0), 'Copied')
+    assert.equal(at.root.querySelector('.k-live').textContent, 'Copied')
     const origin = { originPlace: '/work/app', originChat: 'c1', originFamily: 'claude' }
     assert.deepEqual(at.uses, [{ method: 'skills.use', name: 'draft', ...origin }])
     await at.tap(1)
-    assert.deepEqual(
-      [at.says(0), at.says(1)],
-      ['Replaced. Click to copy again.', 'Copied. Press ⌘V.'],
-      'there was no time to paste the first',
-    )
+    assert.deepEqual([at.says(0), at.says(1)], ['draft', 'Copied'], 'only the current copy is marked')
     now += 600
     await at.tap(2)
-    assert.deepEqual([at.says(1), at.says(2)], ['plan', 'Copied. Press ⌘V.'], 'it may be pasted by now')
+    assert.deepEqual([at.says(1), at.says(2)], ['plan', 'Copied'], 'it may be pasted by now')
     now += 600
     await at.tap(2)
     assert.equal(at.uses.length, 4)
-    assert.equal(at.says(2), 'Copied. Press ⌘V.', 'a second click copies again and takes nothing out')
+    assert.equal(at.says(2), 'Copied', 'a second click copies again and takes nothing out')
     assert.equal(at.foot(), false)
 
     at.clock.advance(6_100)
     const slow = deferred()
     at.set({ answer: () => slow.promise })
     await at.tap(0)
-    assert.equal(at.says(0), 'draft', 'nothing is said before it is copied')
+    assert.equal(at.says(0), 'draft', 'no flash for a fast copy')
+    at.clock.advance(250)
+    assert.equal(at.says(0), 'Copying…', 'no success before the clipboard answers')
     at.set({ answer: () => ({ say: 'not-copied', family: 'claude' }) })
     await at.tap(1)
     slow.resolve({ say: 'paste', family: 'claude' })
     await at.settle()
-    assert.equal(at.says(0), 'Copied. Press ⌘V.', 'the later copy failed, so this one is still there')
+    assert.equal(at.says(0), 'Copied', 'the later copy failed, so this one is still there')
     assert.equal(at.says(1), "Couldn't copy. Click again.")
     const third = deferred()
     at.set({ answer: () => third.promise })
     await at.tap(1)
     assert.equal(at.uses.length, 7, 'told to click again, the next click counts at once')
-    assert.equal(at.says(0), 'Copied. Press ⌘V.', 'not replaced before the new copy is there')
+    assert.equal(at.says(0), 'Copied', 'not replaced before the new copy is there')
     third.resolve({ say: 'paste', family: 'claude' })
     await at.settle()
-    assert.deepEqual([at.says(0), at.says(1)], ['Replaced. Click to copy again.', 'Copied. Press ⌘V.'])
+    assert.deepEqual([at.says(0), at.says(1)], ['draft', 'Copied'])
     const [fourth, fifth] = [deferred(), deferred()]
     at.set({ answer: (name) => (name === 'draft' ? fourth : fifth).promise })
     now += 600
@@ -1137,7 +1139,10 @@ test('a click in a Chat copies one skill, and only the row clicked last says to 
     await at.settle()
     fourth.resolve({ say: 'paste', family: 'claude' })
     await at.settle()
-    assert.deepEqual([at.says(0), at.says(2)], ['Replaced. Click to copy again.', 'Copied. Press ⌘V.'])
+    assert.deepEqual([at.says(0), at.says(2)], ['draft', 'Copied'])
+    at.set({ answer: () => Promise.reject(Object.assign(new Error('busy'), { code: 'rate_limited' })) })
+    await at.tap(1)
+    assert.deepEqual([at.says(1), at.says(2)], ['Orca rate limit. Try again shortly.', 'Copied'])
     now += 600
     at.set({ answer: () => null })
     await at.tap(2)
@@ -1153,9 +1158,27 @@ test('a click in a Chat copies one skill, and only the row clicked last says to 
     const bare = { key: 'Escape', target: input, stopped: false }
     await at.pressKey('Escape', input, bare)
     assert.equal(at.uses.length, uses, 'Escape asks the worker nothing')
+    at.set({ answer: () => ({ say: 'paste', family: '' }) })
+    await at.tap(0)
+    assert.equal(at.says(0), 'Copied', 'a copy never asks for keys, even when the AI is unknown')
   } finally {
     Date.now = origNow
   }
+})
+
+test('a new first skill in a workflow step neither inherits a copy nor loses the next click', async () => {
+  const at = await mountSkills()
+  const rank = (...skills) =>
+    at.sends({ workflow: 'mine', flow: [{ steps: [[{ label: 'Write', skills }]] }] })
+  rank('draft', 'plan')
+  await at.tap(0)
+  rank('plan', 'draft')
+  assert.equal(at.says(0), '/plan')
+  await at.tap(0)
+  assert.deepEqual(
+    at.uses.map((u) => u.name),
+    ['draft', 'plan'],
+  )
 })
 
 test('chat.insertInput is tried in the click wherever no terminal is in front, and a refusal copies on the same click (ADR-0168, ADR-0169)', async () => {
@@ -1201,15 +1224,18 @@ test('chat.insertInput is tried in the click wherever no terminal is in front, a
     await at.tap(1)
     assert.equal(at.says(1), 'plan', 'a double click is no second skill')
     later()
+    answer = () => ({ inserted: 'skill' })
     await at.tap(2)
-    assert.deepEqual(tried.slice(2), ['plan'], 'none gets in before the one on its way')
-    assert.equal(at.says(2), 'Inserting the previous skill. Click again.')
+    assert.deepEqual(tried.slice(2), ['plan', 'ship'], 'each request starts inside its own gesture')
+    assert.equal(at.says(2), 'ship')
+    assert.deepEqual(at.uses.at(-1), { ...told, name: 'ship' })
     at.set({ answer: () => ({ say: 'copied' }) })
     await at.other(2)
     cold.resolve({ inserted: 'text' })
     await at.settle()
     assert.deepEqual(at.uses.at(-1), { ...told, name: 'plan', mirror: false }, 'the later copy stays')
     assert.equal(at.says(2), 'Copied $ship')
+    assert.equal(at.says(1), 'Select the skill in Chat.', 'text is not a picked skill')
 
     const late = deferred()
     answer = () => late.promise
@@ -1220,21 +1246,36 @@ test('chat.insertInput is tried in the click wherever no terminal is in front, a
     late.reject(Object.assign(new Error('gone'), { code: 'unavailable' }))
     await at.settle()
     assert.equal(at.uses.length, uses, 'a refusal that comes late replaces no later copy')
-    assert.equal(at.says(0), 'Replaced. Click to copy again.')
+    assert.equal(at.says(0), 'draft')
+
+    const input = at.root.querySelector('.sb-skills input')
+    answer = () => ({ inserted: 'text' })
+    await at.search('draft')
+    await at.pressKey('Enter', input)
+    assert.equal(at.says(0), 'Select the skill in Chat.')
+    const entering = deferred()
+    answer = () => entering.promise
+    await at.search('plan')
+    await at.pressKey('Enter', input)
+    await at.search('ship')
+    entering.resolve({ inserted: 'skill' })
+    await at.settle()
+    assert.equal(input.value, 'ship', 'a late insertion leaves the next search alone')
+    await at.search('')
 
     at.set({
       answer: (_name, _method, p) =>
         p.inserted ? { say: null, copied: true } : { say: 'paste', family: 'claude' },
     })
     const copied = { method: 'skills.use', name: 'draft', copyOnly: true, ...origin }
-    for (const code of ['unavailable', 'action_failed', 'timeout']) {
+    for (const code of ['unavailable', 'action_failed', 'timeout', 'rate_limited']) {
       answer = refuse(code)
       later()
       const before = [tried.length, at.uses.length]
       await at.tap(0)
       assert.deepEqual([tried.length, at.uses.length], [before[0] + 1, before[1] + 1], `${code}: one click`)
       assert.deepEqual(at.uses.at(-1), copied)
-      assert.equal(at.says(0), 'Copied. Press ⌘V.')
+      assert.equal(at.says(0), code === 'rate_limited' ? 'Orca rate limit. Try again shortly.' : 'Copied')
     }
     answer = () => ({ inserted: 'skill' })
     later()
@@ -1253,6 +1294,7 @@ test('chat.insertInput is tried in the click wherever no terminal is in front, a
     }
 
     await at.goes('terminal')
+    at.set({ front: { terminal: true } })
     later()
     const before = tried.length
     await at.tap(0)
@@ -1267,7 +1309,13 @@ test('chat.insertInput is tried in the click wherever no terminal is in front, a
     at.set({ answer: () => ({ say: null, family: 'claude' }) })
     await at.tap(0)
     assert.equal(tried.length, before + 3, 'an immediate unavailable falls through to terminal typing')
-    assert.deepEqual(at.uses.at(-1), { method: 'skills.use', name: 'draft', ...origin, originChat: '' })
+    assert.deepEqual(at.uses.at(-1), {
+      method: 'skills.use',
+      name: 'draft',
+      ...origin,
+      originChat: '',
+      terminalKey: 't1',
+    })
     answer = () => ({ inserted: 'skill' })
     at.root.querySelectorAll('.sb-seg-btn')[0].click()
     at.set({ list: () => new Promise(() => {}) })
@@ -1331,43 +1379,70 @@ test('a double click is measured from the press, and the same row in another Cha
     now += 600
     await at.tap(0)
     now += 700
+    answer = () => ({ inserted: 'skill' })
     await at.tap(0)
-    assert.equal(
-      at.says(0),
-      'Inserting the previous skill. Click again.',
-      'no click is dropped without a word',
-    )
+    assert.equal(at.says(0), 'draft')
+    assert.equal(at.uses.at(-1).inserted, true)
+    const uses = at.uses.length
     refused.reject(Object.assign(new Error('gone'), { code: 'unavailable' }))
     await at.settle()
-    assert.equal(at.uses.at(-1).copyOnly, true)
-    const wait = 'Inserting the previous skill. Click again.'
-    assert.equal(at.says(0), wait, 'the copy of the first press does not answer the second')
-    assert.equal(at.root.querySelector('.k-live').textContent, wait)
-    answer = async () => ({ inserted: 'skill' })
-    now += 100
+    assert.equal(at.uses.length, uses, 'the late refusal cannot copy over a later press')
+    assert.equal(at.says(0), 'draft')
+    assert.equal(at.root.querySelector('.k-live').textContent, '')
+    now += 600
     await at.tap(0)
-    assert.equal(tried.length, 5, 'also after a refusal that took its time')
+    assert.equal(tried.length, 6, 'also after a refusal that took its time')
+    at.leave()
+    at.rows()[0].click(2)
+    await at.settle()
+    assert.equal(tried.length, 6, 'a host without a repeat guard still gets one call per double click')
+    answer = async () => ({ inserted: 'skill', coalescesSkillClicks: true })
+    at.rows()[0].click(1)
+    await at.settle()
+    assert.equal(tried.length, 7, 'a fresh pointer click after changing panes precedes the next poll')
+    at.leave()
+    at.rows()[0].click(2)
+    await at.settle()
+    assert.equal(tried.length, 8, 'a host with a per-composer guard restores focus on a double click')
   } finally {
     Date.now = origNow
   }
 })
 
-test('a row that was told to wait keeps saying so, and a screen reader hears it (ADR-0169)', async () => {
+test('a second click during discovery inserts too and a late result cannot replace its copy (ADR-0173)', async () => {
   for (const ends of ['skill', 'refused']) {
     const cold = deferred()
-    const at = await mountSkills({ host: { has: () => true, call: () => cold.promise } })
-    at.set({ answer: (_name, _method, p) => (p.inserted ? { say: null, copied: true } : { say: 'paste' }) })
-    const live = () => at.root.querySelector('.k-live').textContent
-    const wait = 'Inserting the previous skill. Click again.'
+    const called = []
+    const at = await mountSkills({
+      host: {
+        has: () => true,
+        call: (_method, { skill }) => {
+          called.push(skill)
+          return skill === 'draft' ? cold.promise : { inserted: 'skill' }
+        },
+      },
+    })
+    at.set({
+      answer: (_name, _method, p) => (p.inserted ? { say: null, copied: p.mirror } : { say: 'paste' }),
+    })
     await at.tap(0)
-    await at.tap(1)
-    assert.deepEqual([at.says(1), live()], [wait, wait])
+    at.clock.advance(250)
+    assert.equal(at.says(0), 'Inserting…')
+    at.rows()[1].click()
+    assert.deepEqual(called, ['draft', 'plan'], 'neither gesture can be saved for later')
+    await at.settle()
+    assert.equal(at.says(1), 'plan')
     if (ends === 'skill') cold.resolve({ inserted: 'skill' })
     else cold.reject(Object.assign(new Error('no'), { code: 'unavailable' }))
     await at.settle()
-    assert.equal(at.says(1), wait, `${ends}: this skill was never put in or copied`)
-    assert.equal(at.says(0), ends === 'skill' ? 'draft' : 'Copied. Press ⌘V.')
-    assert.equal(live(), ends === 'skill' ? wait : 'Copied. Press ⌘V.')
+    assert.equal(at.says(1), 'plan', ends)
+    assert.equal(at.says(0), 'draft')
+    assert.equal(at.root.querySelector('.k-live').textContent, '')
+    assert.ok(at.uses.every((u) => u.inserted))
+    assert.deepEqual(
+      at.uses.filter((u) => u.mirror).map((u) => u.name),
+      ['plan'],
+    )
   }
 })
 
@@ -1450,6 +1525,7 @@ async function mountBoth({ insert = false, open } = {}) {
       ? {
           has: () => true,
           call: async (_method, { skill }) => {
+            if (holds.insert?.[skill]) await holds.insert[skill]
             if (orca.tab.type === 'terminal') throw Object.assign(new Error('no'), { code: 'unavailable' })
             orca.inserted.push([orca.tab.id, skill])
             return { inserted: 'skill' }
@@ -1486,6 +1562,38 @@ async function mountBoth({ insert = false, open } = {}) {
     },
   }
 }
+
+test('rapid terminal clicks keep their order and cannot follow a focus change (ADR-0173)', async () => {
+  const at = await mountBoth({ insert: true, open: ['terminal', 'term_a', 'claude'] })
+  try {
+    const first = deferred()
+    at.holds.insert = { draft: first.promise }
+    at.rows()[0].click()
+    at.rows()[1].click()
+    await at.settle()
+    first.resolve()
+    await at.settle()
+    assert.deepEqual(at.orca.typed, [
+      ['term_a', '/draft '],
+      ['term_a', '/plan '],
+    ])
+    assert.equal(at.orca.clip, '/plan ')
+    const next = deferred()
+    at.holds.insert = { draft: next.promise }
+    await at.tap(0)
+    at.see('terminal', 'term_b', 'claude')
+    next.resolve()
+    await at.settle()
+    assert.equal(at.orca.typed.length, 2)
+    at.see('chat', 'chat_a', 'claude')
+    await at.polls()
+    at.see('terminal', 'term_b', 'claude')
+    await at.tap(1)
+    assert.deepEqual(at.orca.typed.at(-1), ['term_b', '/plan '], 'before the next poll')
+  } finally {
+    await at.close()
+  }
+})
 
 test('a double click types once into a terminal, also when the panel learns between its presses that it is one (ADR-0169)', async () => {
   const origNow = Date.now
@@ -1530,7 +1638,8 @@ test('a double click types once into a terminal, also when the panel learns betw
     at.leave()
     now += 160
     await at.tap(1)
-    assert.equal(at.orca.clip, ' $plan ', 'each Chat gets its own')
+    assert.equal(at.orca.clip, ' $plan', 'each Chat gets its own')
+    assert.equal(at.says(1), 'Copied')
     at.see('terminal', 'term_b', 'claude')
     at.leave()
     now += 160
@@ -1578,7 +1687,7 @@ test('a click made while the view opens belongs to the Chat of that moment, and 
             ['chat_a', 'draft'],
             ['chat_b', 'draft'],
           ])
-        assert.equal(at.orca.clip, ' $draft ', `${insert ? 'put in' : 'copied'}, ${first} first`)
+        assert.equal(at.orca.clip, ' $draft', `${insert ? 'put in' : 'copied'}, ${first} first`)
         slow.resolve()
         await at.settle()
         await at.close()
@@ -1597,13 +1706,13 @@ test('what was typed but could not be copied leaves the row before it as it is (
   at.orca.keeps = false
   await at.tap(1)
   assert.deepEqual([at.orca.typed, at.orca.clip], [[['term_a', '/plan ']], '/draft '])
-  assert.equal(at.says(0), 'Copied. Press ⌘V.')
+  assert.equal(at.says(0), 'Copied')
   at.orca.keeps = true
   at.see('terminal', 'term_b', 'claude')
   at.leave()
   await at.tap(1)
   assert.equal(at.orca.clip, '/plan ')
-  assert.equal(at.says(0), 'Replaced. Click to copy again.')
+  assert.equal(at.says(0).trim(), '')
   await at.close()
 })
 
@@ -1925,7 +2034,11 @@ test('one row twice within 500 ms is one click, the worker decides after the pan
     )
 
     const origSel = globalThis.window.getSelection
-    globalThis.window.getSelection = () => ({ isCollapsed: false, toString: () => 'picked hint' })
+    globalThis.window.getSelection = () => ({
+      type: 'Range',
+      isCollapsed: false,
+      toString: () => 'picked hint',
+    })
     await form.tap(2)
     assert.equal(form.uses.length, 2, 'selecting the text of a row is no click')
     globalThis.window.getSelection = origSel
