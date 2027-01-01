@@ -43,7 +43,7 @@
     }
   },
   "tests": {
-    "total": 1050,
+    "total": 1052,
     "files": {
       "mods/claude/hooks/register.test.ts": 8,
       "scripts/leak-check.test.ts": 1,
@@ -214,7 +214,7 @@
       "src/families/grok/handoff.test.ts": 6,
       "src/families/grok/history.test.ts": 1,
       "src/families/grok/index.test.ts": 4,
-      "src/families/grok/quota.test.ts": 6,
+      "src/families/grok/quota.test.ts": 8,
       "src/families/grok/same-login.test.ts": 2,
       "src/families/orca-terminal.test.ts": 2,
       "src/families/pi/history.test.ts": 1,
@@ -974,6 +974,12 @@
         "reason": "ADR-0174: hand-over by hand ends Hosts, writes request files and keeps the Handoff Rules; each test covers such a write or permission, or reproduces a bug found in review or a real run",
         "from": 998,
         "to": 1050
+      },
+      {
+        "date": "2027-01-01",
+        "reason": "ADR-0124: the new order of the two Grok quota asks is pure parsing of what a Host answers, called without rendering, and it must never leak that answer",
+        "from": 1050,
+        "to": 1052
       }
     ]
   },
