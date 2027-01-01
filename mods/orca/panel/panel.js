@@ -205,7 +205,7 @@ function handoverItem(text4, row, family, name) {
 }
 function handoverNotes(text4, plan, picked) {
   const notes = [];
-  const c = plan.choices.find((x) => x.ref === (picked === "auto" ? plan.auto : picked));
+  const c = plan.choices.find((x2) => x2.ref === (picked === "auto" ? plan.auto : picked));
   if (plan.place === "agy-chat" && c) notes.push({ warn: true, text: text4.warn.conversation(c.label) });
   if (c)
     for (const w2 of c.warnings ?? []) {
@@ -240,7 +240,7 @@ function createHandoverView(o) {
   const hidden = /* @__PURE__ */ new Set();
   const label = (ref) => plan?.choices.find((c) => c.ref === ref)?.label ?? ref;
   const when = (iso) => o.until(iso);
-  const young = (x) => x.state === "done" && Date.now() - Date.parse(x.at) < STARTED_MS;
+  const young = (x2) => x2.state === "done" && Date.now() - Date.parse(x2.at) < STARTED_MS;
   const problemOf = (res) => res?.old ? T2.old : res?.code === "changed" ? T2.changed : res?.code === "no-pick" ? T2.why.refused : T2.why[res?.code === "did-not-exit" ? res.code : ""] ?? T2.problem[res?.code] ?? (res?.error || T2.failed);
   async function load2() {
     const mine = ++asked;
@@ -300,7 +300,7 @@ function createHandoverView(o) {
       outcomes = next;
       if (moved) o.changed();
     }
-    if (!outcomes.some((x) => OPEN.has(x.state) || young(x))) {
+    if (!outcomes.some((x2) => OPEN.has(x2.state) || young(x2))) {
       if (since) o.changed();
       since = 0;
       return;
@@ -309,10 +309,10 @@ function createHandoverView(o) {
     const age = Date.now() - since;
     if (age < LOOK_FOR_MS) timer = setTimeout(() => void look2(), age < SOON_MS ? LOOK_MS : LATER_MS);
   }
-  async function act(name, x) {
+  async function act(name, x2) {
     const res = await request(name, {
-      sessionId: x.sessionId,
-      ask: x.id,
+      sessionId: x2.sessionId,
+      ask: x2.id,
       ...name === "handoff.request" ? { now: true } : {}
     }).catch(() => null);
     if (!res?.ok) o.popup(problemOf(res));
@@ -469,44 +469,44 @@ function createHandoverView(o) {
       )
     ];
   }
-  function stateWords(x, asks) {
-    if (x.state === "cancelled") return T2.state.cancelled;
-    if (asks && x.state === "writing") return T2.state.asks;
-    const key = x.state === "requested" && x.waits === "next-turn" ? "nextTurn" : x.state;
-    return T2.state[key](x.state === "done" ? x.fromLabel ?? x.from : x.toLabel ?? x.to ?? "");
+  function stateWords(x2, asks) {
+    if (x2.state === "cancelled") return T2.state.cancelled;
+    if (asks && x2.state === "writing") return T2.state.asks;
+    const key = x2.state === "requested" && x2.waits === "next-turn" ? "nextTurn" : x2.state;
+    return T2.state[key](x2.state === "done" ? x2.fromLabel ?? x2.from : x2.toLabel ?? x2.to ?? "");
   }
-  function line(x, inList, r) {
-    const words2 = stateWords(x, r?.status === "needs-you");
-    const done = !OPEN.has(x.state);
+  function line(x2, inList, r) {
+    const words2 = stateWords(x2, r?.status === "needs-you");
+    const done = !OPEN.has(x2.state);
     return el2(
       "div",
       {
-        class: `s-hand ${x.state}${inList ? " in-list" : ""}`,
-        key: `hand-${x.id}`,
-        role: x.state === "failed" || x.state === "refused" ? "alert" : "status",
+        class: `s-hand ${x2.state}${inList ? " in-list" : ""}`,
+        key: `hand-${x2.id}`,
+        role: x2.state === "failed" || x2.state === "refused" ? "alert" : "status",
         onclick: (ev) => ev.stopPropagation()
       },
-      OPEN.has(x.state) ? el2("i", { class: "hand-spin", "aria-hidden": "true" }) : null,
+      OPEN.has(x2.state) ? el2("i", { class: "hand-spin", "aria-hidden": "true" }) : null,
       el2(
         "span",
         { class: "hand-say" },
-        inList && x.title ? el2("b", { text: x.title }) : null,
+        inList && x2.title ? el2("b", { text: x2.title }) : null,
         el2("span", { text: words2 }),
-        x.state === "done" && x.next === "message" ? el2("span", { text: T2.why["next-message"] }) : null,
-        x.state === "failed" || x.state === "refused" ? el2("span", {
-          title: x.detail,
-          text: T2.why[x.reason ?? (x.state === "refused" ? "refused" : "")] ?? x.detail
+        x2.state === "done" && x2.next === "message" ? el2("span", { text: T2.why["next-message"] }) : null,
+        x2.state === "failed" || x2.state === "refused" ? el2("span", {
+          title: x2.detail,
+          text: T2.why[x2.reason ?? (x2.state === "refused" ? "refused" : "")] ?? x2.detail
         }) : null,
-        x.state === "failed" && x.next === "message" ? el2("span", { text: T2.why.again }) : null
+        x2.state === "failed" && x2.next === "message" ? el2("span", { text: T2.why.again }) : null
       ),
       el2(
         "span",
         { class: "hand-acts" },
-        x.state === "requested" || x.state === "writing" ? button(T2.undo, () => void act("handoff.cancel", x)) : null,
-        x.state === "writing" ? button(T2.skip, () => void act("handoff.request", x)) : null,
-        x.state === "failed" && x.command ? button(T2.backCommand, () => o.copy(x.command), " btn-primary") : null,
-        done && x.state !== "done" ? button(T2.hide, () => {
-          hidden.add(x.id);
+        x2.state === "requested" || x2.state === "writing" ? button(T2.undo, () => void act("handoff.cancel", x2)) : null,
+        x2.state === "writing" ? button(T2.skip, () => void act("handoff.request", x2)) : null,
+        x2.state === "failed" && x2.command ? button(T2.backCommand, () => o.copy(x2.command), " btn-primary") : null,
+        done && x2.state !== "done" ? button(T2.hide, () => {
+          hidden.add(x2.id);
           o.changed();
         }) : null
       )
@@ -525,16 +525,16 @@ function createHandoverView(o) {
     },
     focus: (pop) => pop.querySelector("input:checked, input[data-first], .btn-primary, .btn")?.focus(),
     rowLine(r) {
-      const x = outcomeFor(outcomes, r, hidden);
-      return x ? line(x, false, r) : null;
+      const x2 = outcomeFor(outcomes, r, hidden);
+      return x2 ? line(x2, false, r) : null;
     },
-    key: () => outcomes.map((x) => `${x.id} ${x.sessionId} ${x.state} ${x.waits} ${hidden.has(x.id)} ${young(x)}`).join(),
+    key: () => outcomes.map((x2) => `${x2.id} ${x2.sessionId} ${x2.state} ${x2.waits} ${hidden.has(x2.id)} ${young(x2)}`).join(),
     /** WHY: an Antigravity Chat stays in its row while it moves, so a finished move needs no card of its own. */
     notices(rows) {
       const shown = new Set(rows.flatMap((r) => [r.sessionId, ...r.handedOverFrom ?? []]));
-      return outcomes.filter((x) => !hidden.has(x.id) && !shown.has(x.sessionId)).filter(
-        (x) => x.state === "failed" || x.state === "starting" && !x.ofChat || young(x) && !x.next && !x.ofChat
-      ).map((x) => line(x.state === "done" ? { ...x, state: "starting" } : x, true));
+      return outcomes.filter((x2) => !hidden.has(x2.id) && !shown.has(x2.sessionId)).filter(
+        (x2) => x2.state === "failed" || x2.state === "starting" && !x2.ofChat || young(x2) && !x2.next && !x2.ofChat
+      ).map((x2) => line(x2.state === "done" ? { ...x2, state: "starting" } : x2, true));
     }
   };
 }
@@ -578,12 +578,12 @@ function dateFormatter() {
   const made = /* @__PURE__ */ new Map();
   return (date, locale, options) => {
     const key = `${locale} ${JSON.stringify(options)}`;
-    let f2 = made.get(key);
-    if (!f2) {
-      f2 = new Intl.DateTimeFormat(locale, options);
-      made.set(key, f2);
+    let f = made.get(key);
+    if (!f) {
+      f = new Intl.DateTimeFormat(locale, options);
+      made.set(key, f);
     }
-    return f2.format(date);
+    return f.format(date);
   };
 }
 function findSkills(list2, query) {
@@ -617,14 +617,14 @@ ${own3 ? s.hint : ""}`.toLowerCase();
     if (words2.every((w2, i) => said.includes(w2) || starts[i].test(about))) return 6 + inside;
     return joined.length > 2 && parts.some((_2, i) => parts.slice(i).join("").startsWith(joined)) ? 7 : -1;
   };
-  const found = list2.map((s) => ({ s, at: rank(s) })).filter((x) => x.at >= 0).sort((a, b) => a.at - b.at).map((x) => x.s);
+  const found = list2.map((s) => ({ s, at: rank(s) })).filter((x2) => x2.at >= 0).sort((a, b) => a.at - b.at).map((x2) => x2.s);
   if (found.length) return found;
   const slip = (a, b) => {
     let i = 0;
     while (i < a.length && a[i] === b[i]) i++;
-    const [x, y2] = [a.slice(i), b.slice(i)];
-    const swapped = x[0] === y2[1] && x[1] === y2[0] && x.slice(2) === y2.slice(2);
-    return x.slice(1) === y2 || x === y2.slice(1) || x.slice(1) === y2.slice(1) || swapped;
+    const [x2, y2] = [a.slice(i), b.slice(i)];
+    const swapped = x2[0] === y2[1] && x2[1] === y2[0] && x2.slice(2) === y2.slice(2);
+    return x2.slice(1) === y2 || x2 === y2.slice(1) || x2.slice(1) === y2.slice(1) || swapped;
   };
   const near = (w2, part) => part.startsWith(w2) || w2.length > 4 && [-1, 0, 1].some((n) => slip(w2, part.slice(0, w2.length + n)));
   return list2.filter(
@@ -740,7 +740,7 @@ function mdBlocks(text4) {
         i += 2;
         while (i < lines.length && lines[i].includes("|") && lines[i].trim()) {
           const r = cells(lines[i++]);
-          rows.push(headCells.map((_2, k) => r[k] ?? ""));
+          rows.push(headCells.map((_2, k2) => r[k2] ?? ""));
         }
         out.push({ type: "table", head: headCells, align, rows });
         continue;
@@ -797,13 +797,13 @@ function panelLang(host, saved, browser) {
   return /^zh/i.test(browser || "") ? "zh" : "en";
 }
 function projectGroups(list2, opts = {}) {
-  const at2 = new Map((opts.shown ?? []).map((k, i) => [k, i]));
+  const at2 = new Map((opts.shown ?? []).map((k2, i) => [k2, i]));
   const stateOf = (s) => s.status === "needs-you" ? "needs" : s.status === "busy" ? "busy" : s.unread ? "fresh" : "idle";
   const rank = { needs: 0, fresh: 1, busy: 2, idle: 3 };
   const quiet = (s) => s.status === "sleeping" && !s.unread && !at2.has(groupRowId(s));
   const groups = /* @__PURE__ */ new Map();
   const add = (s, kind, key, name) => {
-    const g = groups.get(key) ?? {
+    const g2 = groups.get(key) ?? {
       key,
       kind,
       name,
@@ -816,11 +816,11 @@ function projectGroups(list2, opts = {}) {
       idle: 0,
       open: false
     };
-    groups.set(key, g);
-    if (quiet(s)) g.asleep.push(s);
+    groups.set(key, g2);
+    if (quiet(s)) g2.asleep.push(s);
     else {
-      g.rows.push(s);
-      g[stateOf(s)]++;
+      g2.rows.push(s);
+      g2[stateOf(s)]++;
     }
   };
   const awake = new Set(
@@ -837,37 +837,37 @@ function projectGroups(list2, opts = {}) {
   const out = [...groups.values()].sort(
     (a, b) => last[a.kind] - last[b.kind] || Number(b.here) - Number(a.here) || (at2.get(a.key) ?? at2.size) - (at2.get(b.key) ?? at2.size) || b.needs - a.needs || b.fresh - a.fresh || b.busy - a.busy
   );
-  const few = out.reduce((n, g) => n + (g.kind === "asleep" ? 0 : g.rows.length || g.asleep.length), 0) <= 12;
-  for (const g of out) {
-    g.open = g.kind !== "asleep" ? few || g.here || g.needs > 0 : out.length === 1;
-    g.rows.sort((a, b) => {
-      const [x, y2] = [at2.get(groupRowId(a)), at2.get(groupRowId(b))];
-      return Number(b.status === "needs-you") - Number(a.status === "needs-you") || Number(x !== void 0) - Number(y2 !== void 0) || (x ?? 0) - (y2 ?? 0) || rank[stateOf(a)] - rank[stateOf(b)] || newest(a, b);
+  const few = out.reduce((n, g2) => n + (g2.kind === "asleep" ? 0 : g2.rows.length || g2.asleep.length), 0) <= 12;
+  for (const g2 of out) {
+    g2.open = g2.kind !== "asleep" ? few || g2.here || g2.needs > 0 : out.length === 1;
+    g2.rows.sort((a, b) => {
+      const [x2, y2] = [at2.get(groupRowId(a)), at2.get(groupRowId(b))];
+      return Number(b.status === "needs-you") - Number(a.status === "needs-you") || Number(x2 !== void 0) - Number(y2 !== void 0) || (x2 ?? 0) - (y2 ?? 0) || rank[stateOf(a)] - rank[stateOf(b)] || newest(a, b);
     });
-    g.asleep.sort(newest);
+    g2.asleep.sort(newest);
   }
   return out;
 }
 function groupRowId(s) {
   return `${s.account || ""} ${s.sessionId}`;
 }
-function groupWords(g, lang) {
+function groupWords(g2, lang) {
   const zh = lang === "zh";
-  const name = g.kind === "bots" ? zh ? "Orca bot" : "Orca bots" : g.kind === "asleep" ? zh ? "其他项目的休眠 Chat" : "Sleeping in other projects" : g.name || (zh ? "无文件夹" : "No folder");
-  const asleep = g.asleep.length;
-  const quiet = !g.needs && !g.fresh && !g.busy;
+  const name = g2.kind === "bots" ? zh ? "Orca bot" : "Orca bots" : g2.kind === "asleep" ? zh ? "其他项目的休眠 Chat" : "Sleeping in other projects" : g2.name || (zh ? "无文件夹" : "No folder");
+  const asleep = g2.asleep.length;
+  const quiet = !g2.needs && !g2.fresh && !g2.busy;
   const marks = [
     {
       kind: "needs",
-      n: g.needs,
-      text: zh ? `${g.needs} 个在等你` : `${g.needs} need${g.needs === 1 ? "s" : ""} you`
+      n: g2.needs,
+      text: zh ? `${g2.needs} 个在等你` : `${g2.needs} need${g2.needs === 1 ? "s" : ""} you`
     },
-    { kind: "fresh", n: g.fresh, text: zh ? `${g.fresh} 条新回复` : `${g.fresh} new` },
-    { kind: "busy", n: g.busy, text: zh ? `${g.busy} 个运行中` : `${g.busy} working` },
-    { kind: "idle", n: quiet ? g.idle : 0, text: zh ? `${g.idle} 个空闲` : `${g.idle} idle` },
+    { kind: "fresh", n: g2.fresh, text: zh ? `${g2.fresh} 条新回复` : `${g2.fresh} new` },
+    { kind: "busy", n: g2.busy, text: zh ? `${g2.busy} 个运行中` : `${g2.busy} working` },
+    { kind: "idle", n: quiet ? g2.idle : 0, text: zh ? `${g2.idle} 个空闲` : `${g2.idle} idle` },
     {
       kind: "idle",
-      n: quiet && !g.idle ? asleep : 0,
+      n: quiet && !g2.idle ? asleep : 0,
       text: zh ? `${asleep} 个已休眠` : `${asleep} asleep`
     }
   ];
@@ -895,11 +895,11 @@ function sidePhase(turn, now) {
   return Number.isFinite(asked) && now - asked >= 15e3 ? "slow" : "reading";
 }
 function keptText(turns, ids) {
-  const picked = turns.filter((x) => ids.includes(x.id) && x.answer.trim());
-  if (picked.length < 2) return picked.map((x) => x.answer.trim()).join("");
-  return picked.map((x) => `**${x.question.replace(/\s+/g, " ").trim()}**
+  const picked = turns.filter((x2) => ids.includes(x2.id) && x2.answer.trim());
+  if (picked.length < 2) return picked.map((x2) => x2.answer.trim()).join("");
+  return picked.map((x2) => `**${x2.question.replace(/\s+/g, " ").trim()}**
 
-${x.answer.trim()}`).join("\n\n");
+${x2.answer.trim()}`).join("\n\n");
 }
 function keptEdited(text4, turns, ids) {
   return text4.trim() !== keptText(turns, ids);
@@ -907,14 +907,14 @@ function keptEdited(text4, turns, ids) {
 function keptNext(text4, turns, was, now, put = was, theirs = keptEdited(text4, turns, was)) {
   if (!theirs) return keptText(turns, now);
   let out = text4;
-  for (const x of turns) {
-    const answer = x.answer.trim();
-    if (!answer || was.includes(x.id) || !now.includes(x.id)) continue;
-    if (put.includes(x.id) && out.includes(answer)) continue;
+  for (const x2 of turns) {
+    const answer = x2.answer.trim();
+    if (!answer || was.includes(x2.id) || !now.includes(x2.id)) continue;
+    if (put.includes(x2.id) && out.includes(answer)) continue;
     const gap = !out.trim() ? "" : /\n[^\S\n]*\n[^\S\n]*$/.test(out) ? out : `${out.replace(/\n$/, "")}
 
 `;
-    out = `${gap}**${x.question.replace(/\s+/g, " ").trim()}**
+    out = `${gap}**${x2.question.replace(/\s+/g, " ").trim()}**
 
 ${answer}`;
   }
@@ -944,7 +944,7 @@ function sideFailed(turns, chose) {
 }
 function sideBackIn(box, back) {
   if (!back || box.text.trim()) return { text: box.text, quotes: box.quotes };
-  const since = box.quotes.filter((x) => !back.quotes.some((y2) => y2.text === x.text));
+  const since = box.quotes.filter((x2) => !back.quotes.some((y2) => y2.text === x2.text));
   return { text: back.text, quotes: [...back.quotes, ...since].slice(0, 4) };
 }
 function sideQuote(text4) {
@@ -954,7 +954,7 @@ function sideQuote(text4) {
 }
 function sideNext(data, mine = {}, failed) {
   if (!data) return null;
-  const find2 = (ref) => data.accounts.find((x) => x.canAnswer && x.ref === ref);
+  const find2 = (ref) => data.accounts.find((x2) => x2.canAnswer && x2.ref === ref);
   if (failed) {
     const a2 = find2(failed.account);
     const { model: model2 = "", effort = "" } = failed;
@@ -978,21 +978,21 @@ function sideNext(data, mine = {}, failed) {
   };
 }
 async function sideShrink(file) {
-  const g = globalThis;
+  const g2 = globalThis;
   if (/^text\//.test(file.type)) return { blob: file, thumb: "" };
-  const pic = await g.createImageBitmap(file).catch(() => null);
+  const pic = await g2.createImageBitmap(file).catch(() => null);
   if (!pic) return { blob: file, thumb: "" };
   const draw = (edge, type, q2) => {
-    const k = Math.min(1, edge / Math.max(pic.width, pic.height));
-    const c = g.document.createElement("canvas");
-    c.width = Math.max(1, Math.round(pic.width * k));
-    c.height = Math.max(1, Math.round(pic.height * k));
-    const x = c.getContext("2d");
+    const k2 = Math.min(1, edge / Math.max(pic.width, pic.height));
+    const c = g2.document.createElement("canvas");
+    c.width = Math.max(1, Math.round(pic.width * k2));
+    c.height = Math.max(1, Math.round(pic.height * k2));
+    const x2 = c.getContext("2d");
     if (type === "image/jpeg") {
-      x.fillStyle = "#fff";
-      x.fillRect(0, 0, c.width, c.height);
+      x2.fillStyle = "#fff";
+      x2.fillRect(0, 0, c.width, c.height);
     }
-    x.drawImage(pic, 0, 0, c.width, c.height);
+    x2.drawImage(pic, 0, 0, c.width, c.height);
     return new Promise((done) => c.toBlob(done, type, q2));
   };
   try {
@@ -1000,7 +1000,7 @@ async function sideShrink(file) {
     const bytes = new Uint8Array(await small.arrayBuffer());
     let raw = "";
     for (const b of bytes) raw += String.fromCharCode(b);
-    const thumb = `data:image/png;base64,${g.btoa(raw)}`;
+    const thumb = `data:image/png;base64,${g2.btoa(raw)}`;
     const known = /^image\/(png|jpeg|gif|webp)$/.test(file.type);
     if (known && file.size <= 12e5 && Math.max(pic.width, pic.height) <= 2e3)
       return { blob: file, thumb };
@@ -1065,7 +1065,7 @@ function selectOffer(opts) {
     const [wide, high] = [bar.offsetWidth, bar.offsetHeight];
     const above = { line: rects[0], top: rects[0].top - high - 6 };
     const below = { line: rects.at(-1), top: rects.at(-1).bottom + (touch() ? 24 : 6) };
-    const fits = (x) => x.top >= view.top + 4 && x.top + high <= view.bottom - 4;
+    const fits = (x2) => x2.top >= view.top + 4 && x2.top + high <= view.bottom - 4;
     const at2 = (touch() ? [below, above] : [above, below]).find(fits);
     const { line } = at2 ?? below;
     const left = Math.min(line.left + (line.width - wide) / 2, view.right - wide - 4);
@@ -1075,7 +1075,7 @@ function selectOffer(opts) {
     bar.classList.add("on");
   };
   const toText = (range, text4) => {
-    const bare = (x) => x.replace(/\s+/g, "");
+    const bare = (x2) => x2.replace(/\s+/g, "");
     const said = bare(text4);
     const [end, offset] = [range.endContainer, range.endOffset];
     const walk = document.createTreeWalker(range.commonAncestorContainer, 4);
@@ -1167,12 +1167,12 @@ function selectOffer(opts) {
   bar.addEventListener("mousedown", (e) => e.preventDefault());
   buttons.forEach((b, i) => {
     b.addEventListener("click", () => {
-      const x = pressed ?? on2;
+      const x2 = pressed ?? on2;
       pressed = null;
       back = null;
-      if (!x) return;
+      if (!x2) return;
       hide();
-      pick(i, x.text, x.range);
+      pick(i, x2.text, x2.range);
     });
   });
   return { hide };
@@ -1245,7 +1245,7 @@ var MOVE_MS = 160;
 var MAC = /mac/i.test(globalThis.navigator?.platform ?? "");
 var CLOSE_KEY = MAC ? { says: "⇧⌘W", aria: "Meta+Shift+W" } : { says: "Ctrl+Shift+W", aria: "Control+Shift+W" };
 var isCloseKey = (ev) => (MAC ? ev.metaKey && !ev.ctrlKey : ev.ctrlKey && !ev.metaKey) && ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === "w";
-var fill = (text4, values) => text4.replace(/\{(\w+)\}/g, (_2, k) => String(values[k] ?? ""));
+var fill = (text4, values) => text4.replace(/\{(\w+)\}/g, (_2, k2) => String(values[k2] ?? ""));
 var keyOf = (s) => `${s.account} ${s.sessionId}`;
 var isDraft = (id) => id.startsWith("new");
 var same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -1257,7 +1257,7 @@ function sameAnswer(shown, now) {
   if (!shown) return now.service === now.source;
   if (Boolean(shown.tools) !== Boolean(now.tools)) return false;
   return ["ref", "service", "source", "model", "effort", "read"].every(
-    (k) => (shown[k] ?? "") === (now[k] ?? "")
+    (k2) => (shown[k2] ?? "") === (now[k2] ?? "")
   );
 }
 var modelsKey = (a) => `${serviceOf(a)} ${a.ref}`;
@@ -1303,9 +1303,9 @@ function followed(got) {
 function pastedFiles(data) {
   const files = [...data?.files ?? []];
   const text4 = files.length ? data.getData("text/plain").trim() : "";
-  return !text4 || files.some((f2) => f2.name && text4.includes(f2.name)) ? files : [];
+  return !text4 || files.some((f) => f.name && text4.includes(f.name)) ? files : [];
 }
-var filesBack = (box, back) => [...back, ...box.filter((x) => !back.some((y2) => y2.id === x.id))];
+var filesBack = (box, back) => [...back, ...box.filter((x2) => !back.some((y2) => y2.id === x2.id))];
 function joinTurns(held2 = [], got = [], before = /* @__PURE__ */ new Set()) {
   const mine = new Map(held2.map((t) => [t.id, t]));
   const joined = got.map((t) => {
@@ -1315,9 +1315,9 @@ function joinTurns(held2 = [], got = [], before = /* @__PURE__ */ new Set()) {
     const more = stepCount(h2) - stepCount(t) || (h2.stepsLeftOut ?? 0) - (t.stepsLeftOut ?? 0);
     const base = more > 0 || !more && h2.answer.startsWith(t.answer) ? h2 : t;
     const ended = new Map(
-      (base === h2 ? t : h2).steps?.flatMap((x) => x.status === "running" ? [] : [[x.id, x]])
+      (base === h2 ? t : h2).steps?.flatMap((x2) => x2.status === "running" ? [] : [[x2.id, x2]])
     );
-    const steps = base.steps?.map((x) => x.status === "running" && ended.get(x.id) || x);
+    const steps = base.steps?.map((x2) => x2.status === "running" && ended.get(x2.id) || x2);
     return same(steps, base.steps) ? base : { ...base, steps };
   });
   const known = new Set(got.map((t) => t.id));
@@ -1329,18 +1329,18 @@ function putWait(turn, open) {
   turn.waitedMs = waitedOf(turn);
   turn.waitsAt = open ? performance.now() : void 0;
 }
-var didThings = (turn) => Boolean(turn.steps?.some((x) => x.kind !== "note"));
+var didThings = (turn) => Boolean(turn.steps?.some((x2) => x2.kind !== "note"));
 var stepCount = ({ steps, stepsLeftOut = 0 }) => (steps?.length ?? 0) + stepsLeftOut;
 function withStep({ steps = [], stepsLeftOut: left = 0 }, { step, oldest, stepsLeftOut }, late = false) {
   const now = stepsLeftOut ?? left;
-  const was = step && steps.find((x) => x.id === step.id);
+  const was = step && steps.find((x2) => x2.id === step.id);
   let next = steps;
   if (was)
-    next = steps.map((x) => x === was && (step.status !== "running" || x.status === "running") ? step : x);
+    next = steps.map((x2) => x2 === was && (step.status !== "running" || x2.status === "running") ? step : x2);
   else if (step && !(late && now < left)) next = [...steps, step];
-  const at2 = next.findIndex((x) => x.id === oldest);
+  const at2 = next.findIndex((x2) => x2.id === oldest);
   if (now >= left && at2 >= 0) next = next.slice(at2);
-  else if (now > left) next = next.filter((x) => x.id === step?.id);
+  else if (now > left) next = next.filter((x2) => x2.id === step?.id);
   const count = Math.max(now, left);
   return { steps: next, ...count ? { stepsLeftOut: count } : {} };
 }
@@ -1356,7 +1356,7 @@ var DOES = {
 };
 function stepDoes({ kind, tool = "" }) {
   if (kind === "note") return { does: "note", tool: "" };
-  const does = Object.keys(DOES).find((k) => DOES[k].includes(tool)) ?? "other";
+  const does = Object.keys(DOES).find((k2) => DOES[k2].includes(tool)) ?? "other";
   const [, server, operation] = /^mcp__(.+?)__(.+)$/.exec(tool) ?? [];
   return { does, tool: server ? `${server}: ${operation}` : tool };
 }
@@ -2354,8 +2354,8 @@ function createAnswer(side2) {
   function settle(v2) {
     v2.arrivals = [];
     v2.drawn = [];
-    for (const x of COMES.flatMap((c) => [...v2.answer.querySelectorAll(`.${c}`)]))
-      x.classList.remove(...COMES);
+    for (const x2 of COMES.flatMap((c) => [...v2.answer.querySelectorAll(`.${c}`)]))
+      x2.classList.remove(...COMES);
   }
   const settleAll = (s) => s?.turns.forEach(settle);
   function step(v2) {
@@ -2364,12 +2364,12 @@ function createAnswer(side2) {
     v2.stepped = now;
     let at2 = v2.arrivals[0]?.from ?? v2.source.length;
     let due = v2.shown;
-    for (const x of v2.arrivals) {
-      const part = Math.min(1, (now - x.at) / REVEAL_MS);
-      at2 += (x.to - x.from) * part;
-      if (part === 1) due = Math.max(due, x.to);
+    for (const x2 of v2.arrivals) {
+      const part = Math.min(1, (now - x2.at) / REVEAL_MS);
+      at2 += (x2.to - x2.from) * part;
+      if (part === 1) due = Math.max(due, x2.to);
     }
-    v2.arrivals = v2.arrivals.filter((x) => x.at + REVEAL_MS > now);
+    v2.arrivals = v2.arrivals.filter((x2) => x2.at + REVEAL_MS > now);
     const still = calm2();
     if (still) settle(v2);
     const shown = v2.arrivals.length ? Math.max(due, wordEnd(v2.source, at2)) : v2.source.length;
@@ -2396,7 +2396,7 @@ function createAnswer(side2) {
   }
   function fade(v2, now) {
     const total = v2.answer.textContent.length;
-    v2.drawn = v2.drawn.filter((x) => now - x.at < FADE_MS);
+    v2.drawn = v2.drawn.filter((x2) => now - x2.at < FADE_MS);
     v2.drawn.push({ at: now, from: Math.min(v2.length, total) });
     v2.length = total;
     const walk = document.createTreeWalker(v2.answer, NodeFilter.SHOW_TEXT);
@@ -2409,8 +2409,8 @@ function createAnswer(side2) {
     for (const [text4, at2] of fresh) {
       if (text4.parentElement.closest(".code-wrap, .c-word-in")) continue;
       const whole = text4.parentElement.closest("a, code");
-      for (const x of v2.drawn.toReversed()) {
-        const cut = x.from - at2;
+      for (const x2 of v2.drawn.toReversed()) {
+        const cut = x2.from - at2;
         if (cut >= text4.length) continue;
         let word = whole;
         if (!whole) {
@@ -2419,7 +2419,7 @@ function createAnswer(side2) {
           part.replaceWith(word);
           word.append(part);
         } else whole.classList.add("c-chip-in");
-        word.style.animationDelay = `${Math.round(x.at - now)}ms`;
+        word.style.animationDelay = `${Math.round(x2.at - now)}ms`;
         if (cut <= 0) break;
       }
     }
@@ -2475,7 +2475,7 @@ function createAnswerer(side2) {
   function heir(s, to, after = lockOf(s)) {
     to.after = after;
     to.choosing = new Set(s.choosing);
-    for (const x of to.choosing) x.add(to);
+    for (const x2 of to.choosing) x2.add(to);
   }
   const settled = (s, turn) => Object.assign(s, { chose: turn, after: null });
   const sourceOf2 = (session) => {
@@ -2558,9 +2558,9 @@ function createAnswerer(side2) {
       const text4 = `${t.pickFailed}${side2.problems.sayWhy(got, next.account ?? session.account)}`;
       s.pickError = { about, text: text4 };
     } else {
-      for (const x of by) x.after = null;
+      for (const x2 of by) x2.after = null;
       settled(s, last);
-      for (const x of slots.values()) if (x.pickError?.about === about) x.pickError = null;
+      for (const x2 of slots.values()) if (x2.pickError?.about === about) x2.pickError = null;
       for (const [key, held2] of answerers)
         if (serviceOf(held2.source) === service)
           answerers.set(key, {
@@ -2571,7 +2571,7 @@ function createAnswerer(side2) {
     }
     if (pick.left === 1) await readAnswerers(session);
     if (!--pick.left) picks.delete(service);
-    for (const x of by) x.choosing.delete(by);
+    for (const x2 of by) x2.choosing.delete(by);
     saySwitch(service);
     if (!side2.now.shown) return;
     side2.composer.drawComposer();
@@ -2672,7 +2672,7 @@ function createAsking(side2) {
     const s = slotOf(id);
     const question = asks.question.trim();
     const items = side2.draft.itemsOf(asks);
-    const sub = [...subjects.values()].find((x) => x.tabs.includes(id));
+    const sub = [...subjects.values()].find((x2) => x2.tabs.includes(id));
     if (!question || !sub || s.sending || answering(id) || !quiet && side2.draft.held(s)) return;
     const { session } = sub;
     const shown = side2.answerer.answerer(s, session, only);
@@ -2695,9 +2695,9 @@ function createAsking(side2) {
     if (!quiet && side2.draft.sameAsk(side2.draft.inBox(s), mine)) {
       mine.typed = side2.draft.take(s);
     }
-    const more = side2.all("ask").flatMap((x) => {
-      const value = x.of(s, Boolean(mine.typed), mine);
-      return value === void 0 ? [] : [[x.id, value]];
+    const more = side2.all("ask").flatMap((x2) => {
+      const value = x2.of(s, Boolean(mine.typed), mine);
+      return value === void 0 ? [] : [[x2.id, value]];
     });
     side2.menus.closePop();
     side2.shell.draw();
@@ -2753,8 +2753,8 @@ function createAsking(side2) {
     s.after = null;
     const chat = chats2.get(got.chat.id);
     const turns = chat?.turns ?? [];
-    const there = turns.some((x) => x.id === got.turn.id);
-    side2.sync.putStage(there ? turns.find((x) => x.id === got.turn.id) : got.turn, got.stage);
+    const there = turns.some((x2) => x2.id === got.turn.id);
+    side2.sync.putStage(there ? turns.find((x2) => x2.id === got.turn.id) : got.turn, got.stage);
     chats2.set(got.chat.id, {
       ...chat,
       ...got.chat,
@@ -2772,7 +2772,7 @@ function createAsking(side2) {
       slots.delete(id);
       s.id = got.chat.id;
       slots.set(s.id, s);
-      sub.tabs = [...new Set(sub.tabs.map((x) => x === id ? s.id : x))];
+      sub.tabs = [...new Set(sub.tabs.map((x2) => x2 === id ? s.id : x2))];
       if (sub.on === id) sub.on = s.id;
     }
     wait.add(s.id);
@@ -2957,7 +2957,7 @@ Zig: zig
 function createCode(side2) {
   const { mdBlockNode: mdBlockNode2, el: el2, text: t } = side2.host;
   const { icon } = side2.kit;
-  const blockAt = (v2, node2) => side2.answer.blocksOf(v2.source, v2.growing)[v2.blocks.findIndex((x) => x.node === node2)];
+  const blockAt = (v2, node2) => side2.answer.blocksOf(v2.source, v2.growing)[v2.blocks.findIndex((x2) => x2.node === node2)];
   function blockNode(v2, b, full) {
     const whole = { ...b };
     const node2 = mdBlockNode2(whole, []);
@@ -3011,7 +3011,7 @@ function createComposer(side2) {
     },
     onkeydown: (ev) => {
       if (ev.isComposing || ev.keyCode === 229) return;
-      side2.all("key").find((x) => x.take(ev, current()));
+      side2.all("key").find((x2) => x2.take(ev, current()));
     }
   });
   const who = el2("button", {
@@ -3055,7 +3055,7 @@ function createComposer(side2) {
       input.dispatchEvent(new Event("input", { bubbles: true }));
     }
   };
-  const otherField = (x) => x !== input && (x?.tagName === "TEXTAREA" || x?.tagName === "INPUT" && x.getAttribute("type") === "text");
+  const otherField = (x2) => x2 !== input && (x2?.tagName === "TEXTAREA" || x2?.tagName === "INPUT" && x2.getAttribute("type") === "text");
   function takeFocus() {
     const at2 = document.activeElement;
     if (!side2.shell.node.contains(at2) || !otherField(at2)) input.focus({ preventScroll: true });
@@ -3090,7 +3090,7 @@ function createComposer(side2) {
     closed: () => choices() && plus.setAttribute("aria-expanded", "false")
   });
   function wire() {
-    const nodes = (place, at2) => side2.all(place).flatMap((x) => (x.at ?? "box") === at2 ? [x.node] : []);
+    const nodes = (place, at2) => side2.all(place).flatMap((x2) => (x2.at ?? "box") === at2 ? [x2.node] : []);
     if (choices()) {
       plus.setAttribute("aria-haspopup", "dialog");
       plus.setAttribute("aria-expanded", "false");
@@ -3114,7 +3114,7 @@ function createComposer(side2) {
     side2.shell.foot.hidden = !s || Boolean(side2.now.trouble);
     if (side2.shell.foot.hidden) return;
     const a = side2.answerer.answerer(s);
-    for (const x of side2.all("tray")) x.draw(s, a);
+    for (const x2 of side2.all("tray")) x2.draw(s, a);
     side2.transcript.drawEmpty(s);
     if (input._of !== s) {
       input._of = s;
@@ -3181,7 +3181,7 @@ function createComposer(side2) {
       go.replaceChildren(icon(busy ? "square" : "up", busy ? 14 : 16));
       go.classList.toggle("busy", busy);
     }
-    for (const x of side2.all("tool")) x.draw?.(s, a);
+    for (const x2 of side2.all("tool")) x2.draw?.(s, a);
   }
   const canSend = (s, a = side2.answerer.answerer(s)) => Boolean(s.draft.trim()) && !side2.draft.held(s) && !side2.say.blind(s, a);
   function submit() {
@@ -3198,19 +3198,19 @@ function createComposer(side2) {
 function createDraft(side2) {
   const { slots } = side2.state;
   const kinds = () => side2.all("item");
-  const itemsOf = (from) => Object.fromEntries(kinds().map((k) => [k.id, from?.[k.id] ?? []]));
-  const hasItems = (s) => kinds().some((k) => s[k.id].length > 0);
+  const itemsOf = (from) => Object.fromEntries(kinds().map((k2) => [k2.id, from?.[k2.id] ?? []]));
+  const hasItems = (s) => kinds().some((k2) => s[k2.id].length > 0);
   const asIs = (list2) => list2;
   const boxEmpty = (s) => !s.draft.trim() && !hasItems(s) && !s.shooting;
   const untouched = (s) => !s.draft && !hasItems(s) && !s.shooting;
-  const placeholder = (s) => kinds().findLast((k) => k.placeholder && s[k.id].length)?.placeholder;
+  const placeholder = (s) => kinds().findLast((k2) => k2.placeholder && s[k2.id].length)?.placeholder;
   const inBox = (s) => ({
     question: s.draft,
-    ...Object.fromEntries(kinds().map((k) => [k.id, (k.toAsk ?? asIs)(s[k.id])]))
+    ...Object.fromEntries(kinds().map((k2) => [k2.id, (k2.toAsk ?? asIs)(s[k2.id])]))
   });
-  const idsOf = (k, asks) => JSON.stringify((k.idsOf ?? asIs)(asks[k.id] ?? []));
-  const sameAsk = (a, b) => a.question.trim() === b.question.trim() && kinds().every((k) => idsOf(k, a) === idsOf(k, b));
-  const askKey = (asks) => JSON.stringify([asks.question, ...kinds().map((k) => idsOf(k, asks))]);
+  const idsOf = (k2, asks) => JSON.stringify((k2.idsOf ?? asIs)(asks[k2.id] ?? []));
+  const sameAsk = (a, b) => a.question.trim() === b.question.trim() && kinds().every((k2) => idsOf(k2, a) === idsOf(k2, b));
+  const askKey = (asks) => JSON.stringify([asks.question, ...kinds().map((k2) => idsOf(k2, asks))]);
   const boxKey = (s) => askKey(inBox(s));
   const emptyKey = () => askKey({ question: "" });
   const known = (s) => {
@@ -3224,42 +3224,42 @@ function createDraft(side2) {
     }
   }
   const leftAs = (s) => {
-    const was = s && [s.draft, ...kinds().map((k) => s[k.id])];
-    return (now) => was ? [now?.draft, ...kinds().map((k) => now?.[k.id])].every((x, i) => x === was[i]) : !now;
+    const was = s && [s.draft, ...kinds().map((k2) => s[k2.id])];
+    return (now) => was ? [now?.draft, ...kinds().map((k2) => now?.[k2.id])].every((x2, i) => x2 === was[i]) : !now;
   };
   const wireOf = (asks) => Object.fromEntries(
-    kinds().flatMap((k) => asks[k.id]?.length ? [[k.id, (k.toWire ?? asIs)(asks[k.id])]] : [])
+    kinds().flatMap((k2) => asks[k2.id]?.length ? [[k2.id, (k2.toWire ?? asIs)(asks[k2.id])]] : [])
   );
   const draftOf = (asks) => ({
     draft: asks.question,
-    ...Object.fromEntries(kinds().map((k) => [k.id, (k.fromAsk ?? asIs)(asks[k.id] ?? [])])),
+    ...Object.fromEntries(kinds().map((k2) => [k2.id, (k2.fromAsk ?? asIs)(asks[k2.id] ?? [])])),
     full: false
   });
   const take = (s) => {
     const box = { draft: s.draft, ...itemsOf(s), full: false };
-    Object.assign(s, { draft: "", ...itemsOf() }, ...kinds().map((k) => k.fresh));
+    Object.assign(s, { draft: "", ...itemsOf() }, ...kinds().map((k2) => k2.fresh));
     return box;
   };
-  const isPicture = (x) => /^image\//.test(x.type ?? "");
+  const isPicture = (x2) => /^image\//.test(x2.type ?? "");
   const homeOf = (s) => {
     let at2 = s;
     while (at2?.movedTo) at2 = at2.movedTo;
     return [...slots.values()].includes(at2) ? at2 : null;
   };
-  const held2 = (s) => kinds().some((k) => k.waits?.(s));
-  const holderOf = (x) => [...slots.values()].find((s) => s.files.includes(x));
+  const held2 = (s) => kinds().some((k2) => k2.waits?.(s));
+  const holderOf = (x2) => [...slots.values()].find((s) => s.files.includes(x2));
   const stillIn = (s, asks) => asks.quiet ? asks : {
     ...asks,
-    ...Object.fromEntries(kinds().map((k) => [k.id, (k.still ?? asIs)(asks[k.id] ?? [], s)]))
+    ...Object.fromEntries(kinds().map((k2) => [k2.id, (k2.still ?? asIs)(asks[k2.id] ?? [], s)]))
   };
   const joined = (box, back) => {
     const free = Boolean(back) && !box.draft.trim();
     const out = { draft: free ? back.draft : box.draft };
-    for (const k of kinds()) {
-      const mine = box[k.id];
-      const all2 = free ? (k.back ?? ((x, y2) => [...y2, ...x]))(mine, back[k.id] ?? []) : mine;
-      out[k.id] = all2.slice(0, k.limit);
-      if (all2.length > k.limit) Object.assign(out, k.over);
+    for (const k2 of kinds()) {
+      const mine = box[k2.id];
+      const all2 = free ? (k2.back ?? ((x2, y2) => [...y2, ...x2]))(mine, back[k2.id] ?? []) : mine;
+      out[k2.id] = all2.slice(0, k2.limit);
+      if (all2.length > k2.limit) Object.assign(out, k2.over);
     }
     return out;
   };
@@ -3313,7 +3313,7 @@ function chats(_side) {
 }
 
 // sidechat/features/complete/item.js
-var words = (name) => name.split(/[-_]/).filter(Boolean).map((x) => x[0].toUpperCase() + x.slice(1)).join(" ");
+var words = (name) => name.split(/[-_]/).filter(Boolean).map((x2) => x2[0].toUpperCase() + x2.slice(1)).join(" ");
 function labelOf(name) {
   const own3 = name.replace(/^skill:/, "");
   const cut = own3.indexOf(":");
@@ -3345,10 +3345,10 @@ function skillItem(side2, known) {
     fromAsk: named,
     toWire: named,
     still: named,
-    idsOf: (list2) => list2.map((x) => x.name),
+    idsOf: (list2) => list2.map((x2) => x2.name),
     // WHY: the one chosen since the question left is the newer choice.
     back: (list2, was) => list2.length ? list2 : was,
-    sent: (list2) => list2.map((x) => el2("div", { class: "f-complete-pill", title: x.name }, pill(x.name)))
+    sent: (list2) => list2.map((x2) => el2("div", { class: "f-complete-pill", title: x2.name }, pill(x2.name)))
   });
   side2.add("tray", {
     id: "skills",
@@ -3357,7 +3357,7 @@ function skillItem(side2, known) {
     draw: (s) => fillBox(
       node2,
       s,
-      s.skills.map((x) => tip(x.name)),
+      s.skills.map((x2) => tip(x2.name)),
       () => s.skills.map(({ name }) => {
         const label = fill(t.completeDrop, { name });
         return el2(
@@ -3383,7 +3383,7 @@ function skillItem(side2, known) {
     id: "skill-cut",
     order: 5,
     draw: (_2, turn) => {
-      const cut = turn.skills?.find((x) => x.cut);
+      const cut = turn.skills?.find((x2) => x2.cut);
       return cut && el2("p", { class: "c-note", key: "skill-cut" }, fill(t.completeCut, { name: cut.name }));
     }
   });
@@ -3460,10 +3460,10 @@ function fileWord(text4, { from, query }, caret, path2) {
 var matchSkills = (skills2, sign, query) => sign === "$" ? findSkills(
   skills2.map((of) => ({ name: of.name, of })),
   query
-).map((x) => x.of) : findSkills(skills2, sign + query);
+).map((x2) => x2.of) : findSkills(skills2, sign + query);
 var matchPaths = (files, query) => {
   const words2 = plain(query).split(/\s+/).filter(Boolean);
-  return files.filter((x) => words2.every((w2) => plain(x.path).includes(w2)));
+  return files.filter((x2) => words2.every((w2) => plain(x2.path).includes(w2)));
 };
 function rankName(name, about, query) {
   const [own3, word] = [plain(name), plain(query)];
@@ -3487,7 +3487,7 @@ function complete(side2) {
   const { current, subject, ask, whosKey } = side2.state;
   const { icon, live } = side2.kit;
   const { input, box } = side2.composer;
-  skillItem(side2, (name) => skillsOf.get(hereKey2())?.got?.skills?.find((x) => x.name === name));
+  skillItem(side2, (name) => skillsOf.get(hereKey2())?.got?.skills?.find((x2) => x2.name === name));
   const listId = `f-complete-${Math.random().toString(36).slice(2, 9)}`;
   const list2 = el2("div", { class: "f-complete-list", id: listId, role: "listbox" });
   let now = null;
@@ -3526,7 +3526,7 @@ function complete(side2) {
         // WHY: the question field keeps the focus, or the word being completed would be left.
         onpointerdown: (ev) => ev.pointerType !== "touch" && ev.preventDefault(),
         onmousedown: (ev) => ev.preventDefault(),
-        onclick: () => take(now?.rows.find((x) => x.id === id))
+        onclick: () => take(now?.rows.find((x2) => x2.id === id))
       },
       kids
     )
@@ -3538,32 +3538,32 @@ function complete(side2) {
     about && el2("span", { class: "f-complete-about" }, about)
   );
   const todo = (label) => el2("span", { class: "f-complete-do" }, label);
-  const skillRow = (x) => {
-    const mark2 = x.project && el2("span", { class: "f-complete-mark" }, t.completeProject);
+  const skillRow = (x2) => {
+    const mark2 = x2.project && el2("span", { class: "f-complete-mark" }, t.completeProject);
     const made = row(
-      `skill ${x.name}`,
-      () => takeSkill(x.name),
+      `skill ${x2.name}`,
+      () => takeSkill(x2.name),
       icon("skill", 14),
-      words2(x.call, x.hint),
+      words2(x2.call, x2.hint),
       mark2
     );
-    made.node.title = [x.call, x.hint].filter(Boolean).join("\n");
-    return { ...x, about: x.hint, ...made };
+    made.node.title = [x2.call, x2.hint].filter(Boolean).join("\n");
+    return { ...x2, about: x2.hint, ...made };
   };
-  const fileRow = (x) => {
-    const cut = x.path.lastIndexOf("/") + 1;
+  const fileRow = (x2) => {
+    const cut = x2.path.lastIndexOf("/") + 1;
     const made = row(
-      `file ${x.path}`,
-      () => takeFile(x.path),
+      `file ${x2.path}`,
+      () => takeFile(x2.path),
       icon("file", 14),
       el2(
         "span",
         { class: "f-complete-path" },
-        el2("span", { class: "f-complete-file" }, x.path.slice(cut)),
-        cut > 0 && el2("span", { class: "f-complete-dir" }, el2("bdi", null, x.path.slice(0, cut)))
+        el2("span", { class: "f-complete-file" }, x2.path.slice(cut)),
+        cut > 0 && el2("span", { class: "f-complete-dir" }, el2("bdi", null, x2.path.slice(0, cut)))
       )
     );
-    made.node.title = x.path;
+    made.node.title = x2.path;
     return made;
   };
   let listed = null;
@@ -3633,7 +3633,7 @@ function complete(side2) {
     takeOut(name);
     live.textContent = fill(t.completeOn, { name });
   }
-  const isThere = (s, path2) => s.files.some((x) => x.path === path2 || path2.includes("/") && x.name === path2);
+  const isThere = (s, path2) => s.files.some((x2) => x2.path === path2 || path2.includes("/") && x2.name === path2);
   function takeFile(path2) {
     const { s } = now;
     const word = fileWord(s.draft, now, box.caret().to, path2);
@@ -3644,8 +3644,8 @@ function complete(side2) {
     if (fits) box.replace(word.from, word.to, word.text);
     void side2.files.addPath(s, path2);
   }
-  function take(x) {
-    if (x && isOpen() && !composing) x.run();
+  function take(x2) {
+    if (x2 && isOpen() && !composing) x2.run();
   }
   function askFiles() {
     const mine = now;
@@ -3689,7 +3689,7 @@ function complete(side2) {
     }
     const { query, sign } = now;
     const { got, rows = [] } = skillsOf.get(hereKey2()) ?? {};
-    const mine = sign === "/" ? acts.filter((x) => rankName(x.name, x.about, query) >= 0) : [];
+    const mine = sign === "/" ? acts.filter((x2) => rankName(x2.name, x2.about, query) >= 0) : [];
     const groups = [[t.completeHere, mine]];
     if (!got) return { groups, title: t.completeSkills, wait: t.completeLooking };
     const more = { groups, title: t.completeSkills };
@@ -3713,7 +3713,7 @@ function complete(side2) {
     for (const [word2, part] of groups) {
       if (!part.length) continue;
       if (word2 && now.sign !== "$") kids.push(heading(word2));
-      for (const x of part) kids.push(x.node);
+      for (const x2 of part) kids.push(x2.node);
       rows.push(...part);
     }
     if ((wait || say) && title && now.sign !== "$") kids.push(heading(title));
@@ -3731,26 +3731,26 @@ function complete(side2) {
       rows.push(fix);
     }
     list2.replaceChildren(...kids);
-    for (const [i, x] of rows.entries()) x.node.id = `${listId}-${i}`;
+    for (const [i, x2] of rows.entries()) x2.node.id = `${listId}-${i}`;
     Object.assign(now, { rows, waits: Boolean(wait) });
     const word = wait || say || "";
     if (now.word !== word) live.textContent = word;
     now.word = word;
-    const kept = now.moved ? rows.findIndex((x) => x.id === was?.id) : -1;
+    const kept = now.moved ? rows.findIndex((x2) => x2.id === was?.id) : -1;
     now.again &&= Boolean(wait);
     mark(kept >= 0 ? kept : now.again ? -1 : best(rows, wait));
   }
   function best(rows, wait) {
     if (now.sign === "@" || !now.query) return 0;
-    const fits = rows.map((x) => x.name ? rankName(x.name, x.about ?? "", now.query) : -1);
+    const fits = rows.map((x2) => x2.name ? rankName(x2.name, x2.about ?? "", now.query) : -1);
     const top = Math.min(...fits.filter((n) => n >= 0));
     return wait && !(top <= 1) ? -1 : Math.max(0, fits.indexOf(top));
   }
   function mark(i) {
     now.at = i;
-    for (const [n, x] of now.rows.entries()) {
-      x.node.classList.toggle("on", n === i);
-      x.node.setAttribute("aria-selected", String(n === i));
+    for (const [n, x2] of now.rows.entries()) {
+      x2.node.classList.toggle("on", n === i);
+      x2.node.setAttribute("aria-selected", String(n === i));
     }
     const node2 = now.rows[i]?.node;
     if (node2) input.setAttribute("aria-activedescendant", node2.id);
@@ -3919,7 +3919,7 @@ var MAX_CHARS = 12e3;
 var dueIn = (now, first) => Math.max(0, Math.min(SETTLE_MS, first + LONGEST_MS - now));
 var EMPTY = { question: "" };
 var tooLong = (body) => body.question.length > MAX_CHARS;
-var nothingIn = (body) => !body.question.trim() && !Object.values(body).some((x) => Array.isArray(x) && x.length);
+var nothingIn = (body) => !body.question.trim() && !Object.values(body).some((x2) => Array.isArray(x2) && x2.length);
 var ASKED = "asked";
 var LOST = "lost";
 var wantOf = (body, { asked, lost } = {}) => !nothingIn(body) ? JSON.stringify(body) : asked ? ASKED : lost ? LOST : "";
@@ -3932,7 +3932,7 @@ function drafts(side2) {
   const ids = /* @__PURE__ */ new WeakMap();
   const read2 = /* @__PURE__ */ new WeakSet();
   let off = true;
-  const newId = () => [...crypto.getRandomValues(new Uint8Array(8))].map((x) => x.toString(16).padStart(2, "0")).join("");
+  const newId = () => [...crypto.getRandomValues(new Uint8Array(8))].map((x2) => x2.toString(16).padStart(2, "0")).join("");
   const idOf = (s) => isDraft(s.id) ? ids.get(s) : s.id;
   function recordOf(s) {
     const own3 = isDraft(s.id);
@@ -3960,7 +3960,7 @@ function drafts(side2) {
     const asks = side2.draft.inBox(s);
     return {
       question: asks.question,
-      ...side2.draft.wireOf({ ...asks, files: asks.files.filter((x) => x.id) })
+      ...side2.draft.wireOf({ ...asks, files: asks.files.filter((x2) => x2.id) })
     };
   }
   function holds(d) {
@@ -4115,7 +4115,7 @@ function drafts(side2) {
       d?.lost?.length && el2(
         "p",
         { class: "c-note", role: "status" },
-        fill(t.draftLost, { names: d.lost.map((x) => x.split("/").at(-1)).join(t.draftAnd) })
+        fill(t.draftLost, { names: d.lost.map((x2) => x2.split("/").at(-1)).join(t.draftAnd) })
       )
     ]);
   }
@@ -4247,21 +4247,21 @@ function find(side2) {
     const walk = document.createTreeWalker(
       part,
       NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
-      (x) => x.nodeType === 1 && x.matches(CHROME) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
+      (x2) => x2.nodeType === 1 && x2.matches(CHROME) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
     );
     const nodes = [];
     let text4 = "";
     let block = null;
-    for (let x = walk.nextNode(); x; x = walk.nextNode()) {
-      if (x.nodeType === 1) {
-        if (x.tagName === "BR") text4 += " ";
+    for (let x2 = walk.nextNode(); x2; x2 = walk.nextNode()) {
+      if (x2.nodeType === 1) {
+        if (x2.tagName === "BR") text4 += " ";
         continue;
       }
-      const its = x.parentElement.closest(BLOCKS);
+      const its = x2.parentElement.closest(BLOCKS);
       if (block && its !== block) text4 += "\n";
       block = its;
-      nodes.push({ node: x, at: text4.length });
-      text4 += x.data;
+      nodes.push({ node: x2, at: text4.length });
+      text4 += x2.data;
     }
     const got = { nodes, ...fold(text4) };
     read2.set(part, got);
@@ -4272,9 +4272,9 @@ function find(side2) {
     const at2 = node2.nodeType === 1 ? node2 : node2.parentElement;
     const root2 = at2?.closest(SAID);
     if (!root2?.classList.contains("c-a")) return root2 ?? null;
-    let x = at2;
-    while (x !== root2 && x.parentElement !== root2) x = x.parentElement;
-    return x;
+    let x2 = at2;
+    while (x2 !== root2 && x2.parentElement !== root2) x2 = x2.parentElement;
+    return x2;
   }
   const ruler = document.createRange?.();
   function placeIn(part, [start2, end]) {
@@ -4303,7 +4303,7 @@ function find(side2) {
     if (all2.get(name) === marks[name]) all2.delete(name);
     if (!list2.length) return;
     const mark = new Highlight();
-    for (const x of list2) mark.add(x.place);
+    for (const x2 of list2) mark.add(x2.place);
     mark.priority = priority;
     marks[name] = mark;
     all2.set(name, mark);
@@ -4320,7 +4320,7 @@ function find(side2) {
     painted = thread.scrollTop;
     paint(
       ALL,
-      found.filter((x) => near.get(x.part)),
+      found.filter((x2) => near.get(x2.part)),
       1
     );
   }
@@ -4341,20 +4341,20 @@ function find(side2) {
           holding.add(part);
         }
       }
-    if (found.some((x) => x.root !== x.part || x.root.firstElementChild)) found = found.filter(shows);
+    if (found.some((x2) => x2.root !== x2.part || x2.root.firstElementChild)) found = found.filter(shows);
     on2 = !fresh && was?.root.isConnected ? sameAs(was) : firstSeen();
     asked = word;
   }
-  function shows(x) {
-    const cut = x.place.startContainer.parentElement.closest(".c-quoted");
-    return !cut || rectOf(x).top < cut.getBoundingClientRect().bottom;
+  function shows(x2) {
+    const cut = x2.place.startContainer.parentElement.closest(".c-quoted");
+    return !cut || rectOf(x2).top < cut.getBoundingClientRect().bottom;
   }
   function sameAs(was) {
     const there = found.findIndex(
-      (x) => x.root === was.root && (x.n > was.n || x.n === was.n && x.at >= was.at)
+      (x2) => x2.root === was.root && (x2.n > was.n || x2.n === was.n && x2.at >= was.at)
     );
     if (there >= 0) return there;
-    const after = found.findIndex((x) => was.root.compareDocumentPosition(x.root) & 4);
+    const after = found.findIndex((x2) => was.root.compareDocumentPosition(x2.root) & 4);
     return after >= 0 ? after : found.length - 1;
   }
   const view = () => {
@@ -4371,10 +4371,10 @@ function find(side2) {
     const v2 = view();
     const gone = /* @__PURE__ */ new Map();
     let below = -1;
-    for (const [i, x] of found.entries()) {
-      if (!gone.has(x.part)) gone.set(x.part, x.part.getBoundingClientRect().bottom < v2.top);
-      if (gone.get(x.part)) continue;
-      const r = rectOf(x);
+    for (const [i, x2] of found.entries()) {
+      if (!gone.has(x2.part)) gone.set(x2.part, x2.part.getBoundingClientRect().bottom < v2.top);
+      if (gone.get(x2.part)) continue;
+      const r = rectOf(x2);
       if (r.bottom < v2.top) continue;
       if (seen(r)) return i;
       if (below < 0 && r.top >= v2.top) below = i;
@@ -4383,15 +4383,15 @@ function find(side2) {
     return below < 0 ? found.length - 1 : below;
   }
   function bring() {
-    const x = found[on2];
-    if (!x) return;
-    for (let box = x.place.startContainer.parentElement; box !== x.root; box = box.parentElement) {
+    const x2 = found[on2];
+    if (!x2) return;
+    for (let box = x2.place.startContainer.parentElement; box !== x2.root; box = box.parentElement) {
       if (box.scrollWidth <= box.clientWidth || !/auto|scroll/.test(getComputedStyle(box).overflowX)) continue;
-      const r2 = rectOf(x);
+      const r2 = rectOf(x2);
       const b2 = box.getBoundingClientRect();
       if (r2.left < b2.left || r2.right > b2.right) box.scrollLeft += (r2.left + r2.right - b2.left - b2.right) / 2;
     }
-    const r = rectOf(x);
+    const r = rectOf(x2);
     if (seen(r)) return;
     const v2 = view();
     const b = bar.getBoundingClientRect();
@@ -4439,17 +4439,17 @@ function find(side2) {
     if (thread._of !== now) return follow();
     let soon = false;
     let at2 = false;
-    for (const x of list2) {
-      const part = partOf(x.target);
-      if (!part && !x.target.matches?.(".c-turns")) continue;
+    for (const x2 of list2) {
+      const part = partOf(x2.target);
+      if (!part && !x2.target.matches?.(".c-turns")) continue;
       read2.delete(part);
-      at2 ||= holding.has(part) || [...x.removedNodes].some(holds);
+      at2 ||= holding.has(part) || [...x2.removedNodes].some(holds);
       soon = true;
     }
     if (at2) again();
     else if (soon) later ??= setTimeout(again, GROWS_MS);
   }
-  const holds = (x) => holding.has(x) || x.nodeType === 1 && found.some((y2) => x.contains(y2.part));
+  const holds = (x2) => holding.has(x2) || x2.nodeType === 1 && found.some((y2) => x2.contains(y2.part));
   function show() {
     bar.classList.add("on");
     bar.inert = false;
@@ -10818,6 +10818,8 @@ function fromMarkdown(value, encoding, options) {
 }
 function compiler(options) {
   const config = {
+    afterExit: [],
+    beforeEnter: [],
     transforms: [],
     canContainEols: ["emphasis", "fragment", "heading", "paragraph", "strong"],
     enter: {
@@ -10921,7 +10923,8 @@ function compiler(options) {
   function compile(events) {
     let tree = {
       type: "root",
-      children: []
+      children: [],
+      position: void 0
     };
     const context = {
       stack: [tree],
@@ -10934,24 +10937,40 @@ function compiler(options) {
       data
     };
     const listStack = [];
+    const prepared = [];
     let index2 = -1;
     while (++index2 < events.length) {
+      prepared.push(events[index2]);
       if (events[index2][1].type === "listOrdered" || events[index2][1].type === "listUnordered") {
         if (events[index2][0] === "enter") {
-          listStack.push(index2);
+          listStack.push(prepared.length - 1);
         } else {
           const tail = listStack.pop();
-          index2 = prepareList(events, tail, index2);
+          prepareList(prepared, tail);
         }
       }
     }
+    events = prepared;
     index2 = -1;
     while (++index2 < events.length) {
       const handler = config[events[index2][0]];
-      if (own2.call(handler, events[index2][1].type)) {
-        handler[events[index2][1].type].call(Object.assign({
+      if (events[index2][0] === "enter" && config.beforeEnter.length > 0) {
+        callListeners(config.beforeEnter, {
+          ...context,
           sliceSerialize: events[index2][2].sliceSerialize
-        }, context), events[index2][1]);
+        }, events[index2][1]);
+      }
+      if (own2.call(handler, events[index2][1].type)) {
+        handler[events[index2][1].type].call({
+          ...context,
+          sliceSerialize: events[index2][2].sliceSerialize
+        }, events[index2][1]);
+      }
+      if (events[index2][0] === "exit" && config.afterExit.length > 0) {
+        callListeners(config.afterExit, {
+          ...context,
+          sliceSerialize: events[index2][2].sliceSerialize
+        }, events[index2][1]);
       }
     }
     if (context.tokenStack.length > 0) {
@@ -10977,7 +10996,14 @@ function compiler(options) {
     }
     return tree;
   }
-  function prepareList(events, start2, length) {
+  function callListeners(listeners, context, token) {
+    let index2 = -1;
+    while (++index2 < listeners.length) {
+      listeners[index2].call(context, token);
+    }
+  }
+  function prepareList(events, start2) {
+    const end = events.length - 1;
     let index2 = start2 - 1;
     let containerBalance = -1;
     let listSpread = false;
@@ -10985,7 +11011,8 @@ function compiler(options) {
     let lineIndex;
     let firstBlankLineIndex;
     let atMarker;
-    while (++index2 <= length) {
+    const insertions = [];
+    while (++index2 <= end) {
       const event = events[index2];
       switch (event[1].type) {
         case "listUnordered":
@@ -11042,9 +11069,10 @@ function compiler(options) {
             listItem2._spread = true;
           }
           listItem2.end = Object.assign({}, lineIndex ? events[lineIndex][1].start : event[1].end);
-          events.splice(lineIndex || index2, 0, ["exit", listItem2, event[2]]);
-          index2++;
-          length++;
+          insertions.push({
+            at: lineIndex || index2,
+            event: ["exit", listItem2, event[2]]
+          });
         }
         if (event[1].type === "listItemPrefix") {
           const item = {
@@ -11055,16 +11083,25 @@ function compiler(options) {
             end: void 0
           };
           listItem2 = item;
-          events.splice(index2, 0, ["enter", item, event[2]]);
-          index2++;
-          length++;
+          insertions.push({
+            at: index2,
+            event: ["enter", item, event[2]]
+          });
           firstBlankLineIndex = void 0;
           atMarker = true;
         }
       }
     }
+    const listEvents = events.splice(start2);
+    let insertion = 0;
+    index2 = -1;
+    while (++index2 < listEvents.length) {
+      while (insertion < insertions.length && insertions[insertion].at === start2 + index2) {
+        events.push(insertions[insertion++].event);
+      }
+      events.push(listEvents[index2]);
+    }
     events[start2][1]._spread = listSpread;
-    return length;
   }
   function opener(create, and) {
     return open;
@@ -11106,7 +11143,8 @@ function compiler(options) {
         start: token.start,
         end: token.end
       }) + "): it’s not open");
-    } else if (open[0].type !== token.type) {
+    }
+    if (open[0].type !== token.type) {
       if (onExitError) {
         onExitError.call(this, token, open[0]);
       } else {
@@ -11342,7 +11380,8 @@ function compiler(options) {
   function blockQuote2() {
     return {
       type: "blockquote",
-      children: []
+      children: [],
+      position: void 0
     };
   }
   function codeFlow() {
@@ -11350,13 +11389,15 @@ function compiler(options) {
       type: "code",
       lang: null,
       meta: null,
-      value: ""
+      value: "",
+      position: void 0
     };
   }
   function codeText2() {
     return {
       type: "inlineCode",
-      value: ""
+      value: "",
+      position: void 0
     };
   }
   function definition2() {
@@ -11365,13 +11406,15 @@ function compiler(options) {
       identifier: "",
       label: null,
       title: null,
-      url: ""
+      url: "",
+      position: void 0
     };
   }
   function emphasis() {
     return {
       type: "emphasis",
-      children: []
+      children: [],
+      position: void 0
     };
   }
   function heading() {
@@ -11379,18 +11422,21 @@ function compiler(options) {
       type: "heading",
       // @ts-expect-error `depth` will be set later.
       depth: 0,
-      children: []
+      children: [],
+      position: void 0
     };
   }
   function hardBreak() {
     return {
-      type: "break"
+      type: "break",
+      position: void 0
     };
   }
   function html() {
     return {
       type: "html",
-      value: ""
+      value: "",
+      position: void 0
     };
   }
   function image() {
@@ -11398,7 +11444,8 @@ function compiler(options) {
       type: "image",
       title: null,
       url: "",
-      alt: null
+      alt: null,
+      position: void 0
     };
   }
   function link() {
@@ -11406,7 +11453,8 @@ function compiler(options) {
       type: "link",
       title: null,
       url: "",
-      children: []
+      children: [],
+      position: void 0
     };
   }
   function list2(token) {
@@ -11415,7 +11463,8 @@ function compiler(options) {
       ordered: token.type === "listOrdered",
       start: null,
       spread: token._spread,
-      children: []
+      children: [],
+      position: void 0
     };
   }
   function listItem(token) {
@@ -11423,30 +11472,35 @@ function compiler(options) {
       type: "listItem",
       spread: token._spread,
       checked: null,
-      children: []
+      children: [],
+      position: void 0
     };
   }
   function paragraph() {
     return {
       type: "paragraph",
-      children: []
+      children: [],
+      position: void 0
     };
   }
   function strong() {
     return {
       type: "strong",
-      children: []
+      children: [],
+      position: void 0
     };
   }
   function text4() {
     return {
       type: "text",
-      value: ""
+      value: "",
+      position: void 0
     };
   }
   function thematicBreak2() {
     return {
-      type: "thematicBreak"
+      type: "thematicBreak",
+      position: void 0
     };
   }
 }
@@ -11487,6 +11541,14 @@ function extension(combined, extension2) {
           }
           break;
         }
+        case "afterExit":
+        case "beforeEnter": {
+          const right = extension2[key];
+          if (right) {
+            combined[key].push(right);
+          }
+          break;
+        }
         case "enter":
         case "exit": {
           const right = extension2[key];
@@ -11508,12 +11570,11 @@ function defaultOnError(left, right) {
       start: right.start,
       end: right.end
     }) + ") is open");
-  } else {
-    throw new Error("Cannot close document, a token (`" + right.type + "`, " + stringifyPosition({
-      start: right.start,
-      end: right.end
-    }) + ") is still open");
   }
+  throw new Error("Cannot close document, a token (`" + right.type + "`, " + stringifyPosition({
+    start: right.start,
+    end: right.end
+  }) + ") is still open");
 }
 function ccount(value, character) {
   const source = String(value);
@@ -13039,24 +13100,6 @@ function regexCheck2(regex) {
     return code2 !== null && code2 > -1 && regex.test(String.fromCodePoint(code2));
   }
 }
-function isUnicodeWhitespace(category) {
-  return Boolean(category & constants.characterGroupWhitespace);
-}
-function isNonCjkPunctuation(category) {
-  return (category & constantsEx.cjkPunctuation) === constants.characterGroupPunctuation;
-}
-function isCjk(category) {
-  return Boolean(category & constantsEx.cjk);
-}
-function isCjkOrIvs(category) {
-  return Boolean(category & constantsEx.cjkOrIvs);
-}
-function isNonEmojiGeneralUseVS(category) {
-  return category === constantsEx.nonEmojiGeneralUseVS;
-}
-function isSpaceOrPunctuation(category) {
-  return Boolean(category & constantsEx.spaceOrPunctuation);
-}
 var constantsEx;
 (function(_constantsEx) {
   _constantsEx.spaceOrPunctuation = 3;
@@ -13078,7 +13121,6 @@ function classifyCharacter2(code2) {
         return constantsEx.ivs;
       case true:
         value |= constantsEx.cjk;
-        break;
     }
   }
   if (unicodePunctuation2(code2)) value |= constants.characterGroupPunctuation;
@@ -13092,6 +13134,24 @@ function classifyPrecedingCharacter(before, get2Previous, previous3) {
 }
 function stripIvs(twoBefore) {
   return twoBefore & ~constantsEx.ivs;
+}
+function isUnicodeWhitespace(category) {
+  return Boolean(category & constants.characterGroupWhitespace);
+}
+function isNonCjkPunctuation(category) {
+  return (category & constantsEx.cjkPunctuation) === constants.characterGroupPunctuation;
+}
+function isCjk(category) {
+  return Boolean(category & constantsEx.cjk);
+}
+function isCjkOrIvs(category) {
+  return Boolean(category & constantsEx.cjkOrIvs);
+}
+function isNonEmojiGeneralUseVS(category) {
+  return category === constantsEx.nonEmojiGeneralUseVS;
+}
+function isSpaceOrPunctuation(category) {
+  return Boolean(category & constantsEx.spaceOrPunctuation);
 }
 function isCodeHighSurrogate(code2) {
   return Boolean(code2 && code2 >= 55296 && code2 <= 56319);
@@ -13132,6 +13192,9 @@ function tryGetCodeTwoBefore(previousCode, nowPoint, sliceSerialize) {
   return twoPreviousLast;
 }
 var TwoPreviousCode = class {
+  previousCode;
+  nowPoint;
+  sliceSerialize;
   cachedValue = void 0;
   /**
   * @see {@link tryGetCodeTwoBefore}
@@ -13187,8 +13250,12 @@ function resolveAllAttention2(events, context) {
   while (++index2 < events.length) if (events[index2][0] === "enter" && events[index2][1].type === "attentionSequence" && events[index2][1]._close) {
     open = index2;
     while (open--) if (events[open][0] === "exit" && events[open][1].type === "attentionSequence" && events[open][1]._open && context.sliceSerialize(events[open][1]).charCodeAt(0) === context.sliceSerialize(events[index2][1]).charCodeAt(0)) {
-      if ((events[open][1]._close || events[index2][1]._open) && (events[index2][1].end.offset - events[index2][1].start.offset) % 3 && !((events[open][1].end.offset - events[open][1].start.offset + events[index2][1].end.offset - events[index2][1].start.offset) % 3)) continue;
-      use = events[open][1].end.offset - events[open][1].start.offset > 1 && events[index2][1].end.offset - events[index2][1].start.offset > 1 ? 2 : 1;
+      const opener = events[open][1];
+      const closer = events[index2][1];
+      ok(opener._size !== void 0, "expected an opening run size");
+      ok(closer._size !== void 0, "expected a closing run size");
+      if ((opener._close || closer._open) && closer._size % 3 && (opener._size + closer._size) % 3 === 0) continue;
+      use = opener.end.offset - opener.start.offset > 1 && closer.end.offset - closer.start.offset > 1 ? 2 : 1;
       const start2 = { ...events[open][1].end };
       const end = { ...events[index2][1].start };
       movePoint2(start2, -use);
@@ -13313,6 +13380,7 @@ function tokenizeAttention2(effects, ok$1) {
       return inside;
     }
     const token = effects.exit("attentionSequence");
+    token._size = token.end.offset - token.start.offset;
     const next = isCodeHighSurrogate(code2) ? tryGetGenuineNextCode(code2, now(), sliceSerialize) : code2;
     const after = classifyCharacter2(next);
     ok(attentionMarkers2, "expected `attentionMarkers` to be populated");
@@ -14619,741 +14687,38 @@ function spaceThenNonSpace(effects, ok3, nok) {
     return code2 === null ? nok(code2) : ok3(code2);
   }
 }
-var ee = Object.defineProperty;
-var te = Object.defineProperties;
-var re = Object.getOwnPropertyDescriptors;
-var un = Object.getOwnPropertySymbols;
-var ie = Object.prototype.hasOwnProperty;
-var oe = Object.prototype.propertyIsEnumerable;
-var dn = (n, e, t) => e in n ? ee(n, e, { enumerable: true, configurable: true, writable: true, value: t }) : n[e] = t;
-var E = (n, e) => {
-  for (var t in e || (e = {})) ie.call(e, t) && dn(n, t, e[t]);
-  if (un) for (var t of un(e)) oe.call(e, t) && dn(n, t, e[t]);
-  return n;
-};
-var A = (n, e) => te(n, re(e));
-var f = { PROSE: 0, FENCE_MARKER: 1, FENCE_INFO: 2, FENCE_BODY: 3, CODE_SPAN: 4, CODE_SPAN_OPEN: 5 };
-var se = /^(`{3,}|~{3,})(.*)$/;
-var le = (n) => n !== void 0 && n >= "0" && n <= "9";
-var ae = (n, e) => {
-  let t = e;
-  if (n[t] === "-" || n[t] === "*" || n[t] === "+") t += 1;
-  else {
-    for (; le(n[t]) && t - e < 9; ) t += 1;
-    if (t === e || n[t] !== "." && n[t] !== ")") return -1;
-    t += 1;
-  }
-  return n[t] === " " ? t + 1 : -1;
-};
-var $ = (n, e, t) => {
-  let r = 0, i = e, o = false, s = e;
-  for (; ; ) {
-    for (; s < t && n[s] === " "; ) s += 1;
-    if (n[s] === ">") {
-      r += 1, s += n[s + 1] === " " ? 2 : 1, i = s, o = false;
-      continue;
-    }
-    let l = s < t ? ae(n, s) : -1;
-    if (l === -1) return { contentStart: s, listIndent: o ? s - i : 0, quoteDepth: r };
-    s = l, o = true;
-  }
-};
-var ce = (n, e, t, r) => {
-  let i = e;
-  for (let o = 0; o < r; o += 1) {
-    for (; i < t && n[i] === " "; ) i += 1;
-    if (n[i] !== ">") return -1;
-    i += 1, n[i] === " " && (i += 1);
-  }
-  return i;
-};
-var ue = (n, e, t, r, i) => {
-  let o = e + r;
-  n.fill(f.FENCE_MARKER, o, o + i), n.fill(f.FENCE_INFO, o + i, Math.min(t + 1, n.length));
-};
-var de = (n, e, t, r) => {
-  let i = e;
-  for (; i < t && n[i] === " "; ) i += 1;
-  let o = 0;
-  for (; i < t && n[i] === r.char; ) i += 1, o += 1;
-  if (o < r.length) return false;
-  for (; i < t; ) {
-    if (n[i] !== " " && n[i] !== "	" && n[i] !== "\r") return false;
-    i += 1;
-  }
-  return true;
-};
-var fe = (n, e, t, r) => {
-  let i = r > t && n[r - 1] === "\r" ? r - 1 : r, o = $(n, t, i), s = n.slice(o.contentStart, i).match(se);
-  if (!s) return null;
-  let [, l, a] = s, c = l[0];
-  return c === "`" && a.includes("`") ? null : (ue(e, t, r, o.contentStart - t, l.length), { char: c, length: l.length, listIndent: o.listIndent, quoteDepth: o.quoteDepth });
-};
-var me = (n, e, t, r) => {
-  let i = ce(n, e, t, r.quoteDepth);
-  if (i === -1 || r.listIndent === 0) return i;
-  let o = i;
-  for (; o < t && n[o] === " "; ) o += 1;
-  return o === t || n[o] === "\r" && o + 1 === t || o - i >= r.listIndent ? i : -1;
-};
-var he = (n, e) => {
-  let t = n.length, r = null, i = 0;
-  for (; i < t; ) {
-    let o = n.indexOf(`
-`, i);
-    o === -1 && (o = t);
-    let s = r ? me(n, i, o, r) : -1;
-    r && s === -1 && (r = null), r ? de(n, s, o, r) ? (e.fill(f.FENCE_MARKER, i, o), r = null) : e.fill(f.FENCE_BODY, i, Math.min(o + 1, t)) : r = fe(n, e, i, o), i = o + 1;
-  }
-  return r;
-};
-var fn = (n, e) => {
-  let t = e + 1;
-  for (; t < n.length && n[t] === "`"; ) t += 1;
-  return t;
-};
-var ge = (n, e) => {
-  let t = e + 1;
-  for (; t < n.length && (n[t] === " " || n[t] === "	" || n[t] === "\r"); ) t += 1;
-  return t < n.length && n[t] === `
-`;
-};
-var pe = (n, e, t) => {
-  let r = t;
-  for (; ; ) {
-    let i = n.indexOf("`", r);
-    if (i === -1) return -1;
-    let o = i > r && e[i - 1] === f.PROSE && I(n, i);
-    if (e[i] === f.PROSE && !o) return i;
-    r = i + 1;
-  }
-};
-var be = (n, e) => {
-  let t = n.length, r = -1, i = 0, o = 0;
-  for (; o < t; ) {
-    if (r < 0) {
-      if (o = pe(n, e, o), o === -1) break;
-      let l = fn(n, o);
-      r = o, i = l - o, o = l;
-      continue;
-    }
-    if (e[o] !== f.PROSE) {
-      e.fill(f.CODE_SPAN_OPEN, r, o), r = -1, o += 1;
-      continue;
-    }
-    if (n[o] === `
-` && ge(n, o)) {
-      r = -1, o += 1;
-      continue;
-    }
-    if (n[o] !== "`") {
-      o += 1;
-      continue;
-    }
-    let s = fn(n, o);
-    s - o === i && (e.fill(f.CODE_SPAN, r, s), r = -1), o = s;
-  }
-  return r >= 0 ? (e.fill(f.CODE_SPAN_OPEN, r, t), { start: r, runLength: i }) : null;
-};
-var ke = (n) => {
-  let e = new Uint8Array(n.length), t = he(n, e), r = be(n, e);
-  return { text: n, regions: e, openFence: t, openSpan: r, mathMask: null, mathMaskWithoutDollar: null, linkUrlMask: null, htmlTagMask: null, autolinkMask: null };
-};
-var Y = null;
-var W = null;
-var h = (n) => {
-  if (W !== null && n === Y) return W;
-  let e = ke(n);
-  return Y = n, W = e, e;
-};
-var hn = () => {
-  Y = null, W = null;
-};
-var gn = (n, e) => e >= n.regions.length ? n.openFence !== null || n.openSpan !== null : e < 0 ? false : n.regions[e] !== f.PROSE;
-var L = (n, e) => {
-  if (e >= n.regions.length) return n.openFence !== null;
-  if (e < 0) return false;
-  let t = n.regions[e];
-  return t === f.FENCE_MARKER || t === f.FENCE_INFO || t === f.FENCE_BODY;
-};
-var w = (n, e) => n.regions[e] === f.CODE_SPAN;
+var oe = Object.defineProperty;
+var le = Object.defineProperties;
+var ae = Object.getOwnPropertyDescriptors;
+var fn = Object.getOwnPropertySymbols;
+var ce = Object.prototype.hasOwnProperty;
+var ue = Object.prototype.propertyIsEnumerable;
+var mn = (n, e, t) => e in n ? oe(n, e, { enumerable: true, configurable: true, writable: true, value: t }) : n[e] = t;
 var I = (n, e) => {
-  let t = 0;
-  for (let r = e - 1; r >= 0 && n[r] === "\\"; r -= 1) t += 1;
-  return t % 2 === 1;
-};
-var pn = (n, e) => {
-  let t = h(n), r = e + e, i = 0;
-  for (let o = n.indexOf(r); o !== -1; o = n.indexOf(r, o)) {
-    t.regions[o] === f.PROSE && true ? (i += 1, o += 2) : o += 1;
-  }
-  return i;
-};
-var K = new Uint8Array(0);
-var Ee = (n) => n === "inlineLatex" || n === "blockLatex";
-var Ae = (n, e) => e === "[" && n === "none" ? "blockLatex" : e === "]" && n === "blockLatex" ? "none" : e === "(" && n === "none" ? "inlineLatex" : e === ")" && n === "inlineLatex" ? "none" : null;
-var Ie = (n, e) => e ? n === "blockDollar" ? "none" : "blockDollar" : n === "blockDollar" ? n : n === "inlineDollar" ? "none" : "inlineDollar";
-var Me = (n) => n.includes("$") || n.includes("\\(") || n.includes("\\[");
-var Oe = (n, e, t, r) => {
-  let i = n[e + 1];
-  if (n[e] === "\\") {
-    if (i === "$") return { context: t, length: 2 };
-    let o = Ae(t, i);
-    return o === null ? null : { context: o, length: 2 };
-  }
-  if (n[e] === "$" && !Ee(t)) {
-    let o = i === "$";
-    return o || r ? { context: Ie(t, o), length: o ? 2 : 1 } : null;
-  }
-  return null;
-};
-var Se = (n, e) => {
-  let { text: t, regions: r } = n, i = t.length, o = new Uint8Array(i), s = "none", l = 0;
-  for (; l < i; ) {
-    o[l] = s === "none" ? 0 : 1;
-    let a = r[l] === f.PROSE ? Oe(t, l, s, e) : null;
-    if (a === null) {
-      l += 1;
-      continue;
-    }
-    s = a.context, a.length === 2 && (o[l + 1] = s === "none" ? 0 : 1), l += a.length;
-  }
-  return o;
-};
-var C = (n, e, t = true) => {
-  if (e < 0 || e >= n.text.length) return false;
-  let r = t ? "mathMask" : "mathMaskWithoutDollar", i = n[r];
-  return i === null && (i = Me(n.text) ? Se(n, t) : K, n[r] = i), i[e] === 1;
-};
-var Re = (n, e, t, r) => {
-  let { text: i, regions: o } = n, s = new Uint8Array(t - e), l = 0;
-  for (let c = t - 1; c >= e; c -= 1) i[c] === ")" && o[c] === f.PROSE && (l = 1), s[c - e] = l;
-  let a = false;
-  for (let c = e; c < t; c += 1) a && s[c - e] === 1 && (r[c] = 1), o[c] === f.PROSE && (i[c] === ")" ? a = false : i[c] === "(" && (a = c > 0 && i[c - 1] === "]"));
-};
-var Ce = (n) => {
-  let { text: e } = n, t = e.length, r = new Uint8Array(t), i = 0;
-  for (; i < t; ) {
-    let o = e.indexOf(`
-`, i);
-    o === -1 && (o = t), Re(n, i, o, r), i = o + 1;
-  }
-  return r;
-};
-var H = (n, e) => e < 0 || e >= n.text.length ? false : (n.linkUrlMask === null && (n.linkUrlMask = n.text.includes("](") ? Ce(n) : K), n.linkUrlMask[e] === 1);
-var Te = (n) => {
-  let { text: e, regions: t } = n, r = e.length, i = new Uint8Array(r), o = false;
-  for (let s = 0; s < r; s += 1) {
-    if (e[s] === `
-`) {
-      o = false;
-      continue;
-    }
-    if (i[s] = o ? 1 : 0, t[s] === f.PROSE) {
-      if (e[s] === ">") o = false;
-      else if (e[s] === "<") {
-        let l = e[s + 1];
-        o = l !== void 0 && (l >= "a" && l <= "z" || l >= "A" && l <= "Z" || l === "/");
-      }
-    }
-  }
-  return i;
-};
-var B = (n, e) => e < 0 || e >= n.text.length ? false : (n.htmlTagMask === null && (n.htmlTagMask = n.text.includes("<") ? Te(n) : K), n.htmlTagMask[e] === 1);
-var Pe = /https?:\/\/|www\./gi;
-var Le = /:\/\/|www\./i;
-var mn = /[\s<]|\][([]/g;
-var De = `!"')*,.:;?_~]`;
-var ye = ` 	
-\r(*_[]~`;
-var bn = /[\s\p{P}\p{S}]/u;
-var Q = (n) => n !== void 0 && (n >= "a" && n <= "z" || n >= "A" && n <= "Z");
-var _e = (n) => Q(n) || n >= "0" && n <= "9" || n === "-" || n === "." || n === "_" || !bn.test(n);
-var Ne = (n, e, t) => {
-  let r = n[e - 1], i = n[e + t.length];
-  if (i === void 0) return false;
-  if (t.length !== 4) return !Q(r) && i > " " && i !== "" && !bn.test(i);
-  if (r === void 0 || ye.includes(r)) return true;
-  let o = e;
-  for (; o > 0 && (n[o - 1] === ">" || n[o - 1] === " "); ) o -= 1;
-  return r === ">" && (o === 0 || n[o - 1] === `
-`);
-};
-var we = (n, e, t) => {
-  let r = t;
-  for (; r > e; ) {
-    if (n[r - 1] === ";") {
-      let i = r - 2;
-      for (; i >= e && Q(n[i]); ) i -= 1;
-      if (i < r - 2 && i >= e && n[i] === "&") {
-        r = i;
-        continue;
-      }
-    }
-    if (!De.includes(n[r - 1])) break;
-    r -= 1;
-  }
-  return r;
-};
-var He = (n, e, t) => {
-  var s, l;
-  let r = e;
-  for (; r < n.length && _e(n[r]); ) r += 1;
-  r > t.end && (mn.lastIndex = r, t.end = (l = (s = mn.exec(n)) == null ? void 0 : s.index) != null ? l : n.length, t.trimmedEnd = we(n, e, t.end));
-  let i = Math.max(e, t.trimmedEnd), o = 0;
-  for (let a = Math.min(r, i) - 1; a >= e; a -= 1) {
-    if (n[a] === "_") return { end: -1, skipTo: a + 1 };
-    if (n[a] === "." && ++o === 2) break;
-  }
-  return { end: i, skipTo: i };
-};
-var $e = (n) => {
-  let { text: e, regions: t } = n, r = new Uint8Array(e.length), i = Pe, o = { end: -1, trimmedEnd: -1 };
-  i.lastIndex = 0;
-  for (let s = i.exec(e); s !== null; ) {
-    let l = s.index, a = s[0];
-    if ((t[l] === f.PROSE || t[l] === f.CODE_SPAN_OPEN) && Ne(e, l, a) && !B(n, l) && !H(n, l)) {
-      let u = a.length === 4 ? l : l + a.length, { end: d, skipTo: g } = He(e, u, o);
-      d !== -1 && r.fill(1, l, d), i.lastIndex = Math.max(i.lastIndex, g);
-    }
-    s = i.exec(e);
-  }
-  return r;
-};
-var kn = (n, e) => e < 0 || e >= n.text.length ? false : (n.autolinkMask === null && (n.autolinkMask = Le.test(n.text) ? $e(n) : K), n.autolinkMask[e] === 1);
-var M = (n, e) => gn(h(n), e);
-var Be = /^(\s*(?:[-*+]|\d+[.)]) +)>(=?\s*[$]?\d)/gm;
-var En = (n) => !n || typeof n != "string" || !n.includes(">") ? n : n.replace(Be, (e, t, r, i) => M(n, i) ? e : `${t}\\>${r}`);
-var An = /^#{1,6}(?:[ \t]|$)/;
-var In = /^(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/;
-var Ue = /^(?:=+|-+)[ \t]*$/;
-var Fe = /^(?:[*+-]|\d{1,9}[.)])$/;
-var xe = /^-{1,2}\u200B$/;
-var Mn = (n) => n.listIndent > 0 || n.quoteDepth > 0 ? "contained" : "top";
-var We = (n, e, t, r) => Fe.test(n) && (e === "none" || e === "contained" && t.quoteDepth === 0 && t.contentStart === r);
-var y = (n) => {
-  let { text: e } = n, t = 0, r = 0, i = false, o = "none";
-  for (let s = 0; s <= e.length; ) {
-    let l = e.indexOf(`
-`, s);
-    l === -1 && (l = e.length);
-    let a = l + 1, c = $(e, s, l), u = e.slice(c.contentStart, l).trim();
-    if (l === e.length && u === "") break;
-    u === "" || L(n, c.contentStart) || In.test(e.slice(s, l).trim()) || In.test(u) || Ue.test(u) && !i || l < e.length && We(u, o, c, s) ? (t = a, i = false, o = "none") : i || c.listIndent > 0 || c.quoteDepth > r || xe.test(u) || An.test(u) || u.startsWith("|") ? (t = c.contentStart, i = An.test(u) || u.startsWith("|"), o = i ? "none" : Mn(c)) : o === "none" && (o = Mn(c)), r = c.quoteDepth, s = a;
-  }
-  return Math.min(t, e.length);
-};
-var G = /^[\s_~*`]*$/;
-var Ke = /\s/;
-var _ = (n) => Ke.test(n);
-var v = (n, e) => {
-  let t = h(n), r = 1;
-  for (let i = e - 1; i >= 0; i -= 1) if (!w(t, i)) {
-    if (n[i] === "]") r += 1;
-    else if (n[i] === "[" && (r -= 1, r === 0)) return i;
-  }
-  return -1;
-};
-var Z = (n, e) => C(h(n), e);
-var Cn = ["*", "_", "~"];
-var Tn = (n, e) => {
-  if (e <= 0) return "";
-  let t = n.charCodeAt(e - 1);
-  return t >= 56320 && t <= 57343 && e >= 2 ? n.slice(e - 2, e) : n[e - 1];
-};
-var Pn = (n, e) => {
-  var t;
-  return e < n.length ? String.fromCodePoint((t = n.codePointAt(e)) != null ? t : 0) : "";
-};
-var U = (n) => n === "" || _(n);
-var Xe = /[\p{P}\p{S}]/u;
-var D = (n) => n !== "" && Xe.test(n);
-var Ln = (n) => {
-  let { marker: e, nextChar: t, prevChar: r } = n, i = (a) => e !== "~" && Cn.includes(a), o = i(t) || !(U(t) || D(t) && !U(r) && !D(r)), s = i(r) || !(U(r) || D(r) && !U(t) && !D(t));
-  if (e === "_") {
-    n.canClose = s && (!o || D(t)), n.canOpen = o && (!s || D(r));
-    return;
-  }
-  let l = e === "~" && n.length > 2;
-  n.canClose = s && !l, n.canOpen = o && !l;
-};
-var Dn = (n, e, t, r, i, o) => {
-  let s = { canClose: false, canOpen: false, closesPartially: false, count: t, index: e, length: t, marker: n, nextChar: i, pairsClosed: 0, pairsOpened: 0, prevChar: r, scope: o };
-  return Ln(s), s;
-};
-var ze = (n, e) => {
-  let { text: t } = n, r = t.length;
-  for (; r > 0 && C(n, r - 1, e); ) r -= 1;
-  return r < t.length && t[r - 1] === "$" && t[r] !== "$" ? r : t.length;
-};
-var yn = (n, e, t, r) => (n.regions[e] === f.PROSE || n.regions[e] === f.CODE_SPAN_OPEN) && !(e < t && C(n, e, r)) && !H(n, e) && !B(n, e) && !kn(n, e);
-var je = (n, e, t, r) => {
-  let { text: i } = n, o = [], s = [], l = -1;
-  for (let a = e; a < i.length; a += 1) {
-    let c = i[a];
-    if (c !== "[" && c !== "]" || I(i, a) || !yn(n, a, t, r)) continue;
-    if (c === "[") {
-      s.push(a);
-      continue;
-    }
-    let u = s.pop();
-    u !== void 0 && u > l && i[a + 1] === "(" && H(n, a + 2) && (o.push({ end: a, start: u }), (i[u - 1] !== "!" || I(i, u - 1)) && (l = u));
-  }
-  return o;
-};
-var Ye = (n, e, t, r) => {
-  var o, s;
-  for (; t.at < n.length && n[t.at].start < e; ) r.push(n[t.at]), t.at += 1;
-  let i = r.length;
-  for (; i > 0 && r[i - 1].end <= e; ) i -= 1;
-  if (i < r.length) {
-    let l = 0;
-    for (let a = 0; a < i; a += 1) r[a].end > e && (r[l] = r[a], l += 1);
-    r.length = l;
-  }
-  return (s = (o = r.at(-1)) == null ? void 0 : o.start) != null ? s : -1;
-};
-var _n = (n, e, t) => {
-  let { text: r } = n, i = [], o = ze(n, t), s = je(n, e, o, t).sort((u, d) => u.start - d.start || d.end - u.end), l = { at: 0 }, a = [], c = (u, d) => r[u] === d && yn(n, u, o, t);
-  for (let u = e; u < r.length; u += 1) {
-    let d = r[u];
-    if (!(Cn.includes(d) && c(u, d))) continue;
-    let g = u + 1;
-    for (; g < r.length && c(g, d); ) g += 1;
-    let b = I(r, u), R = b ? u + 1 : u;
-    g > R && i.push(Dn(d, R, g - R, b ? d : Tn(r, u), Pn(r, g), Ye(s, R, l, a))), u = g - 1;
-  }
-  return i;
-};
-var Qe = (n, e) => (e.canOpen || n.canClose) && (n.count + e.count) % 3 === 0 && !(n.count % 3 === 0 && e.count % 3 === 0);
-var Ze = (n, e) => n.marker !== e.marker ? false : e.marker === "~" ? n.count === e.count : !Qe(n, e);
-var Ve = 14;
-var Je = (n) => n.marker === "~" ? 12 + n.count - 1 : (n.marker === "_" ? 6 : 0) + (n.canOpen ? 3 : 0) + n.count % 3;
-var V = (n) => Array.from({ length: Ve }, () => n);
-var nt = (n) => n === "~" ? [12, 14] : n === "_" ? [6, 12] : [0, 6];
-var et = (n, e, t) => {
-  let [r, i] = nt(e.marker);
-  for (let o = r; o < i; o += 1) n[o] > t && (n[o] = t);
-};
-var Nn = (n, e) => {
-  for (let t = 0; t < n.length; t += 1) n[t] > e && (n[t] = e);
-};
-var tt = (n, e, t, r, i) => {
-  for (; r.count > 0; ) {
-    let o = Je(r), s = n.length - 1, l = Math.max(e, t[o]);
-    for (; s >= l && !Ze(n[s], r); ) s -= 1;
-    if (s < l) {
-      t[o] = n.length;
-      return;
-    }
-    let a = n[s], c = 1;
-    r.marker === "~" ? c = r.count : a.count >= 2 && r.count >= 2 && (c = 2), a.count -= c, r.count -= c, a.pairsOpened += 1, r.pairsClosed += 1, r.closesPartially = a.count > 0, i.push({ closer: r, opener: a, used: c }), a.count > 0 ? (et(t, a, s), n.length = s + 1) : n.length = s, Nn(t, n.length);
-  }
-};
-var rt = (n, e, t) => {
-  var s, l, a, c;
-  let r = [], i = [], o = [V(0)];
-  for (let u of n) {
-    if (!e(u)) {
-      for (let d = 0; d < u.pairsClosed; d += 1) r.length = (s = i.pop()) != null ? s : 0, o.pop(), Nn((l = o.at(-1)) != null ? l : [], r.length);
-      for (let d = 0; d < u.pairsOpened; d += 1) i.push(r.length), o.push(V(r.length));
-      continue;
-    }
-    u.canClose && tt(r, (a = i.at(-1)) != null ? a : 0, (c = o.at(-1)) != null ? c : V(0), u, t), u.canOpen && u.count > 0 && r.push(u);
-  }
-  return r;
-};
-var q = (n) => n.marker === "~";
-var Sn = (n) => n.marker !== "~";
-var it = (n) => {
-  let e = n.find((t) => !q(t) || t.length <= 2);
-  return e && q(e) ? [q, Sn] : [Sn, q];
-};
-var wn = (n) => {
-  let e = /* @__PURE__ */ new Map();
-  for (let o of n) {
-    let s = e.get(o.scope);
-    s ? s.push(o) : e.set(o.scope, [o]);
-  }
-  let t = [], r = it(n), i = [];
-  for (let [o, s] of e) {
-    let l = r.flatMap((a) => rt(s, a, t));
-    o === -1 && (i = l);
-  }
-  return { literal: n.reduce((o, s) => o + s.count, 0), open: i.sort((o, s) => s.index - o.index), pairs: t, runs: n };
-};
-var X = (n, e) => {
-  let t = h(n);
-  return wn(_n(t, y(t), e));
-};
-var Hn = (n, e, t) => {
-  let r = h(n), i = y(r);
-  return { inlineMath: t, insertAt: e, runs: _n(r, i, t), slow: i > e || e > 0 && (B(r, e - 1) || C(r, e - 1, t) || L(r, e - 1)), text: n };
-};
-var ot = (n, e) => n.text.slice(0, n.insertAt) + e + n.text.slice(n.insertAt);
-var z = (n, e) => {
-  if (n.slow) return X(ot(n, e), n.inlineMath);
-  let { insertAt: t, text: r } = n, i = n.runs.map((c) => A(E({}, c), { closesPartially: false, count: c.length, pairsClosed: 0, pairsOpened: 0 })), o = Pn(r, t), s = (c) => c < e.length ? e[c] : o, l = 0, a = i.at(-1);
-  if (a && a.scope === -1 && a.index + a.length === t) {
-    for (; e[l] === a.marker; ) l += 1;
-    a.length += l, a.count = a.length, a.nextChar = s(l), Ln(a);
-  }
-  for (; l < e.length; ) {
-    let c = l + 1;
-    for (; e[c] === e[l]; ) c += 1;
-    i.push(Dn(e[l], t + l, c - l, l === 0 ? Tn(r, t) : e[l - 1], s(c), -1)), l = c;
-  }
-  return wn(i);
-};
-var Rn = (n) => n.opener.marker === "~" ? "~" : n.opener.marker + n.used;
-var st = (n) => {
-  var i, o;
-  let e = [...n].sort((s, l) => s.opener.index - l.opener.index || l.closer.index - s.closer.index), t = /* @__PURE__ */ new Map(), r = [];
-  for (let s of e) {
-    for (; ((o = (i = r.at(-1)) == null ? void 0 : i.closer.index) != null ? o : Number.POSITIVE_INFINITY) < s.closer.index; ) r.pop();
-    let l = r.at(-1);
-    t.set(s, l && l.opener.index === s.opener.index ? t.get(l) : l), ((l == null ? void 0 : l.opener.index) !== s.opener.index || l.closer !== s.closer) && r.push(s);
-  }
-  return t;
-};
-var lt = (n) => D(n.opener.prevChar) && !U(n.opener.nextChar) && !D(n.opener.nextChar);
-var at = (n, e) => {
-  let t = (i) => i.closer.index + i.closer.length > e, r = st(n.pairs);
-  return n.pairs.some((i) => {
-    let o = r.get(i);
-    return o !== void 0 && Rn(o) === Rn(i) && (t(i) || t(o) && !lt(i));
-  });
-};
-var ct = /[^\s*_~]/;
-var ut = (n) => {
-  let e = n.text.lastIndexOf(`
-`, n.insertAt - 1) + 1, { contentStart: t } = $(n.text, e, n.insertAt);
-  return !ct.test(n.text.slice(t, n.insertAt));
-};
-var $n = (n, e, t, r, i) => {
-  if (ut(t)) return;
-  let o = z(t, r);
-  if (o.literal > e - r.length) return;
-  let s = new Map(n.runs.map((a) => [a.index, a.count]));
-  return o.runs.every((a) => {
-    var c;
-    return i.has(a.index) || a.index + a.length > t.insertAt ? a.count === 0 : a.count === ((c = s.get(a.index)) != null ? c : 0);
-  }) && !at(o, t.insertAt) ? o.literal : void 0;
-};
-var N = (n) => {
-  let e = h(n);
-  if (e.openFence) return n;
-  let t = e.openSpan;
-  if (!t || t.start < y(e)) return n;
-  let r = n.length;
-  for (; r > 0 && _(n[r - 1]); ) r -= 1;
-  let i = n.slice(t.start + t.runLength, r);
-  if (!i || G.test(i)) return n;
-  let o = 0, s = r - 1;
-  for (; s >= 0 && n[s] === "`"; ) o += 1, s -= 1;
-  if (o >= t.runLength) return n;
-  let l = r - o, a = n.lastIndexOf(`
-`, l - 1) + 1, u = o > 0 && t.runLength >= 3 && n.slice(a, l).trim() === "" ? ` ${"`".repeat(t.runLength)}` : "`".repeat(t.runLength - o);
-  return n.slice(0, r) + u + n.slice(r);
-};
-var dt = (n) => n.marker === "~" ? "strikethrough" : n.count >= 3 ? "boldItalic" : n.count === 2 && n.marker === "*" ? "bold" : "italic";
-var ft = (n) => {
-  let e = n.length;
-  for (; e > 0 && _(n[e - 1]); ) e -= 1;
-  return n[e - 1] === "\\" && !I(n, e - 1) ? e - 1 : e;
-};
-var mt = (n, e, t) => t === "" ? n : n.slice(0, e) + t + n.slice(e);
-var Bn = (n, e, t) => {
-  let r = e - 1;
-  for (; r >= 0 && G.test(n[r]); ) r -= 1;
-  let i = /* @__PURE__ */ new Map();
-  for (let s = 1; s < t.runs.length; s += 1) i.set(t.runs[s].index, t.runs[s - 1]);
-  let o = /* @__PURE__ */ new Map();
-  for (let s of t.pairs) o.has(s.closer.index) || o.set(s.closer.index, s.opener);
-  return { firstClosedBy: o, lastContent: r, previousRun: i };
-};
-var ht = /^[A-Za-z0-9]$/;
-var gt = /^[\p{L}\p{N}]/u;
-var J = (n) => ht.test(n);
-var pt = (n, e, t) => {
-  var o, s;
-  if (!(e.marker === "*" && J((o = n[e.index - 1]) != null ? o : "") && gt.test(n.slice(e.index + e.length, e.index + e.length + 2)))) return false;
-  let r = t.previousRun.get(e.index);
-  if (!((r == null ? void 0 : r.marker) === "*" && [...n.slice(r.index + r.length, e.index)].every(J))) return true;
-  let i = t.firstClosedBy.get(r.index);
-  return i !== void 0 && J((s = n[i.index - 1]) != null ? s : "");
-};
-var bt = /^[,;]/;
-var kt = (n, e) => {
-  var t, r;
-  return _((t = n[e.index - 1]) != null ? t : " ") && bt.test((r = n[e.index + e.length]) != null ? r : "");
-};
-var Et = (n, e) => n[e.index - 1] === e.marker && I(n, e.index - 1);
-var Un = /\S/g;
-var At = (n, e) => {
-  let t = n.indexOf(`
-`, e.index + e.length);
-  return t === -1 ? false : (Un.lastIndex = t, Un.test(n));
-};
-var It = (n, e, t) => e.index + e.length > t.lastContent || e.marker === "~" && e.count === 1 || e.marker === "_" && e.length >= 4 || pt(n, e, t) || kt(n, e) || Et(n, e);
-var Mt = 4;
-var Wn = 16;
-var Ot = 25e4;
-var Kn = (n, e) => (n.remaining -= e.base.runs.length + 1, n.remaining >= 0);
-var St = (n, e, t, r, i) => {
-  let o = new Set(r), s;
-  for (let l of i) {
-    if (!Kn(e, n)) return;
-    let a = $n(n.match, n.literal, n.base, t.closers + l, o);
-    a !== void 0 && (!s || a < s.literal) && (s = { closers: t.closers + l, literal: a, targets: r });
-  }
-  return s;
-};
-var Rt = (n, e) => {
-  let [t] = n, r = t.marker.repeat(t.count - e), i = true;
-  for (let o of n.slice(1)) r += o.marker.repeat(o.count), i && (i = o.marker === t.marker);
-  if (!(r.length > Wn)) return i ? Array.from({ length: r.length + e + 2 }, (o, s) => t.marker.repeat(s + 1)) : Array.from({ length: e + 1 }, (o, s) => t.marker.repeat(s) + r);
-};
-var Ct = (n) => {
-  var r;
-  let e = /* @__PURE__ */ new Map();
-  for (let i of n) {
-    let o = i.marker + i.count;
-    e.set(o, [...(r = e.get(o)) != null ? r : [], i]);
-  }
-  if (e.size > 1 && e.size < n.length) return;
-  let t = /* @__PURE__ */ new Set();
-  for (let i of e.values()) {
-    if (i.length > 1 && (i[0].count === 1 || i[0].marker === "~")) return;
-    i.length % 2 === 1 && t.add(i.reduce((o, s) => s.index > o.index ? s : o));
-  }
-  return n.filter((i) => t.has(i));
-};
-var Fn = (n, e, t, r) => {
-  var R;
-  let { flags: i, gates: o, text: s, trailing: l } = n, a = [];
-  for (let m of t) if (!(m.length > Wn || !i[dt(m)]) && !It(s, m, o) && (a.push(m), a.length > Mt)) return e;
-  let c = (R = Ct(a)) == null ? void 0 : R.filter((m) => !At(s, m));
-  if (c === void 0) return e;
-  let u = (m, p) => {
-    let [O] = p, k = [...m.targets, ...p.map((ne) => ne.index)], Jn = m.closers === "" && (l == null ? void 0 : l.marker) === O.marker ? Math.min(l.count, O.count - 1) : 0, cn = Rt(p, Jn);
-    if (!cn) return false;
-    let x = St(n, r, m, k, cn);
-    if (!(x === void 0 && r.remaining < 0)) return x && Object.assign(m, x), x !== void 0;
-  }, d = (m) => {
-    let p = A(E({}, e), { targets: [...e.targets] });
-    for (let O = 0; O < m.length; O += 1) {
-      if (O < m.length - 1) {
-        let k = u(p, m.slice(O));
-        if (k === void 0) return;
-        if (k) break;
-      }
-      if (u(p, [m[O]]) === void 0) return;
-    }
-    return p;
-  }, g = [[]];
-  for (let m of c) g.push(...g.map((p) => [...p, m]));
-  g.reverse();
-  let b = e;
-  for (let m of g) if (m.length > 0) {
-    let p = d(m);
-    if (!p) return;
-    p.literal < b.literal && (b = p);
-  }
-  return b;
-};
-var xn = (n, e, t, r = []) => {
-  let i = Fn(n, { closers: "", literal: n.literal, targets: r }, e, t);
-  for (; i && i.closers !== ""; ) {
-    if (!Kn(t, n)) return;
-    let o = z(n.base, i.closers).open.filter((l) => l.index < n.insertAt), s = Fn(n, i, o, t);
-    if (!s || s.closers === i.closers) {
-      i = s;
-      break;
-    }
-    i = s;
-  }
-  return i;
-};
-var nn = (n, e) => {
-  let t = ft(n), r = X(n, e.inlineMath), i = r.runs.at(-1), o = i && i.index + i.length === t ? i : void 0, s = { base: Hn(n, t, e.inlineMath), flags: e, gates: Bn(n, t, r), insertAt: t, literal: r.literal, match: r, text: n, trailing: o }, l = { remaining: Ot }, a = xn(s, r.open, l);
-  if (o && o.count < o.length) {
-    let c = X(n.slice(0, o.index), e.inlineMath), u = A(E({}, o), { count: o.length }), d = o.count > 0 || o.closesPartially, g = A(E({}, c), { runs: [...c.runs, u] }), b = xn(A(E({}, s), { gates: Bn(n, t, g), literal: c.literal + u.count, match: g, trailing: u }), c.open, l, d ? [] : [o.index]);
-    if (!b) return n;
-    let R = new Set(b.targets), m = z(s.base, b.closers), p = new Map(r.runs.map((k) => [k.index, k.count])), O = m.runs.every((k) => k.index >= o.index || R.has(k.index) || k.count === p.get(k.index));
-    a && b.literal < a.literal && O && (a = b);
-  }
-  return a ? mt(n, t, a.closers) : n;
-};
-var j = (n, e) => {
-  if (!(e.inlineCode && h(n).openSpan)) return nn(n, e);
-  let t = N(n);
-  if (t !== n) {
-    let i = nn(t, e);
-    return i === t ? n : i;
-  }
-  let r = nn(n, e);
-  return N(r) === r ? r : n;
-};
-var Tt = /<[a-zA-Z/][^>]*$/;
-var Pt = /[a-zA-Z/]/;
-var Lt = (n) => n.includes("$") || n.includes("\\(") || n.includes("\\[");
-var Dt = (n, e) => {
-  let t = n[e + 1];
-  return t !== void 0 && Pt.test(t);
-};
-var Gn = (n) => {
-  let e = n.match(Tt);
-  if (!e || e.index === void 0) return n;
-  let t = Lt(n);
-  for (let r = e.index; r < n.length; r += 1) if (!(n[r] !== "<" || !Dt(n, r)) && !M(n, r) && !(t && Z(n, r))) return n.substring(0, r).trimEnd();
+  for (var t in e || (e = {})) ce.call(e, t) && mn(n, t, e[t]);
+  if (fn) for (var t of fn(e)) ue.call(e, t) && mn(n, t, e[t]);
   return n;
 };
-var yt = (n) => pn(n, "$");
-var _t = (n) => {
-  let e = h(n), t = 0;
-  for (let r = 0; r < n.length; r += 1) {
-    if (n[r] === "\\") {
-      r += 1;
-      continue;
-    }
-    e.regions[r] === f.PROSE && n[r] === "$" && (r + 1 < n.length && n[r + 1] === "$" ? r += 1 : t += 1);
-  }
-  return t;
-};
-var Nt = (n) => {
-  if (n.endsWith("$") && !n.endsWith("$$")) return `${n}$`;
-  let e = n.indexOf("$$");
-  return e !== -1 && n.indexOf(`
-`, e) !== -1 && !n.endsWith(`
-`) ? `${n}
-$$` : `${n}$$`;
-};
-var en = (n) => yt(n) % 2 === 0 ? n : Nt(n);
-var tn = (n) => _t(n) % 2 === 1 ? `${n}$` : n;
-var T = "streamdown:incomplete-image";
-var wt = 2048;
-var F = -1;
-var on = -2;
-var Xn = (n) => n === " " || n === "	" || n === `
+var E = (n, e) => le(n, ae(e));
+var hn = (n) => n === " " || n === "	" || n === `
 ` || n === "\r";
-var rn = (n, e, t) => {
+var V = (n, e, t) => {
   let r = e;
-  for (; r < t && Xn(n[r]); ) r += 1;
+  for (; r < t && hn(n[r]); ) r += 1;
   return r;
 };
-var Ht = (n, e, t) => {
+var de = (n, e, t) => {
   let r = e + 1;
   for (; r < t && n[r] !== ">"; ) {
     if (n[r] === `
-` || n[r] === "<") return on;
+` || n[r] === "<") return -2;
     r += n[r] === "\\" ? 2 : 1;
   }
-  return r < t ? r + 1 : F;
+  return r < t ? r + 1 : -1;
 };
-var $t = (n, e, t) => {
+var fe = (n, e, t) => {
   let r = 0, i = e;
-  for (; i < t && !Xn(n[i]); ) {
+  for (; i < t && !hn(n[i]); ) {
     if (n[i] === "\\") {
       i += 2;
       continue;
@@ -15367,228 +14732,1022 @@ var $t = (n, e, t) => {
   }
   return { end: i, closes: false };
 };
-var Bt = { '"': '"', "'": "'", "(": ")" };
-var Ut = (n, e, t) => {
-  let r = Bt[n[e]];
-  if (!r) return on;
+var me = { '"': '"', "'": "'", "(": ")" };
+var he = (n, e, t) => {
+  let r = me[n[e]];
+  if (!r) return -2;
   let i = e + 1;
   for (; i < t && n[i] !== r; ) i += n[i] === "\\" ? 2 : 1;
-  return i < t ? i + 1 : F;
+  return i < t ? i + 1 : -1;
 };
-var sn = (n, e) => {
-  let t = Math.min(n.length, e + 1 + wt), r = (s) => s === F && t === n.length ? -1 : n.indexOf(")", e + 1), i = rn(n, e + 1, t);
-  if (n[i] === "<") {
-    let s = Ht(n, i, t);
-    if (s < 0) return r(s);
-    i = s;
+var ge = (n, e, t) => {
+  let r = V(n, e + 1, t);
+  if (n[r] === "<") {
+    let s = de(n, r, t);
+    if (s < 0) return s;
+    r = s;
   } else {
-    let s = $t(n, i, t);
+    let s = fe(n, r, t);
     if (s.closes) return s.end;
-    i = s.end;
+    r = s.end;
   }
-  if (i = rn(n, i, t), i >= t) return r(F);
-  if (n[i] === ")") return i;
-  let o = Ut(n, i, t);
-  return o < 0 ? r(o) : (i = rn(n, o, t), i >= t ? r(F) : n[i] === ")" ? i : r(on));
+  if (r = V(n, r, t), r >= t) return -1;
+  if (n[r] === ")") return r;
+  let i = he(n, r, t);
+  return i < 0 ? i : (r = V(n, i, t), r >= t ? -1 : n[r] === ")" ? r : -2);
 };
-var Ft = (n, e, t, r) => {
-  if (sn(n, e + 1) !== -1) return null;
-  let i = v(n, e);
-  if (i < r || M(n, i)) return null;
-  let o = i > 0 && n[i - 1] === "!", s = o ? i - 1 : i, l = n.substring(0, s), a = n.substring(i + 1, e);
-  return o ? `${l}![${a}](${T})` : t === "text-only" ? `${l}${a}` : `${l}[${a}](streamdown:incomplete-link)`;
+var Q = (n, e, t) => {
+  let r = Math.min(n.length, e + 1 + 2048), i = ge(n, e, r);
+  return i >= 0 ? i : i === -1 && r === n.length ? -1 : t();
 };
-var xt = (n, e) => {
+var K = (n, e) => Q(n, e, () => n.indexOf(")", e + 1));
+var h = { PROSE: 0, FENCE_MARKER: 1, FENCE_INFO: 2, FENCE_BODY: 3, CODE_SPAN: 4, CODE_SPAN_OPEN: 5 };
+var pe = /^(`{3,}|~{3,})(.*)$/;
+var be = (n) => n !== void 0 && n >= "0" && n <= "9";
+var ke = (n, e) => {
+  let t = e;
+  if (n[t] === "-" || n[t] === "*" || n[t] === "+") t += 1;
+  else {
+    for (; be(n[t]) && t - e < 9; ) t += 1;
+    if (t === e || n[t] !== "." && n[t] !== ")") return -1;
+    t += 1;
+  }
+  return n[t] === " " ? t + 1 : -1;
+};
+var B = (n, e, t) => {
+  let r = 0, i = e, s = false, o = e;
+  for (; ; ) {
+    for (; o < t && n[o] === " "; ) o += 1;
+    if (n[o] === ">") {
+      r += 1, o += n[o + 1] === " " ? 2 : 1, i = o, s = false;
+      continue;
+    }
+    let l = o < t ? ke(n, o) : -1;
+    if (l === -1) return { contentStart: o, listIndent: s ? o - i : 0, quoteDepth: r };
+    o = l, s = true;
+  }
+};
+var Ae = (n, e, t, r) => {
+  let i = e;
+  for (let s = 0; s < r; s += 1) {
+    for (; i < t && n[i] === " "; ) i += 1;
+    if (n[i] !== ">") return -1;
+    i += 1, n[i] === " " && (i += 1);
+  }
+  return i;
+};
+var Ie = (n, e, t, r, i) => {
+  let s = e + r;
+  n.fill(h.FENCE_MARKER, s, s + i), n.fill(h.FENCE_INFO, s + i, Math.min(t + 1, n.length));
+};
+var Ee = (n, e, t, r) => {
+  let i = e;
+  for (; i < t && n[i] === " "; ) i += 1;
+  let s = 0;
+  for (; i < t && n[i] === r.char; ) i += 1, s += 1;
+  if (s < r.length) return false;
+  for (; i < t; ) {
+    if (n[i] !== " " && n[i] !== "	" && n[i] !== "\r") return false;
+    i += 1;
+  }
+  return true;
+};
+var Me = (n, e, t, r) => {
+  let i = r > t && n[r - 1] === "\r" ? r - 1 : r, s = B(n, t, i), o = n.slice(s.contentStart, i).match(pe);
+  if (!o) return null;
+  let [, l, a] = o, c = l[0];
+  return c === "`" && a.includes("`") ? null : (Ie(e, t, r, s.contentStart - t, l.length), { char: c, length: l.length, listIndent: s.listIndent, quoteDepth: s.quoteDepth });
+};
+var Oe = (n, e, t, r) => {
+  let i = Ae(n, e, t, r.quoteDepth);
+  if (i === -1 || r.listIndent === 0) return i;
+  let s = i;
+  for (; s < t && n[s] === " "; ) s += 1;
+  return s === t || n[s] === "\r" && s + 1 === t || s - i >= r.listIndent ? i : -1;
+};
+var Re = (n, e) => {
+  let t = n.length, r = null, i = 0;
+  for (; i < t; ) {
+    let s = n.indexOf(`
+`, i);
+    s === -1 && (s = t);
+    let o = r ? Oe(n, i, s, r) : -1;
+    r && o === -1 && (r = null), r ? Ee(n, o, s, r) ? (e.fill(h.FENCE_MARKER, i, s), r = null) : e.fill(h.FENCE_BODY, i, Math.min(s + 1, t)) : r = Me(n, e, i, s), i = s + 1;
+  }
+  return r;
+};
+var gn = (n, e) => {
+  let t = e + 1;
+  for (; t < n.length && n[t] === "`"; ) t += 1;
+  return t;
+};
+var Te = (n, e) => {
+  let t = e + 1;
+  for (; t < n.length && (n[t] === " " || n[t] === "	" || n[t] === "\r"); ) t += 1;
+  return t < n.length && n[t] === `
+`;
+};
+var Ce = (n, e, t) => {
+  let r = t;
+  for (; ; ) {
+    let i = n.indexOf("`", r);
+    if (i === -1) return -1;
+    let s = i > r && e[i - 1] === h.PROSE && M(n, i);
+    if (e[i] === h.PROSE && !s) return i;
+    r = i + 1;
+  }
+};
+var Se = (n, e) => {
+  let t = n.length, r = -1, i = 0, s = 0;
+  for (; s < t; ) {
+    if (r < 0) {
+      if (s = Ce(n, e, s), s === -1) break;
+      let l = gn(n, s);
+      r = s, i = l - s, s = l;
+      continue;
+    }
+    if (e[s] !== h.PROSE) {
+      e.fill(h.CODE_SPAN_OPEN, r, s), r = -1, s += 1;
+      continue;
+    }
+    if (n[s] === `
+` && Te(n, s)) {
+      r = -1, s += 1;
+      continue;
+    }
+    if (n[s] !== "`") {
+      s += 1;
+      continue;
+    }
+    let o = gn(n, s);
+    o - s === i && (e.fill(h.CODE_SPAN, r, o), r = -1), s = o;
+  }
+  return r >= 0 ? (e.fill(h.CODE_SPAN_OPEN, r, t), { start: r, runLength: i }) : null;
+};
+var Pe = (n) => {
+  let e = new Uint8Array(n.length), t = Re(n, e), r = Se(n, e);
+  return { text: n, regions: e, openFence: t, openSpan: r, mathMask: null, mathMaskWithoutDollar: null, linkUrlMask: null, htmlTagMask: null, autolinkMask: null, autolinkMaskCjk: null };
+};
+var Z = null;
+var W = null;
+var g = (n) => {
+  if (W !== null && n === Z) return W;
+  let e = Pe(n);
+  return Z = n, W = e, e;
+};
+var pn = () => {
+  Z = null, W = null;
+};
+var bn = (n, e) => e >= n.regions.length ? n.openFence !== null || n.openSpan !== null : e < 0 ? false : n.regions[e] !== h.PROSE;
+var L = (n, e) => {
+  if (e >= n.regions.length) return n.openFence !== null;
+  if (e < 0) return false;
+  let t = n.regions[e];
+  return t === h.FENCE_MARKER || t === h.FENCE_INFO || t === h.FENCE_BODY;
+};
+var w = (n, e) => n.regions[e] === h.CODE_SPAN;
+var M = (n, e) => {
+  let t = 0;
+  for (let r = e - 1; r >= 0 && n[r] === "\\"; r -= 1) t += 1;
+  return t % 2 === 1;
+};
+var kn = (n, e) => {
+  let t = g(n), r = e + e, i = 0;
+  for (let s = n.indexOf(r); s !== -1; s = n.indexOf(r, s)) {
+    t.regions[s] === h.PROSE && true ? (i += 1, s += 2) : s += 1;
+  }
+  return i;
+};
+var x = new Uint8Array(0);
+var Le = (n) => n === "inlineLatex" || n === "blockLatex";
+var De = (n, e) => e === "[" && n === "none" ? "blockLatex" : e === "]" && n === "blockLatex" ? "none" : e === "(" && n === "none" ? "inlineLatex" : e === ")" && n === "inlineLatex" ? "none" : null;
+var ye = (n, e) => e ? n === "blockDollar" ? "none" : "blockDollar" : n === "blockDollar" ? n : n === "inlineDollar" ? "none" : "inlineDollar";
+var _e = (n) => n.includes("$") || n.includes("\\(") || n.includes("\\[");
+var Ne = (n, e, t, r) => {
+  let i = n[e + 1];
+  if (n[e] === "\\") {
+    if (i === "$") return { context: t, length: 2 };
+    let s = De(t, i);
+    return s === null ? null : { context: s, length: 2 };
+  }
+  if (n[e] === "$" && !Le(t)) {
+    let s = i === "$";
+    return s || r ? { context: ye(t, s), length: s ? 2 : 1 } : null;
+  }
+  return null;
+};
+var we = (n, e) => {
+  let { text: t, regions: r } = n, i = t.length, s = new Uint8Array(i), o = "none", l = 0;
+  for (; l < i; ) {
+    s[l] = o === "none" ? 0 : 1;
+    let a = r[l] === h.PROSE ? Ne(t, l, o, e) : null;
+    if (a === null) {
+      l += 1;
+      continue;
+    }
+    o = a.context, a.length === 2 && (s[l + 1] = o === "none" ? 0 : 1), l += a.length;
+  }
+  return s;
+};
+var O = (n, e, t = true) => {
+  if (e < 0 || e >= n.text.length) return false;
+  let r = t ? "mathMask" : "mathMaskWithoutDollar", i = n[r];
+  return i === null && (i = _e(n.text) ? we(n, t) : x, n[r] = i), i[e] === 1;
+};
+var He = (n, e, t, r) => {
+  let { text: i, regions: s } = n, o = new Int32Array(t - e + 1);
+  o[t - e] = -1;
+  for (let a = t - 1; a >= e; a -= 1) o[a - e] = i[a] === ")" ? a : o[a - e + 1];
+  let l = e;
+  for (; l < t; ) {
+    if (!(i[l] === "(" && l > 0 && i[l - 1] === "]" && s[l] === h.PROSE)) {
+      l += 1;
+      continue;
+    }
+    let c = l, u = Q(i, c, () => o[c + 1 - e]);
+    if (u === -1 || u >= t) {
+      l += 1;
+      continue;
+    }
+    r.fill(1, c + 1, u + 1), l = u + 1;
+  }
+};
+var $e = (n) => {
+  let { text: e } = n, t = e.length, r = new Uint8Array(t), i = 0;
+  for (; i < t; ) {
+    let s = e.indexOf(`
+`, i);
+    s === -1 && (s = t), He(n, i, s, r), i = s + 1;
+  }
+  return r;
+};
+var H = (n, e) => e < 0 || e >= n.text.length ? false : (n.linkUrlMask === null && (n.linkUrlMask = n.text.includes("](") ? $e(n) : x), n.linkUrlMask[e] === 1);
+var Be = (n) => {
+  let { text: e, regions: t } = n, r = e.length, i = new Uint8Array(r), s = false;
+  for (let o = 0; o < r; o += 1) {
+    if (e[o] === `
+`) {
+      s = false;
+      continue;
+    }
+    if (i[o] = s ? 1 : 0, t[o] === h.PROSE) {
+      if (e[o] === ">") s = false;
+      else if (e[o] === "<") {
+        let l = e[o + 1];
+        s = l !== void 0 && (l >= "a" && l <= "z" || l >= "A" && l <= "Z" || l === "/");
+      }
+    }
+  }
+  return i;
+};
+var $ = (n, e) => e < 0 || e >= n.text.length ? false : (n.htmlTagMask === null && (n.htmlTagMask = n.text.includes("<") ? Be(n) : x), n.htmlTagMask[e] === 1);
+var Ue = /https?:\/\/|www\./gi;
+var Fe = /:\/\/|www\./i;
+var Ke = /[\s<]|\][([]/g;
+var We = /[\s<。．，、？！：；（）【】「」『』〈〉《》]|\][([]/g;
+var xe = `!"')*,.:;?_~]`;
+var Ge = ` 	
+\r(*_[]~`;
+var An = /[\s\p{P}\p{S}]/u;
+var J = (n) => n !== void 0 && (n >= "a" && n <= "z" || n >= "A" && n <= "Z");
+var je = (n) => J(n) || n >= "0" && n <= "9" || n === "-" || n === "." || n === "_" || !An.test(n);
+var ve = (n, e, t) => {
+  let r = n[e - 1], i = n[e + t.length];
+  if (i === void 0) return false;
+  if (t.length !== 4) return !J(r) && i > " " && i !== "" && !An.test(i);
+  if (r === void 0 || Ge.includes(r)) return true;
+  let s = e;
+  for (; s > 0 && (n[s - 1] === ">" || n[s - 1] === " "); ) s -= 1;
+  return r === ">" && (s === 0 || n[s - 1] === `
+`);
+};
+var qe = (n, e, t) => {
+  let r = t;
+  for (; r > e; ) {
+    if (n[r - 1] === ";") {
+      let i = r - 2;
+      for (; i >= e && J(n[i]); ) i -= 1;
+      if (i < r - 2 && i >= e && n[i] === "&") {
+        r = i;
+        continue;
+      }
+    }
+    if (!xe.includes(n[r - 1])) break;
+    r -= 1;
+  }
+  return r;
+};
+var ze = (n, e, t, r) => {
+  var l, a;
+  let i = e;
+  for (; i < n.length && je(n[i]); ) i += 1;
+  i > t.end && (r.lastIndex = i, t.end = (a = (l = r.exec(n)) == null ? void 0 : l.index) != null ? a : n.length, t.trimmedEnd = qe(n, e, t.end));
+  let s = Math.max(e, t.trimmedEnd), o = 0;
+  for (let c = Math.min(i, s) - 1; c >= e; c -= 1) {
+    if (n[c] === "_") return { end: -1, skipTo: c + 1 };
+    if (n[c] === "." && ++o === 2) break;
+  }
+  return { end: s, skipTo: s };
+};
+var Xe = (n, e) => {
+  let { text: t, regions: r } = n, i = new Uint8Array(t.length), s = Ue, o = e ? We : Ke, l = { end: -1, trimmedEnd: -1 };
+  s.lastIndex = 0;
+  for (let a = s.exec(t); a !== null; ) {
+    let c = a.index, u = a[0];
+    if ((r[c] === h.PROSE || r[c] === h.CODE_SPAN_OPEN) && ve(t, c, u) && !$(n, c) && !H(n, c)) {
+      let f = u.length === 4 ? c : c + u.length, { end: p, skipTo: C } = ze(t, f, l, o);
+      p !== -1 && i.fill(1, c, p), s.lastIndex = Math.max(s.lastIndex, C);
+    }
+    a = s.exec(t);
+  }
+  return i;
+};
+var In = (n, e, t = false) => {
+  if (e < 0 || e >= n.text.length) return false;
+  let r = t ? "autolinkMaskCjk" : "autolinkMask", i = n[r];
+  return i === null && (i = Fe.test(n.text) ? Xe(n, t) : x, n[r] = i), i[e] === 1;
+};
+var k = (n, e) => bn(g(n), e);
+var Ye = /^(\s*(?:[-*+]|\d+[.)]) +)>(=?\s*[$]?\d)/gm;
+var En = (n) => !n || typeof n != "string" || !n.includes(">") ? n : n.replace(Ye, (e, t, r, i) => k(n, i) ? e : `${t}\\>${r}`);
+var Mn = /^#{1,6}(?:[ \t]|$)/;
+var On = /^(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/;
+var Ve = /^(?:=+|-+)[ \t]*$/;
+var Qe = /^(?:[*+-]|\d{1,9}[.)])$/;
+var Ze = /^-{1,2}\u200B$/;
+var Rn = (n) => n.listIndent > 0 || n.quoteDepth > 0 ? "contained" : "top";
+var Je = (n, e, t, r) => Qe.test(n) && (e === "none" || e === "contained" && t.quoteDepth === 0 && t.contentStart === r);
+var y = (n) => {
+  let { text: e } = n, t = 0, r = 0, i = false, s = "none";
+  for (let o = 0; o <= e.length; ) {
+    let l = e.indexOf(`
+`, o);
+    l === -1 && (l = e.length);
+    let a = l + 1, c = B(e, o, l), u = e.slice(c.contentStart, l).trim();
+    if (l === e.length && u === "") break;
+    u === "" || L(n, c.contentStart) || On.test(e.slice(o, l).trim()) || On.test(u) || Ve.test(u) && !i || l < e.length && Je(u, s, c, o) ? (t = a, i = false, s = "none") : i || c.listIndent > 0 || c.quoteDepth > r || Ze.test(u) || Mn.test(u) || u.startsWith("|") ? (t = c.contentStart, i = Mn.test(u) || u.startsWith("|"), s = i ? "none" : Rn(c)) : s === "none" && (s = Rn(c)), r = c.quoteDepth, o = a;
+  }
+  return Math.min(t, e.length);
+};
+var G = /^[\s_~*`]*$/;
+var nt = /\s/;
+var _ = (n) => nt.test(n);
+var j = (n, e) => {
+  let t = g(n), r = 1;
+  for (let i = e - 1; i >= 0; i -= 1) if (!w(t, i)) {
+    if (n[i] === "]") r += 1;
+    else if (n[i] === "[" && (r -= 1, r === 0)) return i;
+  }
+  return -1;
+};
+var nn = (n, e) => O(g(n), e);
+var Cn = (n, e) => $(g(n), e);
+var Sn = (n, e, t) => {
+  let r = 0;
+  for (let a = e - 1; a >= 0; a -= 1) if (n[a] === `
+`) {
+    r = a + 1;
+    break;
+  }
+  let i = n.length;
+  for (let a = e; a < n.length; a += 1) if (n[a] === `
+`) {
+    i = a;
+    break;
+  }
+  let s = n.substring(r, i), o = 0, l = false;
+  for (let a of s) if (a === t) o += 1;
+  else if (a !== " " && a !== "	") {
+    l = true;
+    break;
+  }
+  return o >= 3 && !l;
+};
+var Dn = ["*", "_", "~"];
+var yn = (n, e) => {
+  if (e <= 0) return "";
+  let t = n.charCodeAt(e - 1);
+  return t >= 56320 && t <= 57343 && e >= 2 ? n.slice(e - 2, e) : n[e - 1];
+};
+var _n = (n, e) => {
+  var t;
+  return e < n.length ? String.fromCodePoint((t = n.codePointAt(e)) != null ? t : 0) : "";
+};
+var U = (n) => n === "" || _(n);
+var it = /[\p{P}\p{S}]/u;
+var D = (n) => n !== "" && it.test(n);
+var Nn = (n) => {
+  let { marker: e, nextChar: t, prevChar: r } = n, i = (a) => e !== "~" && Dn.includes(a), s = i(t) || !(U(t) || D(t) && !U(r) && !D(r)), o = i(r) || !(U(r) || D(r) && !U(t) && !D(t));
+  if (e === "_") {
+    n.canClose = o && (!s || D(t)), n.canOpen = s && (!o || D(r));
+    return;
+  }
+  let l = e === "~" && n.length > 2;
+  n.canClose = o && !l, n.canOpen = s && !l;
+};
+var wn = (n, e, t, r, i, s) => {
+  let o = { canClose: false, canOpen: false, closesPartially: false, count: t, index: e, length: t, marker: n, nextChar: i, pairsClosed: 0, pairsOpened: 0, prevChar: r, scope: s };
+  return Nn(o), o;
+};
+var st = (n, e) => {
+  let { text: t } = n, r = t.length;
+  for (; r > 0 && O(n, r - 1, e); ) r -= 1;
+  return r < t.length && t[r - 1] === "$" && t[r] !== "$" ? r : t.length;
+};
+var Hn = (n, e, t, r, i) => (n.regions[e] === h.PROSE || n.regions[e] === h.CODE_SPAN_OPEN) && !(e < t && O(n, e, r)) && !H(n, e) && !$(n, e) && !In(n, e, i);
+var ot = (n, e, t, r, i) => {
+  let { text: s } = n, o = [], l = [], a = -1;
+  for (let c = e; c < s.length; c += 1) {
+    let u = s[c];
+    if (u !== "[" && u !== "]" || M(s, c) || !Hn(n, c, t, r, i)) continue;
+    if (u === "[") {
+      l.push(c);
+      continue;
+    }
+    let d = l.pop();
+    d !== void 0 && d > a && s[c + 1] === "(" && H(n, c + 2) && (o.push({ end: c, start: d }), (s[d - 1] !== "!" || M(s, d - 1)) && (a = d));
+  }
+  return o;
+};
+var lt = (n, e, t, r) => {
+  var s, o;
+  for (; t.at < n.length && n[t.at].start < e; ) r.push(n[t.at]), t.at += 1;
+  let i = r.length;
+  for (; i > 0 && r[i - 1].end <= e; ) i -= 1;
+  if (i < r.length) {
+    let l = 0;
+    for (let a = 0; a < i; a += 1) r[a].end > e && (r[l] = r[a], l += 1);
+    r.length = l;
+  }
+  return (o = (s = r.at(-1)) == null ? void 0 : s.start) != null ? o : -1;
+};
+var $n = (n, e, t, r) => {
+  let { text: i } = n, s = [], o = st(n, t), l = ot(n, e, o, t, r).sort((d, f) => d.start - f.start || f.end - d.end), a = { at: 0 }, c = [], u = (d, f) => i[d] === f && Hn(n, d, o, t, r);
+  for (let d = e; d < i.length; d += 1) {
+    let f = i[d];
+    if (!(Dn.includes(f) && u(d, f))) continue;
+    let p = d + 1;
+    for (; p < i.length && u(p, f); ) p += 1;
+    let C = M(i, d), m = C ? d + 1 : d;
+    p > m && s.push(wn(f, m, p - m, C ? f : yn(i, d), _n(i, p), lt(l, m, a, c))), d = p - 1;
+  }
+  return s;
+};
+var at = (n, e) => (e.canOpen || n.canClose) && (n.count + e.count) % 3 === 0 && !(n.count % 3 === 0 && e.count % 3 === 0);
+var ct = (n, e) => n.marker !== e.marker ? false : e.marker === "~" ? n.count === e.count : !at(n, e);
+var ut = 14;
+var dt = (n) => n.marker === "~" ? 12 + n.count - 1 : (n.marker === "_" ? 6 : 0) + (n.canOpen ? 3 : 0) + n.count % 3;
+var en = (n) => Array.from({ length: ut }, () => n);
+var ft = (n) => n === "~" ? [12, 14] : n === "_" ? [6, 12] : [0, 6];
+var mt = (n, e, t) => {
+  let [r, i] = ft(e.marker);
+  for (let s = r; s < i; s += 1) n[s] > t && (n[s] = t);
+};
+var Bn = (n, e) => {
+  for (let t = 0; t < n.length; t += 1) n[t] > e && (n[t] = e);
+};
+var ht = (n, e, t, r, i) => {
+  for (; r.count > 0; ) {
+    let s = dt(r), o = n.length - 1, l = Math.max(e, t[s]);
+    for (; o >= l && !ct(n[o], r); ) o -= 1;
+    if (o < l) {
+      t[s] = n.length;
+      return;
+    }
+    let a = n[o], c = 1;
+    r.marker === "~" ? c = r.count : a.count >= 2 && r.count >= 2 && (c = 2), a.count -= c, r.count -= c, a.pairsOpened += 1, r.pairsClosed += 1, r.closesPartially = a.count > 0, i.push({ closer: r, opener: a, used: c }), a.count > 0 ? (mt(t, a, o), n.length = o + 1) : n.length = o, Bn(t, n.length);
+  }
+};
+var gt = (n, e, t) => {
+  var o, l, a, c;
+  let r = [], i = [], s = [en(0)];
+  for (let u of n) {
+    if (!e(u)) {
+      for (let d = 0; d < u.pairsClosed; d += 1) r.length = (o = i.pop()) != null ? o : 0, s.pop(), Bn((l = s.at(-1)) != null ? l : [], r.length);
+      for (let d = 0; d < u.pairsOpened; d += 1) i.push(r.length), s.push(en(r.length));
+      continue;
+    }
+    u.canClose && ht(r, (a = i.at(-1)) != null ? a : 0, (c = s.at(-1)) != null ? c : en(0), u, t), u.canOpen && u.count > 0 && r.push(u);
+  }
+  return r;
+};
+var v = (n) => n.marker === "~";
+var Pn = (n) => n.marker !== "~";
+var pt = (n) => {
+  let e = n.find((t) => !v(t) || t.length <= 2);
+  return e && v(e) ? [v, Pn] : [Pn, v];
+};
+var Un = (n) => {
+  let e = /* @__PURE__ */ new Map();
+  for (let s of n) {
+    let o = e.get(s.scope);
+    o ? o.push(s) : e.set(s.scope, [s]);
+  }
+  let t = [], r = pt(n), i = [];
+  for (let [s, o] of e) {
+    let l = r.flatMap((a) => gt(o, a, t));
+    s === -1 && (i = l);
+  }
+  return { literal: n.reduce((s, o) => s + o.count, 0), open: i.sort((s, o) => o.index - s.index), pairs: t, runs: n };
+};
+var q = (n, e, t = false) => {
+  let r = g(n);
+  return Un($n(r, y(r), e, t));
+};
+var Fn = (n, e, t, r = false) => {
+  let i = g(n), s = y(i);
+  return { cjkAutolinkBoundary: r, inlineMath: t, insertAt: e, runs: $n(i, s, t, r), slow: s > e || e > 0 && ($(i, e - 1) || O(i, e - 1, t) || L(i, e - 1)), text: n };
+};
+var bt = (n, e) => n.text.slice(0, n.insertAt) + e + n.text.slice(n.insertAt);
+var z = (n, e) => {
+  if (n.slow) return q(bt(n, e), n.inlineMath, n.cjkAutolinkBoundary);
+  let { insertAt: t, text: r } = n, i = n.runs.map((c) => E(I({}, c), { closesPartially: false, count: c.length, pairsClosed: 0, pairsOpened: 0 })), s = _n(r, t), o = (c) => c < e.length ? e[c] : s, l = 0, a = i.at(-1);
+  if (a && a.scope === -1 && a.index + a.length === t) {
+    for (; e[l] === a.marker; ) l += 1;
+    a.length += l, a.count = a.length, a.nextChar = o(l), Nn(a);
+  }
+  for (; l < e.length; ) {
+    let c = l + 1;
+    for (; e[c] === e[l]; ) c += 1;
+    i.push(wn(e[l], t + l, c - l, l === 0 ? yn(r, t) : e[l - 1], o(c), -1)), l = c;
+  }
+  return Un(i);
+};
+var Ln = (n) => n.opener.marker === "~" ? "~" : n.opener.marker + n.used;
+var kt = (n) => {
+  var i, s;
+  let e = [...n].sort((o, l) => o.opener.index - l.opener.index || l.closer.index - o.closer.index), t = /* @__PURE__ */ new Map(), r = [];
+  for (let o of e) {
+    for (; ((s = (i = r.at(-1)) == null ? void 0 : i.closer.index) != null ? s : Number.POSITIVE_INFINITY) < o.closer.index; ) r.pop();
+    let l = r.at(-1);
+    t.set(o, l && l.opener.index === o.opener.index ? t.get(l) : l), ((l == null ? void 0 : l.opener.index) !== o.opener.index || l.closer !== o.closer) && r.push(o);
+  }
+  return t;
+};
+var At = (n) => D(n.opener.prevChar) && !U(n.opener.nextChar) && !D(n.opener.nextChar);
+var It = (n, e) => {
+  let t = (i) => i.closer.index + i.closer.length > e, r = kt(n.pairs);
+  return n.pairs.some((i) => {
+    let s = r.get(i);
+    return s !== void 0 && Ln(s) === Ln(i) && (t(i) || t(s) && !At(i));
+  });
+};
+var Et = /[^\s*_~]/;
+var Mt = (n) => {
+  let e = n.text.lastIndexOf(`
+`, n.insertAt - 1) + 1, { contentStart: t } = B(n.text, e, n.insertAt);
+  return !Et.test(n.text.slice(t, n.insertAt));
+};
+var Kn = (n, e, t, r, i) => {
+  if (Mt(t)) return;
+  let s = z(t, r);
+  if (s.literal > e - r.length) return;
+  let o = new Map(n.runs.map((a) => [a.index, a.count]));
+  return s.runs.every((a) => {
+    var c;
+    return i.has(a.index) || a.index + a.length > t.insertAt ? a.count === 0 : a.count === ((c = o.get(a.index)) != null ? c : 0);
+  }) && !It(s, t.insertAt) ? s.literal : void 0;
+};
+var N = (n) => {
+  let e = g(n);
+  if (e.openFence) return n;
+  let t = e.openSpan;
+  if (!t || t.start < y(e)) return n;
+  let r = n.length;
+  for (; r > 0 && _(n[r - 1]); ) r -= 1;
+  let i = n.slice(t.start + t.runLength, r);
+  if (!i || G.test(i)) return n;
+  let s = 0, o = r - 1;
+  for (; o >= 0 && n[o] === "`"; ) s += 1, o -= 1;
+  if (s >= t.runLength) return n;
+  let l = r - s, a = n.lastIndexOf(`
+`, l - 1) + 1, u = s > 0 && t.runLength >= 3 && n.slice(a, l).trim() === "" ? ` ${"`".repeat(t.runLength)}` : "`".repeat(t.runLength - s);
+  return n.slice(0, r) + u + n.slice(r);
+};
+var sn = (n) => n.marker === "~" ? "strikethrough" : n.count >= 3 ? "boldItalic" : n.count === 2 && n.marker === "*" ? "bold" : "italic";
+var Ot = (n) => {
+  let e = n.length;
+  for (; e > 0 && _(n[e - 1]); ) e -= 1;
+  return n[e - 1] === "\\" && !M(n, e - 1) ? e - 1 : e;
+};
+var Rt = (n, e, t) => t === "" ? n : n.slice(0, e) + t + n.slice(e);
+var Wn = (n, e, t) => {
+  let r = e - 1;
+  for (; r >= 0 && G.test(n[r]); ) r -= 1;
+  let i = /* @__PURE__ */ new Map();
+  for (let o = 1; o < t.runs.length; o += 1) i.set(t.runs[o].index, t.runs[o - 1]);
+  let s = /* @__PURE__ */ new Map();
+  for (let o of t.pairs) s.has(o.closer.index) || s.set(o.closer.index, o.opener);
+  return { firstClosedBy: s, lastContent: r, previousRun: i };
+};
+var Tt = /^[A-Za-z0-9]$/;
+var Ct = /^[\p{L}\p{N}]/u;
+var tn = (n) => Tt.test(n);
+var St = (n, e, t) => {
+  var s, o;
+  if (!(e.marker === "*" && tn((s = n[e.index - 1]) != null ? s : "") && Ct.test(n.slice(e.index + e.length, e.index + e.length + 2)))) return false;
+  let r = t.previousRun.get(e.index);
+  if (!((r == null ? void 0 : r.marker) === "*" && [...n.slice(r.index + r.length, e.index)].every(tn))) return true;
+  let i = t.firstClosedBy.get(r.index);
+  return i !== void 0 && tn((o = n[i.index - 1]) != null ? o : "");
+};
+var Pt = /^[,;]/;
+var Lt = (n, e) => {
+  var t, r;
+  return _((t = n[e.index - 1]) != null ? t : " ") && Pt.test((r = n[e.index + e.length]) != null ? r : "");
+};
+var Dt = (n, e) => n[e.index - 1] === e.marker && M(n, e.index - 1);
+var xn = /\S/g;
+var yt = (n, e) => {
+  let t = n.indexOf(`
+`, e.index + e.length);
+  return t === -1 ? false : (xn.lastIndex = t, xn.test(n));
+};
+var _t = (n, e, t) => e.index + e.length > t.lastContent || e.marker === "~" && e.count === 1 || e.marker === "_" && e.length >= 4 || St(n, e, t) || Lt(n, e) || Dt(n, e);
+var Nt = 4;
+var vn = 16;
+var wt = 25e4;
+var qn = (n, e) => (n.remaining -= e.base.runs.length + 1, n.remaining >= 0);
+var Ht = (n, e, t, r, i) => {
+  let s = new Set(r), o;
+  for (let l of i) {
+    if (!qn(e, n)) return;
+    let a = Kn(n.match, n.literal, n.base, t.closers + l, s);
+    a !== void 0 && (!o || a < o.literal) && (o = { closers: t.closers + l, literal: a, targets: r });
+  }
+  return o;
+};
+var $t = (n, e) => {
+  let [t] = n, r = t.marker.repeat(t.count - e), i = true;
+  for (let s of n.slice(1)) r += s.marker.repeat(s.count), i && (i = s.marker === t.marker);
+  if (!(r.length > vn)) return i ? Array.from({ length: r.length + e + 2 }, (s, o) => t.marker.repeat(o + 1)) : Array.from({ length: e + 1 }, (s, o) => t.marker.repeat(o) + r);
+};
+var Bt = (n) => {
+  var r;
+  let e = /* @__PURE__ */ new Map();
+  for (let i of n) {
+    let s = i.marker + i.count;
+    e.set(s, [...(r = e.get(s)) != null ? r : [], i]);
+  }
+  if (e.size > 1 && e.size < n.length) return;
+  let t = /* @__PURE__ */ new Set();
+  for (let i of e.values()) {
+    if (i.length > 1 && (i[0].count === 1 || i[0].marker === "~")) return;
+    i.length % 2 === 1 && t.add(i.reduce((s, o) => o.index > s.index ? o : s));
+  }
+  return n.filter((i) => t.has(i));
+};
+var Gn = (n, e, t, r) => {
+  var C;
+  let { flags: i, gates: s, text: o, trailing: l } = n, a = [];
+  for (let m of t) if (!(m.length > vn || !i[sn(m)]) && !_t(o, m, s) && (a.push(m), a.length > Nt)) return e;
+  let c = (C = Bt(a)) == null ? void 0 : C.filter((m) => !yt(o, m));
+  if (c === void 0) return e;
+  let u = (m, b) => {
+    let [R] = b, A = [...m.targets, ...b.map((se) => se.index)], ie = m.closers === "" && (l == null ? void 0 : l.marker) === R.marker ? Math.min(l.count, R.count - 1) : 0, dn = $t(b, ie);
+    if (!dn) return false;
+    let F = Ht(n, r, m, A, dn);
+    if (!(F === void 0 && r.remaining < 0)) return F && Object.assign(m, F), F !== void 0;
+  }, d = (m) => {
+    let b = E(I({}, e), { targets: [...e.targets] });
+    for (let R = 0; R < m.length; R += 1) {
+      if (R < m.length - 1) {
+        let A = u(b, m.slice(R));
+        if (A === void 0) return;
+        if (A) break;
+      }
+      if (u(b, [m[R]]) === void 0) return;
+    }
+    return b;
+  }, f = [[]];
+  for (let m of c) f.push(...f.map((b) => [...b, m]));
+  f.reverse();
+  let p = e;
+  for (let m of f) if (m.length > 0) {
+    let b = d(m);
+    if (!b) return;
+    b.literal < p.literal && (p = b);
+  }
+  return p;
+};
+var jn = (n, e, t, r = []) => {
+  let i = Gn(n, { closers: "", literal: n.literal, targets: r }, e, t);
+  for (; i && i.closers !== ""; ) {
+    if (!qn(t, n)) return;
+    let s = z(n.base, i.closers).open.filter((l) => l.index < n.insertAt), o = Gn(n, i, s, t);
+    if (!o || o.closers === i.closers) {
+      i = o;
+      break;
+    }
+    i = o;
+  }
+  return i;
+};
+var rn = (n, e) => {
+  let t = Ot(n), r = q(n, e.inlineMath, e.cjkAutolinkBoundary), i = r.runs.at(-1), s = i && i.index + i.length === t ? i : void 0, o = { base: Fn(n, t, e.inlineMath, e.cjkAutolinkBoundary), flags: e, gates: Wn(n, t, r), insertAt: t, literal: r.literal, match: r, text: n, trailing: s }, l = { remaining: wt }, a = jn(o, r.open, l);
+  if (s && s.count < s.length) {
+    let c = q(n.slice(0, s.index), e.inlineMath, e.cjkAutolinkBoundary), u = E(I({}, s), { count: s.length }), d = s.count > 0 || s.closesPartially, f = E(I({}, c), { runs: [...c.runs, u] }), p = jn(E(I({}, o), { gates: Wn(n, t, f), literal: c.literal + u.count, match: f, trailing: u }), c.open, l, d ? [] : [s.index]);
+    if (!p) return n;
+    let C = new Set(p.targets), m = z(o.base, p.closers), b = new Map(r.runs.map((A) => [A.index, A.count])), R = m.runs.every((A) => A.index >= s.index || C.has(A.index) || A.count === b.get(A.index));
+    a && p.literal < a.literal && R && (a = p);
+  }
+  return a ? Rt(n, t, a.closers) : n;
+};
+var X = (n, e) => {
+  if (!(e.inlineCode && g(n).openSpan)) return rn(n, e);
+  let t = N(n);
+  if (t !== n) {
+    let i = rn(t, e);
+    return i === t ? n : i;
+  }
+  let r = rn(n, e);
+  return N(r) === r ? r : n;
+};
+var Ut = /<[a-zA-Z/][^>]*$/;
+var Ft = /[a-zA-Z/]/;
+var Kt = (n) => n.includes("$") || n.includes("\\(") || n.includes("\\[");
+var Wt = (n, e) => {
+  let t = n[e + 1];
+  return t !== void 0 && Ft.test(t);
+};
+var zn = (n) => {
+  let e = n.match(Ut);
+  if (!e || e.index === void 0) return n;
+  let t = Kt(n);
+  for (let r = e.index; r < n.length; r += 1) if (!(n[r] !== "<" || !Wt(n, r)) && !k(n, r) && !(t && nn(n, r))) return n.substring(0, r).trimEnd();
+  return n;
+};
+var xt = (n) => kn(n, "$");
+var Gt = (n) => {
+  let e = g(n), t = 0;
+  for (let r = 0; r < n.length; r += 1) {
+    if (n[r] === "\\") {
+      r += 1;
+      continue;
+    }
+    e.regions[r] === h.PROSE && n[r] === "$" && (r + 1 < n.length && n[r + 1] === "$" ? r += 1 : t += 1);
+  }
+  return t;
+};
+var jt = (n) => {
+  if (n.endsWith("$") && !n.endsWith("$$")) return `${n}$`;
+  let e = n.indexOf("$$");
+  return e !== -1 && n.indexOf(`
+`, e) !== -1 && !n.endsWith(`
+`) ? `${n}
+$$` : `${n}$$`;
+};
+var on = (n) => xt(n) % 2 === 0 ? n : jt(n);
+var ln = (n) => Gt(n) % 2 === 1 ? `${n}$` : n;
+var S = "streamdown:incomplete-image";
+var vt = (n, e, t, r) => {
+  if (K(n, e + 1) !== -1) return null;
+  let i = j(n, e);
+  if (i < r || k(n, i)) return null;
+  let s = i > 0 && n[i - 1] === "!", o = s ? i - 1 : i, l = n.substring(0, o), a = n.substring(i + 1, e);
+  return s ? `${l}![${a}](${S})` : t === "text-only" ? `${l}${a}` : `${l}[${a}](streamdown:incomplete-link)`;
+};
+var qt = (n, e) => {
   let t = new Int32Array(n.length).fill(-1), r = [];
   for (let i = 0; i < n.length; i += 1) w(e, i) || (n[i] === "[" ? r.push(i) : n[i] === "]" && r.length > 0 && (t[r.pop()] = i));
   return { closeOf: t, lastClose: n.lastIndexOf("]"), lastParen: n.lastIndexOf(")") };
 };
-var vn = (n, e, t, r) => {
-  for (let i = t; i < e; i++) if (n[i] === "[" && !M(n, i)) {
+var Xn = (n, e, t, r) => {
+  for (let i = t; i < e; i++) if (n[i] === "[" && !k(n, i)) {
     if (i > 0 && n[i - 1] === "!") continue;
-    let o = r.closeOf[i];
-    if (o === -1) return i;
-    if (o + 1 < n.length && n[o + 1] === "(" && r.lastParen >= o + 2) {
-      let s = sn(n, o + 1);
-      s !== -1 && (i = s);
+    let s = r.closeOf[i];
+    if (s === -1) return i;
+    if (s + 1 < n.length && n[s + 1] === "(" && r.lastParen >= s + 2) {
+      let o = K(n, s + 1);
+      o !== -1 && (i = o);
     }
   }
   return e;
 };
-var Wt = (n, e, t, r, i) => {
-  let o = e > 0 && n[e - 1] === "!", s = o ? e - 1 : e;
+var zt = (n, e, t, r, i) => {
+  let s = e > 0 && n[e - 1] === "!", o = s ? e - 1 : e;
   if (i.lastClose <= e) {
-    let a = n.substring(0, s);
-    if (o) {
+    let a = n.substring(0, o);
+    if (s) {
       let c = n.substring(e + 1);
-      return `${a}![${c}](${T})`;
+      return `${a}![${c}](${S})`;
     }
     if (t === "text-only") {
-      let c = vn(n, e, r, i);
+      let c = Xn(n, e, r, i);
       return n.substring(0, c) + n.substring(c + 1);
     }
     return `${n}](streamdown:incomplete-link)`;
   }
   if (i.closeOf[e] === -1) {
-    let a = n.substring(0, s);
-    if (o) {
+    let a = n.substring(0, o);
+    if (s) {
       let c = n.substring(e + 1);
-      return `${a}![${c}](${T})`;
+      return `${a}![${c}](${S})`;
     }
     if (t === "text-only") {
-      let c = vn(n, e, r, i);
+      let c = Xn(n, e, r, i);
       return n.substring(0, c) + n.substring(c + 1);
     }
     return `${n}](streamdown:incomplete-link)`;
   }
   return null;
 };
-var Kt = (n, e, t) => {
+var Xt = (n, e, t) => {
   let r = t.closeOf[e];
-  return r !== -1 && n[r + 1] === "(" && t.lastParen >= r + 2 && sn(n, r + 1) !== -1;
+  return r !== -1 && n[r + 1] === "(" && t.lastParen >= r + 2 && K(n, r + 1) !== -1;
 };
-var Gt = (n, e) => {
-  let t = h(n), r = y(t), i = n.lastIndexOf("](");
-  if (i >= r && !M(n, i)) {
-    let l = Ft(n, i, e, r);
+var Yt = (n, e) => {
+  let t = g(n), r = y(t), i = n.lastIndexOf("](");
+  if (i >= r && !k(n, i)) {
+    let l = vt(n, i, e, r);
     if (l !== null) return l;
   }
-  let o = xt(n, t), s = false;
+  let s = qt(n, t), o = false;
   for (let l = n.lastIndexOf("["); l >= r; l = l === 0 ? -1 : n.lastIndexOf("[", l - 1)) {
     let a = !(l > 0 && n[l - 1] === "!" || L(t, l) || w(t, l));
-    if (a && s) continue;
-    let c = a && Kt(n, l, o);
-    if (s || (s = c), !(c || M(n, l))) {
-      let u = Wt(n, l, e, r, o);
+    if (a && o) continue;
+    let c = a && Xt(n, l, s);
+    if (o || (o = c), !(c || k(n, l))) {
+      let u = zt(n, l, e, r, s);
       if (u !== null) return u;
     }
   }
   return n;
 };
-var vt = 32;
-var qn = (n, e) => {
+var Vt = 32;
+var Yn = (n, e) => {
   let t = n;
-  for (let r = 0; r < vt; r += 1) {
-    let i = Gt(t, e);
+  for (let r = 0; r < Vt; r += 1) {
+    let i = Yt(t, e);
     if (i === t) return i;
     t = i;
   }
   return t;
 };
-var qt = (n) => n.endsWith("](streamdown:incomplete-link)") || n.endsWith(`](${T})`);
-var ln = (n, e = "protocol", t = false) => {
-  let r = qn(n, e);
-  if (r !== n || !t || qt(n)) return r;
-  let i = h(n).openSpan;
+var Qt = (n) => n.endsWith("](streamdown:incomplete-link)") || n.endsWith(`](${S})`);
+var an = (n, e = "protocol", t = false) => {
+  let r = Yn(n, e);
+  if (r !== n || !t || Qt(n)) return r;
+  let i = g(n).openSpan;
   if (!i || n.lastIndexOf("[", i.start) === -1) return n;
-  let o = n.trimEnd(), s = N(o);
-  if (s === o) return n;
-  let l = qn(s, e);
-  return l === s ? n : l + n.slice(o.length);
+  let s = n.trimEnd(), o = N(s);
+  if (o === s) return n;
+  let l = Yn(o, e);
+  return l === o ? n : l + n.slice(s.length);
 };
-var Xt = /^-{1,2}$/;
-var zt = /^[\s]*-{1,2}[\s]+$/;
-var jt = /^={1,2}$/;
-var Yt = /^[\s]*={1,2}[\s]+$/;
-var zn = /^ {0,3}(?:[-+*]|(\d{1,9})[.)])(?: +|\t)/;
-var jn = /^ {0,3}>/;
-var Qt = /^[ \t]*/;
-var Zt = (n) => {
+var Zt = /(?:^|\s)(\*{1,2}|_{1,2}|~~)$/;
+var Jt = /^(?: {4}|\t)/;
+var nr = (n, e) => {
+  let t = 0;
+  for (let r = n.lastIndexOf(`
+`, e - 1) + 1; r < e; r += 1) {
+    let i = n[r];
+    i === "\\" ? r += 1 : t ? (i === "(" && (t += 1), i === ")" && (t -= 1)) : i === "]" && n[r + 1] === "(" && (t = 1, r += 1);
+  }
+  return t > 0;
+};
+var cn = (n, e) => {
+  let t = Zt.exec(n);
+  if (!t || t.index + t[0].length !== n.length) return n;
+  let r = t[1][0];
+  if ((e == null ? void 0 : e[sn({ marker: r, count: t[1].length })]) === false) return n;
+  let i = n.length - t[1].length, s = n.slice(n.lastIndexOf(`
+`, i - 1) + 1);
+  return Jt.test(s) || Sn(n, i, r) || k(n, i) || O(g(n), i, (e == null ? void 0 : e.inlineKatex) === true) || Cn(n, i) || nr(n, i) ? n : n.slice(0, i);
+};
+var er = /^-{1,2}$/;
+var tr = /^[\s]*-{1,2}[\s]+$/;
+var rr = /^[ \t]*-[ \t]+$/;
+var ir = /^={1,2}$/;
+var sr = /^[\s]*={1,2}[\s]+$/;
+var Qn = /^ {0,3}(?:[-+*]|(\d{1,9})[.)])(?: +|\t)/;
+var Zn = /^ {0,3}>/;
+var or = /^[ \t]*/;
+var lr = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)/;
+var ar = /^ {0,3}(?:#{1,6}(?:[ \t]|$)|`{3}|~{3}|<)/;
+var cr = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
+var ur = (n) => {
   var t, r;
   let e = 0;
-  for (let i of (r = (t = Qt.exec(n)) == null ? void 0 : t[0]) != null ? r : "") e += i === "	" ? 4 - e % 4 : 1;
+  for (let i of (r = (t = or.exec(n)) == null ? void 0 : t[0]) != null ? r : "") e += i === "	" ? 4 - e % 4 : 1;
   return e;
 };
-var Vt = (n) => {
+var dr = (n) => {
   for (let e = n.length - 1; e >= 0; e--) {
-    let t = n[e], r = zn.exec(t);
-    if ((r == null ? void 0 : r[1]) === void 0) return t.trim().length === 0 || !!r || jn.test(t);
+    let t = n[e], r = Qn.exec(t);
+    if ((r == null ? void 0 : r[1]) === void 0) return t.trim().length === 0 || !!r || Zn.test(t);
     if (r[1] === "1") return true;
   }
   return true;
 };
-var Jt = (n, e, t) => {
-  let r = zn.exec(n);
-  return r ? r[1] !== void 0 && !Vt(t) ? false : Zt(e) < r[0].length : jn.test(n);
+var fr = (n, e, t) => {
+  let r = Qn.exec(n);
+  return r ? r[1] !== void 0 && !dr(t) ? false : ur(e) < r[0].length : Zn.test(n);
 };
-var Yn = (n) => {
+var un = (n, e = Number.POSITIVE_INFINITY) => {
+  let t = 0, r = 0;
+  for (; t < e; ) {
+    let i = r;
+    for (; n[i] === " " && i - r < 3; ) i += 1;
+    if (n[i] !== ">") break;
+    t += 1, r = n[i + 1] === " " ? i + 2 : i + 1;
+  }
+  return { depth: t, rest: n.slice(r) };
+};
+var Vn = (n) => n.trim().length === 0 || ar.test(n) || cr.test(n);
+var mr = (n, e) => {
+  for (let t = n.length - 1; t >= 0; t--) {
+    let r = un(n[t]);
+    if (r.depth === e) return t < n.length - 1 && Vn(r.rest) ? -1 : t;
+    if (r.depth > e || Vn(r.rest) || lr.test(r.rest)) return -1;
+  }
+  return -1;
+};
+var Jn = (n) => {
   if (!n || typeof n != "string") return n;
   let e = n.lastIndexOf(`
 `);
   if (e === -1) return n;
-  let t = n.substring(e + 1), r = n.substring(0, e), i = t.trim();
-  if (Xt.test(i) && !t.match(zt)) {
-    let o = r.split(`
-`), s = o.at(-1);
-    if (s && s.trim().length > 0 && !Jt(s, t, o)) return `${n}​`;
-  }
-  if (jt.test(i) && !t.match(Yt)) {
-    let s = r.split(`
-`).at(-1);
-    if (s && s.trim().length > 0) return `${n}​`;
-  }
-  return n;
+  let t = un(n.substring(e + 1)), r = t.rest, i = r.trim(), s = er.test(i) && (!r.match(tr) || rr.test(r)), o = ir.test(i) && !r.match(sr);
+  if (!(s || o) || g(n).openFence) return n;
+  let l = n.substring(0, e).split(`
+`), a = mr(l, t.depth);
+  if (a === -1) return n;
+  let c = l.slice(0, a + 1), u = t.depth === 0 ? c : c.map((f) => {
+    let p = un(f, t.depth);
+    return p.depth < t.depth ? "" : p.rest;
+  }), d = u.at(-1);
+  return d && d.trim().length > 0 && !fr(d, r, u) ? `${n}​` : n;
 };
-var nr = String.raw`([\p{L}\p{N}_])~(?!~)(?=[\p{L}\p{N}_])`;
-var er = String.raw`<[a-z][\w-]*\s[^<>\n]*>`;
-var Qn = String.raw`[^\s"'<>\x60()\[\]]`;
-var Zn = String.raw`(?:${Qn}|\(${Qn}*\))*`;
-var tr = String.raw`(?:^|[^a-z])https?:\/\/${Zn}`;
-var rr = String.raw`(?:^|[\t\n\r (*_\[\]~])www\.${Zn}`;
-var ir = new RegExp(`(${er}|${tr}|${rr})|${nr}`, "giu");
-var Vn = (n) => !n || typeof n != "string" || !n.includes("~") ? n : n.replace(ir, (e, t, r, i) => {
+var hr = String.raw`([\p{L}\p{N}_])~(?!~)(?=[\p{L}\p{N}_])`;
+var gr = String.raw`<[a-z][\w-]*\s[^<>\n]*>`;
+var ne = String.raw`[^\s"'<>\x60()\[\]]`;
+var ee = String.raw`(?:${ne}|\(${ne}*\))*`;
+var pr = String.raw`(?:^|[^a-z])https?:\/\/${ee}`;
+var br = String.raw`(?:^|[\t\n\r (*_\[\]~])www\.${ee}`;
+var kr = new RegExp(`(${gr}|${pr}|${br})|${hr}`, "giu");
+var te = (n) => !n || typeof n != "string" || !n.includes("~") ? n : n.replace(kr, (e, t, r, i) => {
   if (t) return e;
-  let o = i + r.length;
-  return M(n, o) ? e : `${r}\\~`;
+  let s = i + r.length;
+  return k(n, s) ? e : `${r}\\~`;
 });
+var Ar = /^(?:[ \t]*>)*[ \t]*(?:[-+*]|\d+[.)])[ \t]+$/;
+var re = (n, e) => {
+  if (!n.endsWith(" ") || n.endsWith("  ")) return n;
+  let t = n.slice(n.lastIndexOf(`
+`) + 1);
+  if (Ar.test(t)) return n;
+  let r = n.slice(0, -1);
+  return e != null && e.pendingInlineMarkers && cn(r, e) !== r ? n : r;
+};
 var P = (n) => n !== false;
-var an = (n) => n === true;
-var S = { SINGLE_TILDE: 0, COMPARISON_OPERATORS: 5, HTML_TAGS: 10, SETEXT_HEADINGS: 15, LINKS: 20, EMPHASIS: 30, INLINE_CODE: 50, KATEX: 70, INLINE_KATEX: 75, DEFAULT: 100 };
-var or = [{ handler: { name: "singleTilde", handle: Vn, priority: S.SINGLE_TILDE }, optionKey: "singleTilde" }, { handler: { name: "comparisonOperators", handle: En, priority: S.COMPARISON_OPERATORS }, optionKey: "comparisonOperators" }, { handler: { name: "htmlTags", handle: Gn, priority: S.HTML_TAGS }, optionKey: "htmlTags" }, { handler: { name: "setextHeadings", handle: Yn, priority: S.SETEXT_HEADINGS }, optionKey: "setextHeadings" }, { handler: { name: "links", handle: ln, priority: S.LINKS }, optionKey: "links", earlyReturn: (n) => n.endsWith("](streamdown:incomplete-link)") || n.endsWith(`](${T})`) }, { handler: { name: "emphasis", handle: (n) => n, priority: S.EMPHASIS }, optionKey: "italic" }, { handler: { name: "inlineCode", handle: N, priority: S.INLINE_CODE }, optionKey: "inlineCode" }, { handler: { name: "katex", handle: en, priority: S.KATEX }, optionKey: "katex" }, { handler: { name: "inlineKatex", handle: tn, priority: S.INLINE_KATEX }, optionKey: "inlineKatex" }];
-var sr = (n, e, t) => {
-  let r = h(n);
-  if (r.openSpan || C(r, n.length - 1, e.inlineMath) || P(t == null ? void 0 : t.katex) && en(n) !== n || an(t == null ? void 0 : t.inlineKatex) && tn(n) !== n) return n;
-  let i = n.endsWith(`](${T})`) ? T : "streamdown:incomplete-link", o = n.length - i.length - 3, s = v(n, o);
-  if (s === -1) return n;
-  let l = `${n.slice(0, s + 1)}x${n.slice(o)}`, a = j(l, e), c = a.startsWith(l) ? a.slice(l.length) : "";
+var Y = (n) => n === true;
+var T = { SINGLE_TILDE: 0, COMPARISON_OPERATORS: 5, HTML_TAGS: 10, SETEXT_HEADINGS: 15, LINKS: 20, EMPHASIS: 30, INLINE_CODE: 50, KATEX: 70, INLINE_KATEX: 75, DEFAULT: 100 };
+var Ir = [{ handler: { name: "singleTilde", handle: te, priority: T.SINGLE_TILDE }, optionKey: "singleTilde" }, { handler: { name: "comparisonOperators", handle: En, priority: T.COMPARISON_OPERATORS }, optionKey: "comparisonOperators" }, { handler: { name: "htmlTags", handle: zn, priority: T.HTML_TAGS }, optionKey: "htmlTags" }, { handler: { name: "setextHeadings", handle: Jn, priority: T.SETEXT_HEADINGS }, optionKey: "setextHeadings" }, { handler: { name: "links", handle: an, priority: T.LINKS }, optionKey: "links", earlyReturn: (n) => n.endsWith("](streamdown:incomplete-link)") || n.endsWith(`](${S})`) }, { handler: { name: "emphasis", handle: (n) => n, priority: T.EMPHASIS }, optionKey: "italic" }, { handler: { name: "inlineCode", handle: N, priority: T.INLINE_CODE }, optionKey: "inlineCode" }, { handler: { name: "katex", handle: on, priority: T.KATEX }, optionKey: "katex" }, { handler: { name: "inlineKatex", handle: ln, priority: T.INLINE_KATEX }, optionKey: "inlineKatex" }];
+var Er = (n, e, t) => {
+  let r = g(n);
+  if (r.openSpan || O(r, n.length - 1, e.inlineMath) || P(t == null ? void 0 : t.katex) && on(n) !== n || Y(t == null ? void 0 : t.inlineKatex) && ln(n) !== n) return n;
+  let i = n.endsWith(`](${S})`) ? S : "streamdown:incomplete-link", s = n.length - i.length - 3, o = j(n, s);
+  if (o === -1) return n;
+  let l = `${n.slice(0, o + 1)}x${n.slice(s)}`, a = X(l, e), c = a.startsWith(l) ? a.slice(l.length) : "";
   if (c === "") return n;
   let u = n + c;
-  return j(u, e) === u ? u : n;
+  return X(u, e) === u ? u : n;
 };
-var lr = (n) => {
+var Mr = (n) => {
   var i;
-  let e = (i = n == null ? void 0 : n.linkMode) != null ? i : "protocol", t = { bold: P(n == null ? void 0 : n.bold), boldItalic: P(n == null ? void 0 : n.boldItalic), inlineCode: P(n == null ? void 0 : n.inlineCode), inlineMath: an(n == null ? void 0 : n.inlineKatex), italic: P(n == null ? void 0 : n.italic), strikethrough: P(n == null ? void 0 : n.strikethrough) }, r = t.bold || t.boldItalic || t.italic || t.strikethrough;
-  return or.filter(({ handler: o, optionKey: s }) => o.name === "links" ? P(n == null ? void 0 : n.links) || P(n == null ? void 0 : n.images) : o.name === "emphasis" ? r : o.name === "inlineKatex" ? an(n == null ? void 0 : n.inlineKatex) : P(n == null ? void 0 : n[s])).map(({ handler: o, earlyReturn: s }) => o.name === "links" ? { handler: A(E({}, o), { handle: (l) => ln(l, e, t.inlineCode) }), earlyReturn: e === "protocol" ? s : void 0, finish: r ? (l) => sr(l, t, n) : void 0 } : o.name === "emphasis" ? { handler: A(E({}, o), { handle: (l) => j(l, t) }), earlyReturn: s } : { handler: o, earlyReturn: s });
+  let e = (i = n == null ? void 0 : n.linkMode) != null ? i : "protocol", t = { bold: P(n == null ? void 0 : n.bold), boldItalic: P(n == null ? void 0 : n.boldItalic), cjkAutolinkBoundary: Y(n == null ? void 0 : n.cjkAutolinkBoundary), inlineCode: P(n == null ? void 0 : n.inlineCode), inlineMath: Y(n == null ? void 0 : n.inlineKatex), italic: P(n == null ? void 0 : n.italic), strikethrough: P(n == null ? void 0 : n.strikethrough) }, r = t.bold || t.boldItalic || t.italic || t.strikethrough;
+  return Ir.filter(({ handler: s, optionKey: o }) => s.name === "links" ? P(n == null ? void 0 : n.links) || P(n == null ? void 0 : n.images) : s.name === "emphasis" ? r : s.name === "inlineKatex" ? Y(n == null ? void 0 : n.inlineKatex) : P(n == null ? void 0 : n[o])).map(({ handler: s, earlyReturn: o }) => s.name === "links" ? { handler: E(I({}, s), { handle: (l) => an(l, e, t.inlineCode) }), earlyReturn: e === "protocol" ? o : void 0, finish: r ? (l) => Er(l, t, n) : void 0 } : s.name === "emphasis" ? { handler: E(I({}, s), { handle: (l) => X(l, t) }), earlyReturn: o } : { handler: s, earlyReturn: o });
 };
-var ar = (n) => {
+var Or = (n) => {
   let e = n.length - 1;
-  if (n[e] !== "\\" || I(n, e)) return false;
-  let t = h(n);
-  return t.regions[e] === f.PROSE && !C(t, e);
+  if (n[e] !== "\\" || M(n, e)) return false;
+  let t = g(n);
+  return t.regions[e] === h.PROSE && !O(t, e);
 };
-var cr = (n, e) => {
-  var l;
+var Rr = (n, e) => {
+  var a;
   if (!n || typeof n != "string") return n;
-  let t = n.endsWith(" ") && !n.endsWith("  ") ? n.slice(0, -1) : n, r = lr(e), i = ((l = e == null ? void 0 : e.handlers) != null ? l : []).map((a) => {
-    var c;
-    return { handler: A(E({}, a), { priority: (c = a.priority) != null ? c : S.DEFAULT }), earlyReturn: void 0, finish: void 0 };
-  }), o = [...r, ...i].sort((a, c) => {
-    var u, d;
-    return ((u = a.handler.priority) != null ? u : 0) - ((d = c.handler.priority) != null ? d : 0);
-  }), s = (a) => {
-    let c = a;
-    for (let { handler: u, earlyReturn: d, finish: g } of o) if (c = u.handle(c), d != null && d(c)) return g ? g(c) : c;
-    return c.endsWith(" ") && !c.endsWith("  ") ? c.slice(0, -1) : c;
+  let t = e != null && e.pendingInlineMarkers ? cn(n, e) : n, r = re(t, e), i = Mr(e), s = ((a = e == null ? void 0 : e.handlers) != null ? a : []).map((c) => {
+    var u;
+    return { handler: E(I({}, c), { priority: (u = c.priority) != null ? u : T.DEFAULT }), earlyReturn: void 0, finish: void 0 };
+  }), o = [...i, ...s].sort((c, u) => {
+    var d, f;
+    return ((d = c.handler.priority) != null ? d : 0) - ((f = u.handler.priority) != null ? f : 0);
+  }), l = (c) => {
+    let u = c;
+    for (let { handler: d, earlyReturn: f, finish: p } of o) if (u = d.handle(u), f != null && f(u)) return p ? p(u) : u;
+    return re(u, e);
   };
   try {
-    if (!ar(t)) return s(t);
-    let a = `${t}\\`, c = s(a);
-    return c === a ? t : c;
+    if (!Or(r)) return l(r);
+    let c = `${r}\\`, u = l(c);
+    return u === c ? r : u;
   } finally {
-    hn();
+    pn();
   }
 };
-var ci = cr;
+var wi = Rr;
 function keepTypedListItemNumber(list2, typed2, store) {
   const item = list2.children.at(-1);
   const previous3 = list2.children.at(-2);
@@ -15980,7 +16139,7 @@ function parseMarkdown(text4) {
   if (text4.includes("[!")) forEachGitHubCallout(tree, (quote, kind) => quote.callout = kind);
   return tree;
 }
-var closeMarks = (text4) => ci(text4, { linkMode: "text-only", katex: false, inlineKatex: false });
+var closeMarks = (text4) => wi(text4, { linkMode: "text-only", katex: false, inlineKatex: false });
 
 // sidechat/features/markdown/colours.js
 var MOST = 5e4;
@@ -16026,7 +16185,7 @@ function nodesOf(line, tokens) {
   for (const token of tokens) {
     const words2 = line.slice(token.offset, token.offset + token.content.length);
     end = token.offset + words2.length;
-    const colours = Object.entries(token.htmlStyle ?? {}).filter(([k, v2]) => highlighter.plain[k] !== v2);
+    const colours = Object.entries(token.htmlStyle ?? {}).filter(([k2, v2]) => highlighter.plain[k2] !== v2);
     if (!colours.length || !words2.trim()) {
       if (out.at(-1)?.nodeType === 3) out.at(-1).appendData(words2);
       else out.push(document.createTextNode(words2));
@@ -16101,7 +16260,7 @@ function createColours() {
         const row = live.lineCount - 1;
         const from = { line: row, character: live.getLineLength(row) };
         live.applyEdits([{ range: { start: from, end: from }, newText: text4.slice(at2, to) }]);
-        for (const x of lastLine) x.remove();
+        for (const x2 of lastLine) x2.remove();
         const out = [];
         const lines = text4.slice(lineStart, to).split("\n");
         for (const [i, line] of lines.entries()) {
@@ -16200,7 +16359,7 @@ function untilClear(text4) {
     const mark = last.replace(/^[\s>]*/, "").trimEnd();
     return { text: code2.opens || mark && code2.fence.startsWith(mark) ? before : text4, code: !code2.opens };
   }
-  if (UNDECIDED.some((x) => x.test(last))) return { text: before };
+  if (UNDECIDED.some((x2) => x2.test(last))) return { text: before };
   if (!/^[\s>]*\|/.test(last || lines.at(-2) || "")) {
     const at2 = Math.max(0, text4.length - 300);
     return { text: text4.slice(0, at2) + text4.slice(at2).replace(HALF, "") };
@@ -16221,7 +16380,7 @@ function numberRoom(list2) {
   return widest > 2 ? `${widest - 2}ch` : "";
 }
 function isBoldLine(paragraph) {
-  const kids = paragraph.children.filter((x) => x.type !== "text" || x.value.trim());
+  const kids = paragraph.children.filter((x2) => x2.type !== "text" || x2.value.trim());
   return kids.length === 1 && kids[0].type === "strong";
 }
 function meaningOf(node2) {
@@ -16343,7 +16502,7 @@ function createDraw(side2) {
         return n.type;
     }
   }
-  const isTight = (list2) => !list2.spread && list2.children.every((x) => !x.spread);
+  const isTight = (list2) => !list2.spread && list2.children.every((x2) => !x2.spread);
   const textOf = (n, about) => about.text.slice(n.position.start.offset, n.position.end.offset);
   const keyOf2 = (n, about) => `${kindOf(n, about)} ${textOf(n, about)}${about.refers ? meaningOf(n) : ""}`;
   const kidsOf = (n) => n.type === "table" ? n.children.slice(1) : n.children;
@@ -16553,8 +16712,8 @@ function queue(side2) {
   const done = /* @__PURE__ */ new Set();
   const edits = /* @__PURE__ */ new Map();
   let can = false;
-  const newId = () => [...crypto.getRandomValues(new Uint8Array(8))].map((x) => x.toString(16).padStart(2, "0")).join("");
-  const subOf = (s) => [...subjects.values()].find((x) => x.tabs.includes(s.id));
+  const newId = () => [...crypto.getRandomValues(new Uint8Array(8))].map((x2) => x2.toString(16).padStart(2, "0")).join("");
+  const subOf = (s) => [...subjects.values()].find((x2) => x2.tabs.includes(s.id));
   const busy = (s) => Boolean(s.sending || answering(s.id));
   const keeper = () => side2.get("keeper", "drafts");
   const sendable = (s, a) => Boolean(s.draft.trim()) && !side2.draft.held(s) && !side2.say.blind(s, a);
@@ -16641,7 +16800,7 @@ function queue(side2) {
   }
   function look2(s) {
     const card = cards.get(s);
-    if (!card || card.going || !chats2.get(s.id)?.turns.some((x) => x.queued === card.id)) return;
+    if (!card || card.going || !chats2.get(s.id)?.turns.some((x2) => x2.queued === card.id)) return;
     drop(s, card);
     void unkeep(s.id, card.id);
     side2.shell.draw();
@@ -16663,13 +16822,13 @@ function queue(side2) {
   async function remove(s) {
     const card = cards.get(s);
     if (!card || card.going) return;
-    const alone = side2.all("item").map((k) => [k, (card.asks[k.id] ?? []).filter((x) => !x.id || !s[k.id].some((y2) => y2.id === x.id))]);
+    const alone = side2.all("item").map((k2) => [k2, (card.asks[k2.id] ?? []).filter((x2) => !x2.id || !s[k2.id].some((y2) => y2.id === x2.id))]);
     drop(s, card);
     const gone = unkeep(s.id, card.id);
     side2.shell.draw();
     side2.composer.input.focus({ preventScroll: true });
     await gone;
-    for (const [k, xs] of alone) for (const x of xs) k.dropped?.(s, x);
+    for (const [k2, xs] of alone) for (const x2 of xs) k2.dropped?.(s, x2);
   }
   side2.on("opened", (_sub, got) => {
     can = got.can?.next === true;
@@ -16742,7 +16901,7 @@ function queue(side2) {
   });
   side2.add("holder", {
     id: "queue",
-    asks: (s) => [cards, pending2, edits].flatMap((x) => x.get(s)?.asks ?? [])
+    asks: (s) => [cards, pending2, edits].flatMap((x2) => x2.get(s)?.asks ?? [])
   });
   side2.add("problem", { id: "asked-already", cures: [] });
   side2.add("key", {
@@ -16780,8 +16939,8 @@ function queue(side2) {
   });
   const node2 = el2("div", { class: "f-queue" });
   const marksOf = ({ quotes = [], files = [], skills: skills2 = [] }) => [
-    ...skills2.map((x) => `/${x.name}`),
-    ...files.map((x) => x.name),
+    ...skills2.map((x2) => `/${x2.name}`),
+    ...files.map((x2) => x2.name),
     ...quotes.length ? [quotes.length > 1 ? fill(t.queueQuotes, { n: quotes.length }) : t.queueQuote] : []
   ];
   function early(s, why) {
@@ -16818,7 +16977,7 @@ function queue(side2) {
           marks.length > 0 && el2(
             "div",
             { class: "f-queue-marks" },
-            marks.map((x) => el2("span", { class: "f-queue-mark", title: x }, x))
+            marks.map((x2) => el2("span", { class: "f-queue-mark", title: x2 }, x2))
           ),
           el2(
             "p",
@@ -16865,17 +17024,17 @@ function createSteps(side2) {
   const { el: el2, text: t } = side2.host;
   const { icon } = side2.kit;
   for (const [id, path2] of Object.entries(ICONS2)) side2.add("icon", { id: `step-${id}`, path: path2 });
-  const iconOf = (does, x) => does === "run" ? "terminal" : does === "skill" ? "skill" : does === "note" ? "message" : `step-${does === "other" && x.tool?.startsWith("mcp__") ? "plug" : does}`;
-  const stepWords = (x) => {
-    const { does, tool } = stepDoes(x);
-    const told = does === "run" && x.input && !x.input.includes(x.title.replace(/… \[cut\]$/, ""));
+  const iconOf = (does, x2) => does === "run" ? "terminal" : does === "skill" ? "skill" : does === "note" ? "message" : `step-${does === "other" && x2.tool?.startsWith("mcp__") ? "plug" : does}`;
+  const stepWords = (x2) => {
+    const { does, tool } = stepDoes(x2);
+    const told = does === "run" && x2.input && !x2.input.includes(x2.title.replace(/… \[cut\]$/, ""));
     const word = told ? "" : fill(t.does[does], { tool });
     return {
       does: told ? "run told" : does,
-      icon: iconOf(does, x),
+      icon: iconOf(does, x2),
       word,
       // WHY: a line cut at its end would show where a file is and never which one.
-      title: x.title === x.tool ? "" : does === "read" || does === "change" ? x.title.replace(/^.*\/(?=[^/]+\/[^/]+$)/, "") : x.title
+      title: x2.title === x2.tool ? "" : does === "read" || does === "change" ? x2.title.replace(/^.*\/(?=[^/]+\/[^/]+$)/, "") : x2.title
     };
   };
   function stepRow(box) {
@@ -16921,16 +17080,16 @@ function createSteps(side2) {
       )
     );
   }
-  function putStep(r, x, growing2) {
-    const status = !growing2 && x.status === "running" ? "stopped" : x.status;
-    const now = JSON.stringify([x, status]);
+  function putStep(r, x2, growing2) {
+    const status = !growing2 && x2.status === "running" ? "stopped" : x2.status;
+    const now = JSON.stringify([x2, status]);
     if (r.now === now) return;
     r.now = now;
-    r.step = x;
-    const { does, icon: name, word, title } = stepWords(x);
+    r.step = x2;
+    const { does, icon: name, word, title } = stepWords(x2);
     const said = { failed: t.stepFailed, denied: t.stepDenied, stopped: t.stepStopped }[status];
     r.go.className = `c-step ${does} ${status}`;
-    r.go.title = `${word} ${x.title}`.trim();
+    r.go.title = `${word} ${x2.title}`.trim();
     r.go.replaceChildren(
       ...[
         icon(name, 14),
@@ -16945,7 +17104,7 @@ function createSteps(side2) {
   }
   function thinks(box, did) {
     clearTimeout(box.later);
-    if (did.some((x) => x.status === "running")) {
+    if (did.some((x2) => x2.status === "running")) {
       box.rests = 0;
       return false;
     }
@@ -16972,19 +17131,19 @@ function createSteps(side2) {
       box.left = el2("p", { class: "c-note", hidden: true });
       box.node.replaceChildren(box.head, box.left, box.list);
     }
-    const did = steps.filter((x) => x.kind !== "note");
-    const bad = did.filter((x) => x.status === "failed" || x.status === "denied");
+    const did = steps.filter((x2) => x2.kind !== "note");
+    const bad = did.filter((x2) => x2.status === "failed" || x2.status === "denied");
     box.keeps = growing2 || Boolean(box.keeps && !s.stick);
     const open = new Set(
       box.open ? steps : [
-        ...box.keeps ? steps.filter((x, i) => i >= steps.length - LIVE_STEPS || box.rows.get(x.id)?.open) : [],
+        ...box.keeps ? steps.filter((x2, i) => i >= steps.length - LIVE_STEPS || box.rows.get(x2.id)?.open) : [],
         ...bad.slice(-BAD_STEPS),
         // WHY: what was cut off half way is what someone has to look at.
-        ...growing2 ? [] : did.filter((x) => x.status === "running")
+        ...growing2 ? [] : did.filter((x2) => x2.status === "running")
       ]
     );
     const n = did.length + (turn.stepsLeftOut ?? 0);
-    const failed = bad.filter((x) => x.status === "failed").length;
+    const failed = bad.filter((x2) => x2.status === "failed").length;
     const more = open.size < steps.length || box.open;
     const works = growing2 && phase !== "streaming";
     const words2 = [
@@ -17006,23 +17165,23 @@ function createSteps(side2) {
     box.head.setAttribute("aria-expanded", String(Boolean(box.open)));
     box.left.hidden = !box.open || !turn.stepsLeftOut;
     if (!box.left.hidden) box.left.textContent = fill(t.stepsLeftOut, { n: turn.stepsLeftOut });
-    const known = new Set(steps.map((x) => x.id));
+    const known = new Set(steps.map((x2) => x2.id));
     for (const [id, r] of box.rows)
       if (!known.has(id)) {
         r.node.remove();
         box.rows.delete(id);
       }
     let place = box.list.firstChild;
-    for (const x of steps) {
-      let r = box.rows.get(x.id);
-      if (!r && !open.has(x)) continue;
+    for (const x2 of steps) {
+      let r = box.rows.get(x2.id);
+      if (!r && !open.has(x2)) continue;
       if (!r) {
         r = stepRow(box);
-        box.rows.set(x.id, r);
+        box.rows.set(x2.id, r);
       }
-      putStep(r, x, growing2);
-      r.node.classList.toggle("gone", !open.has(x));
-      r.node.inert = !open.has(x);
+      putStep(r, x2, growing2);
+      r.node.classList.toggle("gone", !open.has(x2));
+      r.node.inert = !open.has(x2);
       if (r.node === place) place = place.nextSibling;
       else box.list.insertBefore(r.node, place);
     }
@@ -17062,7 +17221,7 @@ function createWant(side2) {
       for (const b of card.querySelectorAll("button"))
         if (on2) b.setAttribute("aria-disabled", "true");
         else b.removeAttribute("aria-disabled");
-      for (const x of card.querySelectorAll("input")) x.readOnly = on2;
+      for (const x2 of card.querySelectorAll("input")) x2.readOnly = on2;
     };
     const reply = async (allow, answers) => {
       if (going) return;
@@ -17136,7 +17295,7 @@ function createWant(side2) {
         look2();
       };
       const options = (q2.options ?? []).map(
-        (x) => el2(
+        (x2) => el2(
           "button",
           {
             class: `c-option${q2.multiSelect ? " many" : ""}`,
@@ -17144,17 +17303,17 @@ function createWant(side2) {
             "aria-pressed": "false",
             onclick: (ev) => {
               if (ev.currentTarget.getAttribute("aria-disabled")) return;
-              if (at2) return void reply(true, { [q2.id]: { options: [x.id] } });
+              if (at2) return void reply(true, { [q2.id]: { options: [x2.id] } });
               texts[i].value = "";
-              const on2 = picks[i].has(x.id);
+              const on2 = picks[i].has(x2.id);
               if (!q2.multiSelect) picks[i].clear();
-              if (on2) picks[i].delete(x.id);
-              else picks[i].add(x.id);
+              if (on2) picks[i].delete(x2.id);
+              else picks[i].add(x2.id);
               drawPicks();
             }
           },
-          el2("span", null, x.label),
-          x.description && el2("span", { class: "c-option-why" }, x.description)
+          el2("span", null, x2.label),
+          x2.description && el2("span", { class: "c-option-why" }, x2.description)
         )
       );
       texts[i] = el2("input", {
@@ -17264,7 +17423,7 @@ function createFiles(side2) {
     s.files = [...s.files, ...added];
     side2.composer.drawComposer();
     if (current() === s) side2.composer.takeFocus();
-    for (const [i, x] of added.entries()) void readFile(x, list2[i]);
+    for (const [i, x2] of added.entries()) void readFile(x2, list2[i]);
   }
   const pieces = [];
   async function room() {
@@ -17275,10 +17434,10 @@ function createFiles(side2) {
       await new Promise((r) => setTimeout(r, pieces[0] + PIECES_MS - now));
     }
   }
-  async function readFile(x, file) {
+  async function readFile(x2, file) {
     const send = async (piece) => {
       await room();
-      if (x.gone && !piece.drop) {
+      if (x2.gone && !piece.drop) {
         if (piece.id) void ask("attach", { id: piece.id, drop: true });
         throw new Error("gone");
       }
@@ -17288,43 +17447,43 @@ function createFiles(side2) {
     };
     try {
       const { blob, thumb } = await sideShrink(file).catch(() => ({ blob: file, thumb: "" }));
-      if (x.gone) return;
-      x.thumb = thumb;
+      if (x2.gone) return;
+      x2.thumb = thumb;
       drawFiles();
       if (blob.size > MAX_FILE_BYTES)
         throw Object.assign(new Error("too big"), { got: { code: "file-too-big" } });
       const got = await sideUpload(
         blob,
-        x.name,
+        x2.name,
         send,
         (part) => {
-          x.part = part;
-          drawPart(x);
+          x2.part = part;
+          drawPart(x2);
         },
-        () => Boolean(x.gone)
+        () => Boolean(x2.gone)
       );
-      if (x.gone || !got) return;
-      arrived(x, got);
+      if (x2.gone || !got) return;
+      arrived(x2, got);
     } catch (err) {
-      failed(x, err.got ?? { code: "file-gone" });
+      failed(x2, err.got ?? { code: "file-gone" });
     }
   }
-  function arrived(x, got) {
-    Object.assign(x, got, { busy: false });
-    if (x.thumb) thumbs.set(x.id, x.thumb);
-    else if (side2.draft.isPicture(x)) loadThumb(x, "");
-    live.textContent = fill(t.fileReady, { name: x.name });
+  function arrived(x2, got) {
+    Object.assign(x2, got, { busy: false });
+    if (x2.thumb) thumbs.set(x2.id, x2.thumb);
+    else if (side2.draft.isPicture(x2)) loadThumb(x2, "");
+    live.textContent = fill(t.fileReady, { name: x2.name });
     side2.composer.drawComposer();
   }
-  function failed(x, got) {
-    const s = x.gone ? null : side2.draft.holderOf(x);
+  function failed(x2, got) {
+    const s = x2.gone ? null : side2.draft.holderOf(x2);
     if (!s) return;
-    s.files = s.files.filter((y2) => y2 !== x);
-    s.fileError = { ...got, name: shortName(x) };
+    s.files = s.files.filter((y2) => y2 !== x2);
+    s.fileError = { ...got, name: shortName(x2) };
     side2.composer.drawComposer();
   }
   async function addPath(s, path2) {
-    if (s.files.some((x2) => x2.path === path2 || path2.includes("/") && x2.name === path2)) return true;
+    if (s.files.some((x3) => x3.path === path2 || path2.includes("/") && x3.name === path2)) return true;
     const about = side2.places.aboutOf(s);
     if (!about) return false;
     s.fileError = placesIn(s) < 1 ? { code: "too-many-files" } : null;
@@ -17332,30 +17491,30 @@ function createFiles(side2) {
       side2.composer.drawComposer();
       return false;
     }
-    const x = { key: `f${++side2.now.seq}`, name: path2, path: path2, type: "", part: 0, busy: true };
-    s.files = [...s.files, x];
+    const x2 = { key: `f${++side2.now.seq}`, name: path2, path: path2, type: "", part: 0, busy: true };
+    s.files = [...s.files, x2];
     side2.composer.drawComposer();
     const got = await ask("attach", { path: path2, ...about });
-    if (got.ok && x.gone) void ask("attach", { id: got.id, drop: true });
-    else if (got.ok) arrived(x, got.file);
-    else failed(x, got.code === "file-gone" ? { code: "file-not-there" } : got);
-    return Boolean(got.ok) && !x.gone;
+    if (got.ok && x2.gone) void ask("attach", { id: got.id, drop: true });
+    else if (got.ok) arrived(x2, got.file);
+    else failed(x2, got.code === "file-gone" ? { code: "file-not-there" } : got);
+    return Boolean(got.ok) && !x2.gone;
   }
-  function dropFile(s, x) {
-    x.gone = true;
-    s.files = s.files.filter((y2) => y2 !== x);
+  function dropFile(s, x2) {
+    x2.gone = true;
+    s.files = s.files.filter((y2) => y2 !== x2);
     s.fileError = null;
-    if (!x.id || x.busy) return;
-    s.out = [...s.out ?? [], x.id];
+    if (!x2.id || x2.busy) return;
+    s.out = [...s.out ?? [], x2.id];
     const used = [...slots.values()].some((o) => {
       const mine = [
         o.sending,
         ...o === s ? [] : [{ files: o.files }, o.error && side2.draft.stillIn(o, o.error)],
-        ...side2.all("holder").flatMap((k) => k.asks(o))
+        ...side2.all("holder").flatMap((k2) => k2.asks(o))
       ];
-      return mine.some((y2) => y2?.files?.some((z2) => z2.id === x.id));
+      return mine.some((y2) => y2?.files?.some((z2) => z2.id === x2.id));
     });
-    if (!used) void ask("attach", { id: x.id, drop: true });
+    if (!used) void ask("attach", { id: x2.id, drop: true });
   }
   async function shoot() {
     const s = current();
@@ -17371,7 +17530,7 @@ function createFiles(side2) {
     side2.composer.drawComposer();
     const got = await ask("capture", {}, CAPTURE_MS);
     const to = side2.draft.homeOf(s);
-    for (const x of [s, to]) if (x) x.shooting = false;
+    for (const x2 of [s, to]) if (x2) x2.shooting = false;
     const taken = got.file && to && placesIn(to) > 0;
     if (got.file && !taken) void ask("attach", { id: got.file.id, drop: true });
     live.textContent = taken ? fill(t.fileReady, { name: got.file.name }) : "";
@@ -17386,30 +17545,30 @@ function createFiles(side2) {
   }
   let thumbing = Promise.resolve();
   const asked = /* @__PURE__ */ new Set();
-  function loadThumb(x, chat) {
-    if (thumbs.has(x.id) || asked.has(x.id)) return;
-    asked.add(x.id);
+  function loadThumb(x2, chat) {
+    if (thumbs.has(x2.id) || asked.has(x2.id)) return;
+    asked.add(x2.id);
     thumbing = thumbing.then(async () => {
       const parts = [];
       for (let at2 = 0, size = 1; at2 < size; ) {
         await room();
-        const got = await ask("file", { id: x.id, at: at2, ...chat ? { chat } : {} });
-        if (!got.ok || !got.data) return void asked.delete(x.id);
+        const got = await ask("file", { id: x2.id, at: at2, ...chat ? { chat } : {} });
+        if (!got.ok || !got.data) return void asked.delete(x2.id);
         const bytes = Uint8Array.from(atob(got.data), (c) => c.charCodeAt(0));
         parts.push(bytes);
         at2 += bytes.length;
         size = got.size;
       }
-      const { thumb } = await sideShrink(new Blob(parts, { type: x.type })).catch(() => ({ thumb: "" }));
+      const { thumb } = await sideShrink(new Blob(parts, { type: x2.type })).catch(() => ({ thumb: "" }));
       if (!thumb) return;
-      thumbs.set(x.id, thumb);
-      for (const img of side2.shell.node.querySelectorAll(`[data-file="${x.id}"]`))
-        img.replaceChildren(face(x));
+      thumbs.set(x2.id, thumb);
+      for (const img of side2.shell.node.querySelectorAll(`[data-file="${x2.id}"]`))
+        img.replaceChildren(face(x2));
       drawFiles();
     });
   }
   function loadThumbs(s) {
-    for (const x of s.files) if (x.id && side2.draft.isPicture(x) && !thumbOf(x)) loadThumb(x, "");
+    for (const x2 of s.files) if (x2.id && side2.draft.isPicture(x2) && !thumbOf(x2)) loadThumb(x2, "");
   }
   const inSight = typeof IntersectionObserver === "function" ? new IntersectionObserver((all2) => {
     for (const { isIntersecting, target } of all2) {
@@ -17418,40 +17577,40 @@ function createFiles(side2) {
       target._load();
     }
   }) : null;
-  const shortName = (x) => x.name.split("/").at(-1);
-  const thumbOf = (x) => x.thumb || thumbs.get(x.id);
-  function face(x) {
-    const src = thumbOf(x);
-    return src ? el2("img", { class: "c-file-img", key: "img", src, alt: shortName(x), draggable: "false" }) : el2(
+  const shortName = (x2) => x2.name.split("/").at(-1);
+  const thumbOf = (x2) => x2.thumb || thumbs.get(x2.id);
+  function face(x2) {
+    const src = thumbOf(x2);
+    return src ? el2("img", { class: "c-file-img", key: "img", src, alt: shortName(x2), draggable: "false" }) : el2(
       "span",
       { class: "c-file-name", key: "name" },
-      icon(side2.draft.isPicture(x) ? "image" : "file", 13),
-      el2("span", null, shortName(x))
+      icon(side2.draft.isPicture(x2) ? "image" : "file", 13),
+      el2("span", null, shortName(x2))
     );
   }
-  function sentFile(x, s) {
-    const box = el2("span", { class: "c-file", "data-file": x.id, title: x.name }, face(x));
-    if (side2.draft.isPicture(x) && !thumbOf(x)) {
-      box._load = () => loadThumb(x, isDraft(s.id) ? "" : s.id);
+  function sentFile(x2, s) {
+    const box = el2("span", { class: "c-file", "data-file": x2.id, title: x2.name }, face(x2));
+    if (side2.draft.isPicture(x2) && !thumbOf(x2)) {
+      box._load = () => loadThumb(x2, isDraft(s.id) ? "" : s.id);
       if (inSight) inSight.observe(box);
       else box._load();
     }
     return box;
   }
-  const fileChip = (s, x, i) => el2(
+  const fileChip = (s, x2, i) => el2(
     "div",
-    { class: `c-file own${x.busy ? " busy" : ""}`, key: x.key, role: "listitem", title: x.name },
-    face(x),
-    x.busy && el2(
+    { class: `c-file own${x2.busy ? " busy" : ""}`, key: x2.key, role: "listitem", title: x2.name },
+    face(x2),
+    x2.busy && el2(
       "span",
       {
         class: "c-file-part",
         key: "part",
-        "data-part": x.key,
+        "data-part": x2.key,
         role: "progressbar",
-        "aria-label": fill(t.fileReading, { name: x.name })
+        "aria-label": fill(t.fileReading, { name: x2.name })
       },
-      el2("span", { style: `width:${Math.round(x.part * 100)}%` })
+      el2("span", { style: `width:${Math.round(x2.part * 100)}%` })
     ),
     el2(
       "button",
@@ -17459,10 +17618,10 @@ function createFiles(side2) {
         class: "c-file-x",
         key: "x",
         type: "button",
-        title: fill(t.fileDrop, { name: x.name }),
-        "aria-label": fill(t.fileDrop, { name: x.name }),
+        title: fill(t.fileDrop, { name: x2.name }),
+        "aria-label": fill(t.fileDrop, { name: x2.name }),
         onclick: () => {
-          dropFile(s, x);
+          dropFile(s, x2);
           side2.composer.drawComposer();
           (fileBox.querySelectorAll(".c-file-x")[i] ?? side2.composer.input).focus({ preventScroll: true });
         }
@@ -17470,11 +17629,11 @@ function createFiles(side2) {
       icon("clear", 12)
     )
   );
-  function drawPart(x) {
-    const bar = fileBox.querySelector(`[data-part="${x.key}"]`);
+  function drawPart(x2) {
+    const bar = fileBox.querySelector(`[data-part="${x2.key}"]`);
     if (!bar) return;
-    bar.setAttribute("aria-valuenow", String(Math.round(x.part * 100)));
-    bar.firstChild.style.width = `${Math.round(x.part * 100)}%`;
+    bar.setAttribute("aria-valuenow", String(Math.round(x2.part * 100)));
+    bar.firstChild.style.width = `${Math.round(x2.part * 100)}%`;
   }
   function sayBad(bad, s) {
     const why = `${bad.name ? `${bad.name}: ` : ""}${side2.problems.sayWhy(bad)}`;
@@ -17500,7 +17659,7 @@ function createFiles(side2) {
     const said = bad && sayBad(bad, s);
     const key = JSON.stringify([
       s.uid,
-      s.files.map((x) => [x.key, x.type, x.busy, Boolean(thumbOf(x))]),
+      s.files.map((x2) => [x2.key, x2.type, x2.busy, Boolean(thumbOf(x2))]),
       said
     ]);
     if (fileBox._key === key) return;
@@ -17513,19 +17672,19 @@ function createFiles(side2) {
       s.files.length > 0 && el2(
         "div",
         { class: "c-file-row", key: "row", role: "list", "aria-label": t.files },
-        s.files.map((x, i) => fileChip(s, x, i))
+        s.files.map((x2, i) => fileChip(s, x2, i))
       ),
       said && el2("p", { class: "c-note warn", key: "bad", role: "alert" }, said)
     );
     const chips = () => [...fileBox.querySelectorAll(".c-file")];
-    const placeOf = (x) => [x.offsetLeft, x.offsetTop];
-    const was = new Map(moves && !calm2() ? chips().map((x) => [x._key, placeOf(x)]) : []);
+    const placeOf = (x2) => [x2.offsetLeft, x2.offsetTop];
+    const was = new Map(moves && !calm2() ? chips().map((x2) => [x2._key, placeOf(x2)]) : []);
     grow(fileBox, moves, () => moves ? morph2(fileBox, next) : fileBox.replaceChildren(...next.childNodes));
-    for (const x of chips()) {
-      const to = placeOf(x);
-      const [left, top] = (was.get(x._key) ?? to).map((n, i) => n - to[i]);
+    for (const x2 of chips()) {
+      const to = placeOf(x2);
+      const [left, top] = (was.get(x2._key) ?? to).map((n, i) => n - to[i]);
       if (left || top)
-        x.animate([{ translate: `${left}px ${top}px` }, { translate: "0 0" }], {
+        x2.animate([{ translate: `${left}px ${top}px` }, { translate: "0 0" }], {
           duration: MOVE_MS,
           easing: "ease-out"
         });
@@ -17536,11 +17695,11 @@ function createFiles(side2) {
   const dropping = (on2) => side2.shell.node.classList.toggle("dropping", on2);
   function openAdd() {
     const rows = side2.all("attach").map(
-      (x) => el2(
+      (x2) => el2(
         "button",
-        { class: "c-item", type: "button", disabled: Boolean(x.off?.(current())), onclick: () => x.run() },
-        icon(x.icon, 14),
-        el2("span", { class: "c-item-title" }, x.label)
+        { class: "c-item", type: "button", disabled: Boolean(x2.off?.(current())), onclick: () => x2.run() },
+        icon(x2.icon, 14),
+        el2("span", { class: "c-item-title" }, x2.label)
       )
     );
     side2.menus.openPop("add", rows, t.add, true);
@@ -17554,18 +17713,18 @@ function createFiles(side2) {
     over: { fileError: { code: "too-many-files" } },
     placeholder: t.filePlaceholder,
     fresh: { fileError: null },
-    fromAsk: (files) => files.map((x) => ({ ...x, key: x.key ?? x.id })),
+    fromAsk: (files) => files.map((x2) => ({ ...x2, key: x2.key ?? x2.id })),
     // WHY: a file on its way has no id of sideby's yet, and must not look like none.
-    idsOf: (files) => files.map((x) => x.id ?? x.key),
+    idsOf: (files) => files.map((x2) => x2.id ?? x2.key),
     toWire: (files) => files.map(({ id, name }) => ({ id, name })),
     back: filesBack,
-    waits: (s) => s.files.some((x) => x.busy) || Boolean(s.shooting),
+    waits: (s) => s.files.some((x2) => x2.busy) || Boolean(s.shooting),
     dropped: dropFile,
-    still: (files, s) => files.filter((x) => !s.out?.includes(x.id)),
+    still: (files, s) => files.filter((x2) => !s.out?.includes(x2.id)),
     sent: (files, s) => el2(
       "div",
       { class: "c-sent" },
-      files.map((x) => sentFile(x, s))
+      files.map((x2) => sentFile(x2, s))
     )
   });
   side2.add("tray", { id: "files", order: 30, node: fileBox, draw: drawFiles });
@@ -17668,7 +17827,7 @@ function createGive(side2) {
   }
   const giveHint = ({ id, keep }) => {
     const { turns = [] } = chats2.get(id) ?? {};
-    const several = turns.filter((x) => x.status === "done" && x.answer.trim()).length > 1;
+    const several = turns.filter((x2) => x2.status === "done" && x2.answer.trim()).length > 1;
     return several && (keep.edited || keptEdited(keep.text, turns, keep.turns)) ? t.giveYours : t.giveHint;
   };
   async function keepGive(s, clear = false) {
@@ -17723,16 +17882,16 @@ function createGive(side2) {
   function giveEdit(s) {
     const { keep } = s;
     const turns = chats2.get(s.id)?.turns ?? [];
-    const done = turns.filter((x) => x.status === "done" && x.answer.trim());
+    const done = turns.filter((x2) => x2.status === "done" && x2.answer.trim());
     keep.area.disabled = keep.busy;
-    const pickOne = (x) => {
-      const on2 = keep.turns.includes(x.id);
+    const pickOne = (x2) => {
+      const on2 = keep.turns.includes(x2.id);
       const box = el2("input", {
         type: "checkbox",
-        "data-give": x.id,
+        "data-give": x2.id,
         disabled: keep.busy,
         onchange: () => {
-          const next = turns.map((y2) => y2.id).filter((id) => id === x.id ? !on2 : keep.turns.includes(id));
+          const next = turns.map((y2) => y2.id).filter((id) => id === x2.id ? !on2 : keep.turns.includes(id));
           Object.assign(keep, keptPick(keep, turns, next));
           side2.composer.drawComposer();
         }
@@ -17740,9 +17899,9 @@ function createGive(side2) {
       box.checked = on2;
       return el2(
         "label",
-        { class: "c-give-pick", title: x.question.trim() },
+        { class: "c-give-pick", title: x2.question.trim() },
         box,
-        el2("span", { class: "c-item-title" }, x.question.trim())
+        el2("span", { class: "c-item-title" }, x2.question.trim())
       );
     };
     return el2(
@@ -17863,7 +18022,7 @@ function createGive(side2) {
     const chat = chats2.get(s.id);
     const { keep } = s;
     if (keep && keep.area.value !== keep.text) keep.area.value = keep.text;
-    const about = keep ? [keep.turns, keep.busy, keep.error, keep.now, giveHint(s), chat?.turns?.map((x) => x.status)] : [
+    const about = keep ? [keep.turns, keep.busy, keep.error, keep.now, giveHint(s), chat?.turns?.map((x2) => x2.status)] : [
       chat?.kept,
       Boolean(s.unseen),
       s.dropKept,
@@ -17889,7 +18048,7 @@ function createGive(side2) {
       return;
     }
     if (keep && held2 === keep.area) return held2.focus({ preventScroll: true });
-    const find2 = (x) => x && giveBox.querySelector(`[data-give="${x}"]:not(:disabled)`);
+    const find2 = (x2) => x2 && giveBox.querySelector(`[data-give="${x2}"]:not(:disabled)`);
     const back = find2(name) ?? find2(GIVE_NEXT[name]);
     if (back) back.focus({ preventScroll: true });
     else if (keep?.busy) giveBox._lost = name;
@@ -18035,7 +18194,7 @@ function createHistory(side2) {
       place: side2.places.chatsOf(side2.now.at).findIndex((c) => c.id === id)
     };
     const listed = side2.now.open?.kind === "chats" && trip.place >= 0;
-    const held2 = listed && [...side2.menus.pop.children].find((x) => x._key === id)?.contains(document.activeElement);
+    const held2 = listed && [...side2.menus.pop.children].find((x2) => x2._key === id)?.contains(document.activeElement);
     side2.places.gone(id, true);
     if (listed) {
       leaving = trip;
@@ -18054,7 +18213,7 @@ function createHistory(side2) {
     if (side2.now.open?.kind !== "chats") return;
     redrawChats();
     if (!held2) return;
-    const row = [...side2.menus.pop.children].find((x) => x._key === id);
+    const row = [...side2.menus.pop.children].find((x2) => x2._key === id);
     const near = row?.nextElementSibling ?? row?.previousElementSibling;
     (near?.querySelector(".c-item") ?? side2.tabs.strip.querySelector("[data-all]"))?.focus({
       preventScroll: true
@@ -18273,7 +18432,7 @@ function createMenus(side2) {
     const by = { ArrowDown: 1, ArrowUp: -1 }[ev.key];
     if (!by || side2.now.open?.kind !== "chats") return;
     const row = ev.target.closest(".c-kept");
-    const rows = [...pop.querySelectorAll(".c-kept")].filter((x) => !x.inert);
+    const rows = [...pop.querySelectorAll(".c-kept")].filter((x2) => !x2.inert);
     if (!row || !rows.length) return;
     ev.preventDefault();
     rows.at((rows.indexOf(row) + by) % rows.length).querySelector(".c-item").focus();
@@ -18331,12 +18490,12 @@ function createPlaces(side2) {
     if (chat && (!chat.turns || chat.stale)) void side2.sync.load(id);
   }
   function aboutOf(s) {
-    const sub = [...subjects.values()].find((x) => x.tabs.includes(s.id));
+    const sub = [...subjects.values()].find((x2) => x2.tabs.includes(s.id));
     return sub && { session: sub.session.sessionId, sessionAccount: sub.session.account };
   }
   function freeTab(sub, but = []) {
     let id = sub.tabs.find(
-      (x) => isDraft(x) && !but.includes(slotOf(x)) && !slotOf(x).sending && side2.draft.untouched(slotOf(x)) && !slotOf(x).after && !slotOf(x).choosing?.size && !slotOf(x).error
+      (x2) => isDraft(x2) && !but.includes(slotOf(x2)) && !slotOf(x2).sending && side2.draft.untouched(slotOf(x2)) && !slotOf(x2).after && !slotOf(x2).choosing?.size && !slotOf(x2).error
     );
     if (!id) {
       id = `new${++side2.now.seq}`;
@@ -18361,7 +18520,7 @@ function createPlaces(side2) {
     const s = slots.get(id);
     if (s?.sending && !s.sending.asked) side2.asking.unsend(s);
     if (isDraft(id)) {
-      for (const k of side2.all("item")) for (const x of s?.[k.id] ?? []) k.dropped?.(s, x);
+      for (const k2 of side2.all("item")) for (const x2 of s?.[k2.id] ?? []) k2.dropped?.(s, x2);
       slots.delete(id);
       if (s) side2.tell("closed", s);
     }
@@ -18390,7 +18549,7 @@ function createPlaces(side2) {
     for (const sub of subjects.values()) {
       if (!sub.tabs.includes(id)) continue;
       from = sub;
-      sub.tabs = sub.tabs.filter((x) => x !== id);
+      sub.tabs = sub.tabs.filter((x2) => x2 !== id);
       if (left || !sub.tabs.length) sub.tabs.push(`new${++side2.now.seq}`);
       if (left) {
         const to = slotOf(sub.tabs.at(-1));
@@ -18745,24 +18904,24 @@ function createProblems(side2) {
   }
   const codeOf = (code2 = "") => !code2.startsWith("network") ? code2 : code2 === "network-blocked" ? "network" : "network-unknown";
   function sayChanges(was, now, only = ["account", "model", "effort", "read", "tools"]) {
-    const by = (x) => x?.ref ?? x?.account;
+    const by = (x2) => x2?.ref ?? x2?.account;
     if (!by(was) || !by(now)) return [];
     const name = {
-      account: (x) => labelOf2(by(x)),
-      model: (x) => side2.who.nameBy(by(x), x.model) || t.modelDefault,
-      effort: (x) => side2.who.sayEffort(x.effort)
+      account: (x2) => labelOf2(by(x2)),
+      model: (x2) => side2.who.nameBy(by(x2), x2.model) || t.modelDefault,
+      effort: (x2) => side2.who.sayEffort(x2.effort)
     };
-    const same2 = (k) => k === "account" ? by(was) === by(now) : (was[k] || "") === (now[k] || "");
+    const same2 = (k2) => k2 === "account" ? by(was) === by(now) : (was[k2] || "") === (now[k2] || "");
     const said = {
       read: () => was.read && t.changed[now.read],
       tools: () => now.tools !== void 0 && t.changed[now.tools ? "tools" : "noTools"]
     };
-    return only.flatMap((k) => {
-      if (same2(k)) return [];
-      const names = name[k] && [was, now].map(name[k]);
-      const [a, b] = names?.[0] === names?.[1] && k === "model" ? [was.model, now.model] : names ?? [];
-      const word = k === "model" && !now.model ? "ownModel" : k;
-      const text4 = names ? fill(t.changed[word], { was: a, now: b }) : said[k]();
+    return only.flatMap((k2) => {
+      if (same2(k2)) return [];
+      const names = name[k2] && [was, now].map(name[k2]);
+      const [a, b] = names?.[0] === names?.[1] && k2 === "model" ? [was.model, now.model] : names ?? [];
+      const word = k2 === "model" && !now.model ? "ownModel" : k2;
+      const text4 = names ? fill(t.changed[word], { was: a, now: b }) : said[k2]();
       return text4 ? [text4] : [];
     });
   }
@@ -18794,16 +18953,16 @@ function createProblems(side2) {
         "div",
         { class: "c-err-acts" },
         list2.map(
-          (x, i) => el2(
+          (x2, i) => el2(
             "button",
             {
               class: `btn btn-sm${i ? "" : " btn-primary"}`,
-              key: x.name,
+              key: x2.name,
               type: "button",
-              disabled: side2.draft.held(s) && !err.load && (["again", "swap", "part", "fresh"].includes(x.name) || side2.get("cure", x.name)?.asks),
-              onclick: x.run
+              disabled: side2.draft.held(s) && !err.load && (["again", "swap", "part", "fresh"].includes(x2.name) || side2.get("cure", x2.name)?.asks),
+              onclick: x2.run
             },
-            x.label
+            x2.label
           )
         )
       )
@@ -18840,22 +18999,22 @@ function createQuotes(side2) {
   const { subject, current } = side2.state;
   const { icon, fillBox } = side2.kit;
   const quoteBox = el2("div", { class: "c-quotes" });
-  function quoteIn(s, x) {
-    const known = s.quotes.some((y2) => y2.text === x.text);
+  function quoteIn(s, x2) {
+    const known = s.quotes.some((y2) => y2.text === x2.text);
     s.full = !known && s.quotes.length >= MAX_QUOTES;
-    if (!known && !s.full) s.quotes = [...s.quotes, x];
+    if (!known && !s.full) s.quotes = [...s.quotes, x2];
     side2.composer.drawComposer();
     side2.composer.input.focus({ preventScroll: true });
   }
   async function quote(which, text4, range, row) {
-    const x = { ...sideQuote(text4), range };
+    const x2 = { ...sideQuote(text4), range };
     if (row) {
       await side2.view.show(row);
       const session = subject()?.session;
       if (!session || session.sessionId !== row.sessionId) return;
     }
     if (which === 1) side2.places.fresh();
-    if (current()) quoteIn(current(), x);
+    if (current()) quoteIn(current(), x2);
   }
   const offerBar = el2(
     "div",
@@ -18878,22 +19037,22 @@ function createQuotes(side2) {
     }
   });
   function drawQuotes(s) {
-    fillBox(quoteBox, s, [s.quotes.map((x) => [x.text, x.cut]), s.full], () => [
+    fillBox(quoteBox, s, [s.quotes.map((x2) => [x2.text, x2.cut]), s.full], () => [
       ...s.quotes.map(
-        (x, i) => el2(
+        (x2, i) => el2(
           "div",
           { class: "c-quote" },
-          el2("span", { class: "c-item-title", title: x.text }, x.text.replace(/\s+/g, " ")),
-          x.cut && el2("span", { class: "c-item-side" }, t.quoteCut),
+          el2("span", { class: "c-item-title", title: x2.text }, x2.text.replace(/\s+/g, " ")),
+          x2.cut && el2("span", { class: "c-item-side" }, t.quoteCut),
           el2(
             "button",
             {
               class: "c-quote-x",
               type: "button",
-              title: fill(t.quoteDrop, { text: x.text.slice(0, 60) }),
-              "aria-label": fill(t.quoteDrop, { text: x.text.slice(0, 60) }),
+              title: fill(t.quoteDrop, { text: x2.text.slice(0, 60) }),
+              "aria-label": fill(t.quoteDrop, { text: x2.text.slice(0, 60) }),
               onclick: () => {
-                s.quotes = s.quotes.filter((y2) => y2 !== x);
+                s.quotes = s.quotes.filter((y2) => y2 !== x2);
                 s.full = false;
                 side2.composer.drawComposer();
                 (quoteBox.querySelectorAll(".c-quote-x")[i] ?? side2.composer.input).focus({
@@ -18913,7 +19072,7 @@ function createQuotes(side2) {
     const marks = globalThis.CSS?.highlights;
     if (!marks) return;
     const ranges = (s?.quotes ?? []).flatMap(
-      (x) => x.range?.startContainer.isConnected && !x.range.collapsed ? [x.range] : []
+      (x2) => x2.range?.startContainer.isConnected && !x2.range.collapsed ? [x2.range] : []
     );
     if (ranges.length) marks.set("sc-quote", new Highlight(...ranges));
     else marks.delete("sc-quote");
@@ -18924,10 +19083,10 @@ function createQuotes(side2) {
     limit: MAX_QUOTES,
     placeholder: t.quotePlaceholder,
     fresh: { full: false },
-    toAsk: (quotes) => quotes.map((x) => x.text),
-    fromAsk: (texts) => texts.map((x) => ({ text: x, cut: false, range: null })),
+    toAsk: (quotes) => quotes.map((x2) => x2.text),
+    fromAsk: (texts) => texts.map((x2) => ({ text: x2, cut: false, range: null })),
     back: (quotes, back) => sideBackIn({ text: "", quotes }, { text: "", quotes: back }).quotes,
-    sent: (texts) => texts.map((x) => el2("div", { class: "c-quoted", title: x }, x))
+    sent: (texts) => texts.map((x2) => el2("div", { class: "c-quoted", title: x2 }, x2))
   });
   side2.add("tray", { id: "quotes", order: 20, node: quoteBox, draw: drawQuotes });
   return { offers, light };
@@ -18968,14 +19127,14 @@ var MOMENTS = [
   "refused"
 ];
 function createRegistry() {
-  const parts = new Map(PLACES.map((x) => [x, []]));
-  const heard = new Map(MOMENTS.map((x) => [x, []]));
+  const parts = new Map(PLACES.map((x2) => [x2, []]));
+  const heard = new Map(MOMENTS.map((x2) => [x2, []]));
   const known = (map, name) => {
     if (!map.has(name)) throw new Error(`side chat: "${name}" is none of ${[...map.keys()].join(", ")}`);
     return map.get(name);
   };
   const all2 = (place) => known(parts, place);
-  const get = (place, id) => all2(place).find((x) => x.id === id);
+  const get = (place, id) => all2(place).find((x2) => x2.id === id);
   return {
     add(place, part) {
       if (get(place, part.id)) throw new Error(`side chat: two parts are the ${place} "${part.id}"`);
@@ -19005,19 +19164,19 @@ function createSay(side2) {
   const vendorBox = el2("div", { class: "c-vendor-box" }, vendor);
   const sayBox = el2("div", { class: "c-say" });
   const blind = (s, a) => a?.images === false && s.files.some(side2.draft.isPicture);
-  const goesAlong = (x) => x.status === "done" || x.steps?.length > 0 || x.status === "stopped" && Boolean(x.answer?.trim());
-  const blindBefore = (s, a) => a?.images === false && (chats2.get(s.id)?.turns ?? []).some((x) => goesAlong(x) && x.files?.some(side2.draft.isPicture));
+  const goesAlong = (x2) => x2.status === "done" || x2.steps?.length > 0 || x2.status === "stopped" && Boolean(x2.answer?.trim());
+  const blindBefore = (s, a) => a?.images === false && (chats2.get(s.id)?.turns ?? []).some((x2) => goesAlong(x2) && x2.files?.some(side2.draft.isPicture));
   function drawSay(s, a) {
     const cannot = blind(s, a) ? fill(t.blindText, { tool: familyName(a.family) }) : "";
     const before = !cannot && blindBefore(s, a) ? fill(t.blindBefore, { tool: familyName(a.family) }) : "";
     s.early = Boolean(s.early && s.draft.trim() && side2.asking.busyHere());
-    const { pickSaid: x } = s;
-    const holds = x?.now && a?.ref === x.now.ref && a.model === x.now.model && a.effort === x.now.effort;
+    const { pickSaid: x2 } = s;
+    const holds = x2?.now && a?.ref === x2.now.ref && a.model === x2.now.model && a.effort === x2.now.effort;
     const { nameBy, sayEffort } = side2.who;
-    const model = holds && nameBy(x.from.ref, x.from.model) !== nameBy(a.ref, a.model);
-    const effort = holds && sayEffort(x.from.effort) !== sayEffort(a.effort);
+    const model = holds && nameBy(x2.from.ref, x2.from.model) !== nameBy(a.ref, a.model);
+    const effort = holds && sayEffort(x2.from.effort) !== sayEffort(a.effort);
     const other = [model && "model", effort && "effort"].filter(Boolean);
-    const said = side2.problems.sayChanges(x?.from, a, other).map((y2) => `${y2}${t.fullStop.trim()}`);
+    const said = side2.problems.sayChanges(x2?.from, a, other).map((y2) => `${y2}${t.fullStop.trim()}`);
     const switched = said.join(t.fullStop.slice(1));
     const line = (text4) => text4 && el2("p", { class: "c-note", role: "status" }, text4);
     fillBox(sayBox, s, [s.pickError?.text, switched, cannot, before, s.early], () => [
@@ -19141,8 +19300,8 @@ function createSessions(side2) {
     const rows = waits ? el2("div", { class: "c-rail-wait", key: "wait" }) : sessionLists();
     morph2(rail, el2("nav", { class: "c-rail" }, wide() ? rows : null));
     if (waited && !waits && !calm2())
-      for (const x of rail.children)
-        x.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 140, easing: "ease-out" });
+      for (const x2 of rail.children)
+        x2.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 140, easing: "ease-out" });
     rail.setAttribute("aria-label", t.chooseSession);
   }
   return { drawRail, rail, openSubjects, running, sessionRow, endedRow, chooser };
@@ -19210,7 +19369,7 @@ function createState(side2) {
   const slots = /* @__PURE__ */ new Map();
   const subjects = /* @__PURE__ */ new Map();
   const answerers = /* @__PURE__ */ new Map();
-  const whosKey = (x) => `${x.account} ${x.sessionId}`;
+  const whosKey = (x2) => `${x2.account} ${x2.sessionId}`;
   const models = /* @__PURE__ */ new Map();
   const removed = /* @__PURE__ */ new Set();
   const wait = new Set(kept().wait);
@@ -19459,7 +19618,7 @@ function createSync(side2) {
     side2.tell("ended", chat, lastTurn(id));
   }
   const loads = /* @__PURE__ */ new Map();
-  const heldIds = (id) => new Set(chats2.get(id)?.turns?.map((x) => x.id));
+  const heldIds = (id) => new Set(chats2.get(id)?.turns?.map((x2) => x2.id));
   function load2(id) {
     if (!loads.has(id)) {
       const known = chats2.get(id)?.questions;
@@ -19489,7 +19648,7 @@ function createSync(side2) {
       if (got.code === "no-chat") side2.places.gone(id);
       else if (FIX[got.code] && !writing()) side2.now.trouble = got.code;
       else {
-        if (!was.turns?.some((x) => !before.has(x.id)))
+        if (!was.turns?.some((x2) => !before.has(x2.id)))
           s.unread = { code: got.code, message: got.error, command: got.command };
         if (owed.has(id) || was.turns && answering(id)) catchUp(id, true);
       }
@@ -19509,10 +19668,10 @@ function createSync(side2) {
       places.set(id, { ...placeOf(id, last.id), whole: false });
     if (last?.status === "answering") {
       const read3 = now.turns?.at(-1);
-      const old = was.turns?.find((x) => x.id === last.id);
+      const old = was.turns?.find((x2) => x2.id === last.id);
       const held2 = old?.ask;
       const asks = [read3?.id === last.id && read3.ask, events !== false && held2];
-      last.ask = asks.find((x) => x && !over.has(x.id));
+      last.ask = asks.find((x2) => x2 && !over.has(x2.id));
       const waited = (read3?.id === last.id ? read3.waitedMs : void 0) ?? waitedOf(old ?? last);
       Object.assign(last, { waitedMs: waited, waitsAt: last.ask ? performance.now() : void 0 });
     } else if (last) delete last.ask;
@@ -19769,7 +19928,7 @@ ${t.chooseSession}`,
         sub && el2("div", { class: "c-tabs", role: "tablist" }, sub.tabs.map(tab)),
         sub && iconButton("plus", t.newChat, () => side2.places.fresh(), { key: "new" }),
         sub && el2("span", { class: "c-gap" }),
-        sub && side2.all("strip").map((x) => x.draw(sub)),
+        sub && side2.all("strip").map((x2) => x2.draw(sub)),
         sub && iconButton("clock", t.allChats, () => side2.menus.togglePop("chats", side2.history.openChats), {
           key: "all",
           "data-all": "",
@@ -19822,9 +19981,9 @@ ${t.chooseSession}`,
       const least = on2.offsetLeft + on2.offsetWidth + right - box.clientWidth;
       const left = Math.max(0, Math.min(EDGE_PX, box.clientWidth - on2.offsetWidth - right));
       const to = Math.max(0, Math.min(Math.max(box.scrollLeft, least), on2.offsetLeft - left));
-      const k = atOnce ? 1 : Math.min(1, (performance.now() - start2) / MOVE_MS);
-      const grows = [...box.children].some((x) => x.getAnimations().length > 0);
-      box.scrollLeft = grows ? to : from + (to - from) * (1 - (1 - k) ** 3);
+      const k2 = atOnce ? 1 : Math.min(1, (performance.now() - start2) / MOVE_MS);
+      const grows = [...box.children].some((x2) => x2.getAnimations().length > 0);
+      box.scrollLeft = grows ? to : from + (to - from) * (1 - (1 - k2) ** 3);
       drawEdges();
       const more = performance.now() < followUntil || grows && performance.now() - start2 < FOLLOW_MS;
       if (more && !atOnce) requestAnimationFrame(step);
@@ -19850,7 +20009,7 @@ var FAR_PX = 48;
 var MINUTE = 60;
 var STAGES = ["sending", "starting", "waiting", "thinking"];
 var STAGE_MS = 400;
-var toGo = (x) => x.scrollHeight - x.clientHeight - x.scrollTop;
+var toGo = (x2) => x2.scrollHeight - x2.clientHeight - x2.scrollTop;
 function createTranscript(side2) {
   const { el: el2, text: t, familyName, morph: morph2, familyBadge: familyBadge2, openHistory, copyText, sessionsRead } = side2.host;
   const { subject, current, chats: chats2, calm: calm2, look: look2, ask, over } = side2.state;
@@ -19914,8 +20073,8 @@ function createTranscript(side2) {
       onanimationend: (ev) => ev.target.classList.remove(...COMES)
     });
     const tail = el2("div", { class: "c-tail" });
-    const parts = side2.all("part").map((x) => ({ ...x, made: x.make() }));
-    const at2 = (where) => parts.filter((x) => x.at === where).map((x) => x.made.node);
+    const parts = side2.all("part").map((x2) => ({ ...x2, made: x2.make() }));
+    const at2 = (where) => parts.filter((x2) => x2.at === where).map((x2) => x2.made.node);
     const v2 = {
       node: el2(
         "div",
@@ -19990,7 +20149,7 @@ function createTranscript(side2) {
   let ticking = null;
   function tick(s) {
     clearTimeout(ticking);
-    const v2 = [...s.turns.values()].find((x) => x.again);
+    const v2 = [...s.turns.values()].find((x2) => x2.again);
     if (!v2 || !side2.now.shown || side2.now.inView !== s) return;
     ticking = setTimeout(
       () => {
@@ -20009,7 +20168,7 @@ function createTranscript(side2) {
     const asks = side2.draft.askKey(turn);
     if (v2.asks !== asks) {
       v2.asks = asks;
-      const items = side2.all("item").flatMap((k) => turn[k.id]?.length ? k.sent(turn[k.id], s) : []);
+      const items = side2.all("item").flatMap((k2) => turn[k2.id]?.length ? k2.sent(turn[k2.id], s) : []);
       v2.q.replaceChildren(...items, turn.question.trim());
     }
     v2.question = turn.question;
@@ -20048,13 +20207,13 @@ function createTranscript(side2) {
       v2.line.hidden = !line;
       if (v2.said.textContent === line) return;
       const [word, ...more] = parts;
-      const rest = more.flatMap((x) => [" · ", el2("span", { class: "c-part" }, x)]);
+      const rest = more.flatMap((x2) => [" · ", el2("span", { class: "c-part" }, x2)]);
       if (phase !== "reading" || want) return v2.said.replaceChildren(...parts.slice(0, 1), ...rest);
       const comes = turn.stage && v2.word && v2.word !== word ? "c-now c-now-in" : "c-now";
       v2.word = word;
       const shown = el2("span", null, el2("span", { class: comes }, word), rest);
-      const room = STAGES.map((x) => [sayStage(turn, x), ...more].map((y2) => el2("span", { "data-fit": y2 })));
-      const fits = room.map((x) => el2("span", { class: "c-line-fit", "aria-hidden": "true" }, x));
+      const room = STAGES.map((x2) => [sayStage(turn, x2), ...more].map((y2) => el2("span", { "data-fit": y2 })));
+      const fits = room.map((x2) => el2("span", { class: "c-line-fit", "aria-hidden": "true" }, x2));
       v2.said.replaceChildren(shown, ...fits);
       const fit = () => shown.classList.toggle(
         "c-line-two",
@@ -20072,13 +20231,13 @@ function createTranscript(side2) {
     } : null;
     v2.line.classList.toggle("wait", waits);
     const about = { phase, growing: growing2, isLast, want };
-    for (const x of v2.parts) x.draw(s, x.made, turn, about);
+    for (const x2 of v2.parts) x2.draw(s, x2.made, turn, about);
     morph2(
       v2.tail,
       el2(
         "div",
         { class: "c-tail" },
-        side2.all("row").map((x) => x.draw(s, turn, about))
+        side2.all("row").map((x2) => x2.draw(s, turn, about))
       )
     );
   }
@@ -20129,7 +20288,7 @@ function createTranscript(side2) {
   row(
     "acts",
     60,
-    (s, turn, about) => !about.growing && (turn.answer || about.phase === "stopped") && !(about.phase === "failed" && turn.error?.code === "not-saved" && about.isLast) && actions2(side2.all("act").map((x) => x.draw(s, turn, about)))
+    (s, turn, about) => !about.growing && (turn.answer || about.phase === "stopped") && !(about.phase === "failed" && turn.error?.code === "not-saved" && about.isLast) && actions2(side2.all("act").map((x2) => x2.draw(s, turn, about)))
   );
   row(
     "from",
@@ -20276,7 +20435,7 @@ function createTranscript(side2) {
     const all2 = chat?.turns ?? [];
     const list2 = all2.filter(
       // WHY: ADR-0163: what it did stays in sight, since it may have changed something.
-      (x, i) => x.status !== "failed" || x.answer || x.steps?.length || !all2[i + 1] || !side2.draft.sameAsk(all2[i + 1], x)
+      (x2, i) => x2.status !== "failed" || x2.answer || x2.steps?.length || !all2[i + 1] || !side2.draft.sameAsk(all2[i + 1], x2)
     );
     if (s.sending) {
       const last = list2.at(-1);
@@ -20310,12 +20469,12 @@ function createTranscript(side2) {
       drawEmpty(s);
     }
     const stays = new Set(nodes);
-    for (const x of [...s.box.childNodes]) if (!stays.has(x)) x.remove();
-    for (const [i, x] of nodes.entries()) {
+    for (const x2 of [...s.box.childNodes]) if (!stays.has(x2)) x2.remove();
+    for (const [i, x2] of nodes.entries()) {
       const there = s.box.childNodes[i] ?? null;
-      if (there !== x) s.box.insertBefore(x, there);
+      if (there !== x2) s.box.insertBefore(x2, there);
     }
-    for (const id of [...s.turns.keys()]) if (!list2.some((x) => x.id === id)) s.turns.delete(id);
+    for (const id of [...s.turns.keys()]) if (!list2.some((x2) => x2.id === id)) s.turns.delete(id);
     side2.now.inView = s;
     if (thread._of !== s) {
       const old = thread._of && !calm2() ? thread.firstElementChild : null;
@@ -20371,7 +20530,7 @@ function createTranscript(side2) {
     offerEnd();
   }
   function movesThread(at2) {
-    for (let x = at2; x && x !== thread; x = x.parentElement) if (x.scrollTop > 0) return false;
+    for (let x2 = at2; x2 && x2 !== thread; x2 = x2.parentElement) if (x2.scrollTop > 0) return false;
     return thread.scrollTop > 0;
   }
   let frame = 0;
@@ -20448,7 +20607,7 @@ function modelName(id) {
   const words2 = id.replace(
     /(^|-)([a-z]+-)((?:[1-9]\d|\d)(?:-(?:[1-9]\d|\d))+)(?=$|[-[])/g,
     (all2, start2, name, version) => /^\d\d(?:-\d\d)+$/.test(version) ? all2 : `${start2}${name}${version.replaceAll("-", ".")}`
-  ).replace(/\[(\d+[km])\]$/, (_2, size) => ` (${size.toUpperCase()} context)`).split("-").filter(Boolean).map((x) => x.length <= 3 && /^\d/.test(x) ? x.toUpperCase() : x[0].toUpperCase() + x.slice(1));
+  ).replace(/\[(\d+[km])\]$/, (_2, size) => ` (${size.toUpperCase()} context)`).split("-").filter(Boolean).map((x2) => x2.length <= 3 && /^\d/.test(x2) ? x2.toUpperCase() : x2[0].toUpperCase() + x2.slice(1));
   if (words2[0] === "Gpt") return ["GPT", ...words2.slice(1)].join("-");
   return words2.join(" ").replace(/^Claude (?=[a-z])/i, "").replace(/^Deepseek/, "DeepSeek");
 }
@@ -20645,7 +20804,7 @@ function createWho(side2) {
       el2(
         "p",
         { class: "c-note c-note-fit" },
-        notes.map((x) => el2("span", { "aria-hidden": "true", "data-fit": x })),
+        notes.map((x2) => el2("span", { "aria-hidden": "true", "data-fit": x2 })),
         el2("span", {}, note)
       )
     );
@@ -20705,11 +20864,11 @@ function createWho(side2) {
   const litStop = () => side2.menus.pop.querySelector(".c-stop:focus-visible")?.getAttribute("data-word");
   function showLevel(track, at2, word) {
     const stops = [...track.querySelectorAll(".c-stop")];
-    const to = at2 ?? stops.findIndex((x) => x.getAttribute("aria-checked") === "true");
+    const to = at2 ?? stops.findIndex((x2) => x2.getAttribute("aria-checked") === "true");
     track.classList.toggle("none", to < 0);
     track.classList.toggle("drags", at2 !== void 0);
     track.style.setProperty("--c-at", String(Math.max(0, to)));
-    for (const [i, x] of stops.entries()) x.classList.toggle("past", i <= to + 0.01);
+    for (const [i, x2] of stops.entries()) x2.classList.toggle("past", i <= to + 0.01);
     const now = track.parentNode.querySelector(".c-effort-now");
     now.textContent = word ?? litStop() ?? now.getAttribute("data-now");
   }
@@ -20808,7 +20967,7 @@ function createWho(side2) {
         el2(
           "span",
           { class: "c-effort-fit", "aria-hidden": "true" },
-          [...new Set([...EFFORTS, ...efforts].map(shortEffort))].map((x) => el2("span", { "data-fit": x })),
+          [...new Set([...EFFORTS, ...efforts].map(shortEffort))].map((x2) => el2("span", { "data-fit": x2 })),
           el2("span", { class: "c-effort-now", "data-now": word }, litStop() ?? word)
         ),
         el2(
@@ -20899,7 +21058,7 @@ function createSideView({
   side2.shell = createShell(side2);
   for (const feature of FEATURES) feature(side2);
   const { wide, tellBadge, wait } = side2.state;
-  for (const x of ["composer", "tabs", "transcript", "shell", "files", "places", "menus"]) side2[x].wire();
+  for (const x2 of ["composer", "tabs", "transcript", "shell", "files", "places", "menus"]) side2[x2].wire();
   if (typeof ResizeObserver === "function") {
     let was = false;
     new ResizeObserver(() => {
@@ -21675,7 +21834,7 @@ function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, 
     const many = rest.length > 1;
     const text4 = was ? [hid.length ? m.previewBack(aisOf(hid), s.name) : m.previewBackNone] : hid.length ? [m.preview(aisOf(hid), s.name), rest.length ? m.previewStill(aisOf(rest), many) : null] : [m.previewNone(aisOf(rest), many)];
     return [
-      text4.filter(Boolean).map((x) => p(x)),
+      text4.filter(Boolean).map((x2) => p(x2)),
       acts(
         act("go", busy ? m.saving : was ? m.back : m.make, true, () => save(false)),
         cancel
@@ -21765,12 +21924,12 @@ function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, 
     el2("div", { class: "k-fold-in" }, kids)
   );
   function step(names, n, at2) {
-    const all2 = n.skills.map((k) => names.get(k)).filter(Boolean);
+    const all2 = n.skills.map((k2) => names.get(k2)).filter(Boolean);
     const [first, ...rest] = all2;
     if (!first) return [];
     const isOpen = open.has(at2);
     const own3 = (s) => s.description && (!zh || CJK.test(s.description));
-    const about = (s) => own3(s) && all2.some((x) => x !== s && x.hint === s.hint) ? s.description : s.hint;
+    const about = (s) => own3(s) && all2.some((x2) => x2 !== s && x2.hint === s.hint) ? s.description : s.hint;
     const more = rest.length ? el2(
       "button",
       {
@@ -21890,7 +22049,7 @@ function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, 
       mostUsed(
         list2.skills.filter((s) => s.used).slice(0, MOST_USED).map((s) => s.name)
       );
-    const used = mostUsed().map((k) => names.get(k)).filter(Boolean);
+    const used = mostUsed().map((k2) => names.get(k2)).filter(Boolean);
     const card = (rows) => el2("div", { class: "k-card" }, rows);
     if (!list2.flow.length && !used.length)
       return [
@@ -21901,7 +22060,7 @@ function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, 
         ),
         manualPart()
       ];
-    const recent = list2.recent.map((k) => names.get(k)).filter(Boolean);
+    const recent = list2.recent.map((k2) => names.get(k2)).filter(Boolean);
     return [
       used.length >= FEW_USED || !list2.flow.length ? part(
         "used",
@@ -22128,12 +22287,12 @@ var FIRST_WAIT_MS = 2e3;
 var LOOK_MS2 = 2e3;
 var LOOKS = 30;
 function startTabs(families, agyChat) {
-  const ids = families.filter((f2) => agyChat || f2.opens !== "chat").map((f2) => f2.family);
+  const ids = families.filter((f) => agyChat || f.opens !== "chat").map((f) => f.family);
   return agyChat && !ids.includes("agy") ? [...ids, "agy"] : ids;
 }
 function startTab(tabs, families, kept) {
   if (tabs.includes(kept)) return kept;
-  return families.find((f2) => f2.auto && tabs.includes(f2.family))?.family ?? tabs[0] ?? "";
+  return families.find((f) => f.auto && tabs.includes(f.family))?.family ?? tabs[0] ?? "";
 }
 function autoLine(text4, family, until) {
   const { auto, back, accounts } = family;
@@ -22452,8 +22611,8 @@ function createStartView({
     );
   }
   function body(id, { kb, onHover }) {
-    const f2 = families.find((x) => x.family === id);
-    if (!f2) return [failNote()];
+    const f = families.find((x2) => x2.family === id);
+    if (!f) return [failNote()];
     let idx = 0;
     const busy = Boolean(launching) || busyElsewhere();
     const { none, told } = workspace();
@@ -22493,25 +22652,25 @@ function createStartView({
         onPlus: go
       });
     };
-    const own3 = f2.accounts.filter((a) => a.state !== "api");
-    const api = f2.accounts.filter((a) => a.state === "api");
-    const autoAt = f2.auto && folder ? idx++ : -1;
-    const goAuto = () => autoAt >= 0 && void open(id, f2.auto.label);
-    const line = autoLine(text4, f2, until);
+    const own3 = f.accounts.filter((a) => a.state !== "api");
+    const api = f.accounts.filter((a) => a.state === "api");
+    const autoAt = f.auto && folder ? idx++ : -1;
+    const goAuto = () => autoAt >= 0 && void open(id, f.auto.label);
+    const line = autoLine(text4, f, until);
     const auto = own3.length ? startRow(el2, svgIcon2, {
       auto: true,
       idx: autoAt,
       kb: autoAt >= 0 && autoAt === kb,
       value: id,
-      label: f2.auto ? `Auto → ${f2.auto.label}` : "Auto",
+      label: f.auto ? `Auto → ${f.auto.label}` : "Auto",
       sub: line,
       tip: line,
-      active: Boolean(f2.auto),
-      unusable: !f2.auto,
+      active: Boolean(f.auto),
+      unusable: !f.auto,
       busy,
       canLaunch: autoAt >= 0,
       launching: launching === id,
-      plusTip: text4.openTip(f2.auto?.label ?? "Auto"),
+      plusTip: text4.openTip(f.auto?.label ?? "Auto"),
       onHover,
       onPick: goAuto,
       onPlus: goAuto
@@ -22584,7 +22743,7 @@ function createStartView({
       looks = 0;
       void read2(!unsupported, true);
     },
-    family: (id) => families.find((x) => x.family === id),
+    family: (id) => families.find((x2) => x2.family === id),
     refreshing: () => refreshing,
     checking: (id) => checking.includes(id),
     // WHY: opened before its first answer the menu would hold one AI and then grow; a slow answer holds it up this long at most.
@@ -23201,12 +23360,12 @@ function syncTheme() {
   }
 }
 function normalizeFamily(raw, accountHint = "") {
-  const f2 = String(raw ?? "").trim().toLowerCase();
-  if (f2 === "agy" || f2 === "antigravity" || f2.includes("antigravity")) return "agy";
-  if (f2 === "claude" || f2.includes("claude")) return "claude";
-  if (f2 === "codex" || f2.includes("codex") || f2 === "openai") return "codex";
-  if (f2 === "grok" || f2.includes("grok")) return "grok";
-  if (f2 === "pi" || f2.startsWith("pi-")) return "pi";
+  const f = String(raw ?? "").trim().toLowerCase();
+  if (f === "agy" || f === "antigravity" || f.includes("antigravity")) return "agy";
+  if (f === "claude" || f.includes("claude")) return "claude";
+  if (f === "codex" || f.includes("codex") || f === "openai") return "codex";
+  if (f === "grok" || f.includes("grok")) return "grok";
+  if (f === "pi" || f.startsWith("pi-")) return "pi";
   const a = String(accountHint ?? "").trim().toLowerCase();
   if (/^(?:claude:|cc\d)/.test(a)) return "claude";
   if (/^(?:codex:|codex\d)/.test(a)) return "codex";
@@ -23391,14 +23550,14 @@ function morphKids(box, kids) {
 function el(tag, attrs, ...kids) {
   const node2 = document.createElement(tag);
   if (attrs) {
-    for (const [k, v2] of Object.entries(attrs)) {
+    for (const [k2, v2] of Object.entries(attrs)) {
       if (v2 === null || v2 === void 0 || v2 === false) continue;
-      if (k === "class") node2.className = v2;
-      else if (k === "text") node2.textContent = String(v2);
-      else if (k === "key") node2._key = v2;
-      else if (k === "style" && typeof v2 === "object") Object.assign(node2.style, v2);
-      else if (k.startsWith("on") && typeof v2 === "function") bind(node2, k.slice(2), v2);
-      else node2.setAttribute(k, v2 === true ? "" : String(v2));
+      if (k2 === "class") node2.className = v2;
+      else if (k2 === "text") node2.textContent = String(v2);
+      else if (k2 === "key") node2._key = v2;
+      else if (k2 === "style" && typeof v2 === "object") Object.assign(node2.style, v2);
+      else if (k2.startsWith("on") && typeof v2 === "function") bind(node2, k2.slice(2), v2);
+      else node2.setAttribute(k2, v2 === true ? "" : String(v2));
     }
   }
   const append = (item) => {
@@ -23567,7 +23726,7 @@ function svgIcon(name, size = 13) {
   };
   for (const [tag, attrs] of paths[name] || []) {
     const child = document.createElementNS(SVG_NS, tag);
-    for (const [k, v2] of Object.entries(attrs)) child.setAttribute(k, String(v2));
+    for (const [k2, v2] of Object.entries(attrs)) child.setAttribute(k2, String(v2));
     svg.appendChild(child);
   }
   return svg;
@@ -23622,9 +23781,9 @@ function shortFolder(cwd) {
   return parts[parts.length - 1] ?? cwd;
 }
 var sideTabsOf = (tabs) => Object.fromEntries(
-  Object.entries(tabs && typeof tabs === "object" ? tabs : {}).map(([session, x]) => [
+  Object.entries(tabs && typeof tabs === "object" ? tabs : {}).map(([session, x2]) => [
     session,
-    { tabs: Array.isArray(x?.tabs) ? x.tabs.map(String) : [], on: String(x?.on ?? "") }
+    { tabs: Array.isArray(x2?.tabs) ? x2.tabs.map(String) : [], on: String(x2?.on ?? "") }
   ])
 );
 function loadPrefs(held2) {
@@ -23994,16 +24153,16 @@ function matchesLive(s, words2) {
   ].filter(Boolean).join("\n").toLowerCase();
   return words2.every((w2) => hay.includes(w2.toLowerCase()));
 }
-function groupLabel(by, g) {
+function groupLabel(by, g2) {
   if (by === "day") {
-    if (g.key === "today") return STR.dayToday;
-    if (g.key === "yesterday") return STR.dayYesterday;
-    if (g.key === "week") return STR.dayWeek;
-    if (g.key === "month") return STR.dayMonth;
+    if (g2.key === "today") return STR.dayToday;
+    if (g2.key === "yesterday") return STR.dayYesterday;
+    if (g2.key === "week") return STR.dayWeek;
+    if (g2.key === "month") return STR.dayMonth;
     return STR.dayOlder;
   }
-  if (!g.key) return by === "project" ? STR.noProject : by === "category" ? STR.noCategory : STR.other;
-  return g.label || g.key;
+  if (!g2.key) return by === "project" ? STR.noProject : by === "category" ? STR.noCategory : STR.other;
+  return g2.label || g2.key;
 }
 function updateSegThumb(instant = false) {
   if (!els?.seg || !els?.segThumb) return;
@@ -24730,7 +24889,7 @@ function onSearchInput(val) {
     else if (state.toolScan && !state.query.trim()) void stopToolScan();
   }, SEARCH_DEBOUNCE_MS);
 }
-var historyCount = (h2) => h2?.groups?.length ? h2.groups.reduce((n, g) => n + (Number(g.sessions) || 0), 0) : h2?.total;
+var historyCount = (h2) => h2?.groups?.length ? h2.groups.reduce((n, g2) => n + (Number(g2.sessions) || 0), 0) : h2?.total;
 function hasMoreHistory() {
   return Boolean(state.history && state.history.rows.length < state.history.total);
 }
@@ -24831,12 +24990,12 @@ async function loadHistory(append, { keep = false, need = 0 } = {}) {
   } finally {
     if (seq === state.historySeq) {
       const by = effectiveGroupBy();
-      for (const k of state.groupBusy)
-        if (!state.history?.rows.some((r) => (r.group || "") === k)) keysOf(by, histFold).add(k);
+      for (const k2 of state.groupBusy)
+        if (!state.history?.rows.some((r) => (r.group || "") === k2)) keysOf(by, histFold).add(k2);
       state.groupBusy.clear();
-      for (const [k, had] of growing)
-        if ((state.history?.rows || []).filter((r) => (r.group || "") === k).length <= had)
-          keysOf(by, histOpen).delete(k);
+      for (const [k2, had] of growing)
+        if ((state.history?.rows || []).filter((r) => (r.group || "") === k2).length <= had)
+          keysOf(by, histOpen).delete(k2);
       growing.clear();
       state.keepLoading = false;
       state.historyLoading = false;
@@ -24932,9 +25091,9 @@ async function stopToolScan() {
 function syncRowClassesInPlace() {
   if (!els?.listPane) return;
   for (const node2 of els.listPane.querySelectorAll(".s-row[data-key]")) {
-    const k = node2.getAttribute("data-key");
-    node2.classList.toggle("selected", k === state.selectedKey);
-    node2.classList.toggle("jumping", k === state.jumpingKey);
+    const k2 = node2.getAttribute("data-key");
+    node2.classList.toggle("selected", k2 === state.selectedKey);
+    node2.classList.toggle("jumping", k2 === state.jumpingKey);
   }
 }
 function dropRead() {
@@ -25332,7 +25491,7 @@ async function doOpenOrResumeHistory(rawRow, surface, jumpOnly = false) {
         toast(STR.reopened(res.bot));
       } else {
         const lists = [state.history?.rows, state.toolScan?.hits, ...foldedRows.values(), [rawRow]];
-        for (const r of new Set(lists.flatMap((l) => l || []).filter((x) => x.key === rawRow.key))) {
+        for (const r of new Set(lists.flatMap((l) => l || []).filter((x2) => x2.key === rawRow.key))) {
           if (r.action === "resume" && !r.botChat) r.action = "started";
           if (!res.switched) r.hasTab = Boolean(res.hasTab);
         }
@@ -25887,7 +26046,7 @@ function renderProjectsPane() {
     for (const c of order) {
       const ps = byCat.get(c);
       const folded = Boolean(prefs.catFold[c]);
-      const sum = ps.reduce((n, x) => n + (Number(x.sessions) || 0), 0);
+      const sum = ps.reduce((n, x2) => n + (Number(x2.sessions) || 0), 0);
       nodes.push(
         el(
           "button",
@@ -25946,11 +26105,11 @@ var chipSent = /* @__PURE__ */ new Map();
 var chipKey = (s) => `${s.seenRef} ${s.sessionId} ${s.lastReply?.at ?? ""}`;
 function pruneChips(sessions) {
   const waiting = new Set(sessions.filter((s) => s.waits).map(chipKey));
-  for (const k of [...chipRows.keys()]) if (!waiting.has(k)) chipRows.delete(k);
+  for (const k2 of [...chipRows.keys()]) if (!waiting.has(k2)) chipRows.delete(k2);
   const now = new Map(sessions.map((s) => [`${s.seenRef} ${s.sessionId}`, s]));
-  for (const [k, e] of [...chipSent]) {
+  for (const [k2, e] of [...chipSent]) {
     const s = now.get(e.row);
-    if (s && (chipKey(s) !== k || !s.waits && !(e.unclear && s.lastReply?.at))) chipSent.delete(k);
+    if (s && (chipKey(s) !== k2 || !s.waits && !(e.unclear && s.lastReply?.at))) chipSent.delete(k2);
   }
   while (chipSent.size > 200) chipSent.delete(chipSent.keys().next().value);
   const read2 = sessions.filter((s) => s.waits && s.skills);
@@ -26385,9 +26544,9 @@ function putList(nodes, { ease = false, hold = false, held: held2 = false } = {}
   const scroll = pane.scrollTop;
   const have = /* @__PURE__ */ new Map();
   for (const n of pane.children) {
-    const k = keyOf2(n);
-    if (!have.has(k)) have.set(k, []);
-    have.get(k).push(n);
+    const k2 = keyOf2(n);
+    if (!have.has(k2)) have.set(k2, []);
+    have.get(k2).push(n);
   }
   const fresh = [];
   const want = nodes.map((n) => {
@@ -26427,7 +26586,7 @@ function putList(nodes, { ease = false, hold = false, held: held2 = false } = {}
 }
 function historyRow(r, words2, hideProject, onPage) {
   const live = matchLiveSession(r);
-  const now = [state.selectedKey, state.jumpingKey, state.busyKey].map((k) => k === r.key);
+  const now = [state.selectedKey, state.jumpingKey, state.busyKey].map((k2) => k2 === r.key);
   const sig = JSON.stringify([
     r,
     live,
@@ -26452,8 +26611,8 @@ function setLiveFold(key, folded) {
   delete folds[key];
   folds[key] = folded;
   const onScreen = new Set(state.liveHeads.map((h2) => h2.key));
-  const kept = Object.keys(folds).filter((k) => k.startsWith("project:") && !onScreen.has(k));
-  for (const k of kept.slice(0, -MAX_PROJECT_FOLDS)) delete folds[k];
+  const kept = Object.keys(folds).filter((k2) => k2.startsWith("project:") && !onScreen.has(k2));
+  for (const k2 of kept.slice(0, -MAX_PROJECT_FOLDS)) delete folds[k2];
   if (folds === prefs.collapsed) savePrefs();
 }
 function toggleLive(key, folded) {
@@ -26475,19 +26634,19 @@ function syncFoldAll() {
   els.btnFoldAll.setAttribute("aria-label", label);
   els.btnFoldAll.replaceChildren(svgIcon(any ? "foldAll" : "openAll", 13));
 }
-function projectHead(g, folded) {
-  const { name, marks } = groupWords(g, ZH ? "zh" : "en");
-  const here = frontRow() ? [...g.rows, ...g.asleep].some(isFront) : g.here;
+function projectHead(g2, folded) {
+  const { name, marks } = groupWords(g2, ZH ? "zh" : "en");
+  const here = frontRow() ? [...g2.rows, ...g2.asleep].some(isFront) : g2.here;
   const head = el(
     "button",
     {
       class: `grp-head grp-proj${here ? " grp-here" : ""}`,
       type: "button",
-      title: g.kind === "project" ? g.key.slice("project:".length) : void 0,
-      "data-group": g.key,
+      title: g2.kind === "project" ? g2.key.slice("project:".length) : void 0,
+      "data-group": g2.key,
       "aria-expanded": String(!folded),
       "aria-label": [name, here ? STR.currentTag : "", ...marks.map((m) => m.text)].filter(Boolean).join(", "),
-      onclick: () => toggleLive(g.key, !folded)
+      onclick: () => toggleLive(g2.key, !folded)
     },
     el(
       "span",
@@ -26506,20 +26665,20 @@ function projectHead(g, folded) {
     "div",
     { class: "grp-line grp-proj-line" },
     head,
-    g.fresh ? el(
+    g2.fresh ? el(
       "button",
       {
         key: "read",
         class: "ic-btn grp-read",
         type: "button",
-        title: STR.markGroup(g.fresh),
-        "aria-label": `${STR.markGroup(g.fresh)}: ${name}`,
-        onclick: () => void markReplies(g.rows, { all: true })
+        title: STR.markGroup(g2.fresh),
+        "aria-label": `${STR.markGroup(g2.fresh)}: ${name}`,
+        onclick: () => void markReplies(g2.rows, { all: true })
       },
       svgIcon("check", 13)
     ) : null
   );
-  line._key = g.key;
+  line._key = g2.key;
   return line;
 }
 function newTally(list2) {
@@ -26542,27 +26701,27 @@ function newTally(list2) {
 function projectNodes(list2, words2) {
   const groups = projectGroups(list2, { here: state.snapshot.project, shown: state.liveShown });
   const nodes = newTally(list2);
-  state.liveHeads = groups.map((g) => {
-    if (!state.liveFold.has(g.key)) state.liveFold.set(g.key, state.liveScope === "all" && !g.open);
-    return { key: g.key, folded: liveFolds()[g.key] ?? state.liveFold.get(g.key) };
+  state.liveHeads = groups.map((g2) => {
+    if (!state.liveFold.has(g2.key)) state.liveFold.set(g2.key, state.liveScope === "all" && !g2.open);
+    return { key: g2.key, folded: liveFolds()[g2.key] ?? state.liveFold.get(g2.key) };
   });
-  state.liveShown = groups.flatMap((g, i) => [
-    g.key,
-    ...state.liveHeads[i].folded ? [] : g.rows.map(groupRowId)
+  state.liveShown = groups.flatMap((g2, i) => [
+    g2.key,
+    ...state.liveHeads[i].folded ? [] : g2.rows.map(groupRowId)
   ]);
-  for (const [i, g] of groups.entries()) {
+  for (const [i, g2] of groups.entries()) {
     const { folded } = state.liveHeads[i];
-    for (const s of [...g.rows, ...g.asleep]) state.liveIn.set(groupRowId(s), { key: g.key, folded });
-    nodes.push(projectHead(g, folded));
+    for (const s of [...g2.rows, ...g2.asleep]) state.liveIn.set(groupRowId(s), { key: g2.key, folded });
+    nodes.push(projectHead(g2, folded));
     if (folded) continue;
-    const inProject = g.kind !== "asleep";
-    for (const s of g.rows) nodes.push(buildLiveRow(s, words2, inProject));
-    const open = g.kind === "asleep" || !g.rows.length || state.asleepOpen.has(g.key);
-    const stuck = g.kind === "asleep" ? [] : g.asleep.filter((s) => !open && isFront(s) || s.canRebind && s.isCurrent);
+    const inProject = g2.kind !== "asleep";
+    for (const s of g2.rows) nodes.push(buildLiveRow(s, words2, inProject));
+    const open = g2.kind === "asleep" || !g2.rows.length || state.asleepOpen.has(g2.key);
+    const stuck = g2.kind === "asleep" ? [] : g2.asleep.filter((s) => !open && isFront(s) || s.canRebind && s.isCurrent);
     for (const s of stuck) nodes.push(buildLiveRow(s, words2, inProject));
-    const asleep = g.asleep.filter((s) => !stuck.includes(s));
+    const asleep = g2.asleep.filter((s) => !stuck.includes(s));
     if (!asleep.length) continue;
-    if (g.kind !== "asleep" && g.rows.length) {
+    if (g2.kind !== "asleep" && g2.rows.length) {
       const more = el(
         "button",
         {
@@ -26570,14 +26729,14 @@ function projectNodes(list2, words2) {
           type: "button",
           "aria-expanded": String(open),
           onclick: () => {
-            state.asleepOpen[open ? "delete" : "add"](g.key);
-            foldList(`asleep:${g.key}`, open);
+            state.asleepOpen[open ? "delete" : "add"](g2.key);
+            foldList(`asleep:${g2.key}`, open);
           }
         },
         el("span", { class: "grp-chev" }, svgIcon("chevDown", 11)),
         STR.nAsleep(asleep.length)
       );
-      more._key = `asleep:${g.key}`;
+      more._key = `asleep:${g2.key}`;
       nodes.push(more);
     }
     if (open) for (const s of asleep) nodes.push(buildLiveRow(s, words2, inProject));
@@ -26760,46 +26919,46 @@ function drawList(force, ease = false) {
         defaultFold: attnItems.length + busyItems.length + newItems.length + hereItems.length + otherActive.length > 0,
         items: sleepingItems
       }
-    ].filter((g) => g.items.length > 0);
-    state.liveHeads = groups2.map((g) => ({
-      key: g.key,
-      folded: prefs.collapsed[g.key] === void 0 ? g.defaultFold : Boolean(prefs.collapsed[g.key])
+    ].filter((g2) => g2.items.length > 0);
+    state.liveHeads = groups2.map((g2) => ({
+      key: g2.key,
+      folded: prefs.collapsed[g2.key] === void 0 ? g2.defaultFold : Boolean(prefs.collapsed[g2.key])
     }));
-    for (const g of groups2) {
-      const stored = prefs.collapsed[g.key];
-      const folded = stored === void 0 ? g.defaultFold : Boolean(stored);
-      for (const s of g.items) state.liveIn.set(groupRowId(s), { key: g.key, folded });
+    for (const g2 of groups2) {
+      const stored = prefs.collapsed[g2.key];
+      const folded = stored === void 0 ? g2.defaultFold : Boolean(stored);
+      for (const s of g2.items) state.liveIn.set(groupRowId(s), { key: g2.key, folded });
       const head = el(
         "button",
         {
-          class: `grp-head${g.warn ? " grp-warn" : ""}${g.action ? " has-action" : ""}`,
+          class: `grp-head${g2.warn ? " grp-warn" : ""}${g2.action ? " has-action" : ""}`,
           type: "button",
           "aria-expanded": String(!folded),
           onclick: () => {
-            prefs.collapsed[g.key] = !folded;
+            prefs.collapsed[g2.key] = !folded;
             savePrefs();
-            foldList(g.key, !folded);
+            foldList(g2.key, !folded);
           }
         },
         el(
           "span",
           { class: "grp-left" },
           el("span", { class: "grp-chev" }, svgIcon("chevDown", 12)),
-          el("span", { class: "grp-title", text: g.title }),
-          g.sub ? el("span", { class: "grp-sub", text: g.sub }) : null
+          el("span", { class: "grp-title", text: g2.title }),
+          g2.sub ? el("span", { class: "grp-sub", text: g2.sub }) : null
         ),
-        el("span", { class: "sb-count", text: String(g.count ?? g.items.length) })
+        el("span", { class: "sb-count", text: String(g2.count ?? g2.items.length) })
       );
-      const line = g.action ? el(
+      const line = g2.action ? el(
         "div",
         { class: "grp-line" },
         head,
-        el("button", { class: "grp-act", type: "button", text: g.action.text, onclick: g.action.run })
+        el("button", { class: "grp-act", type: "button", text: g2.action.text, onclick: g2.action.run })
       ) : head;
-      line._key = g.key;
+      line._key = g2.key;
       nodes.push(line);
       if (!folded) {
-        for (const s of g.items) nodes.push(buildLiveRow(s, words2, false));
+        for (const s of g2.items) nodes.push(buildLiveRow(s, words2, false));
       }
     }
     putList(nodes, how);
@@ -26875,7 +27034,7 @@ function drawList(force, ease = false) {
     tools: state.tools,
     project: effectiveProjectFilter() || state.category,
     accounts: (h2.sources || []).length,
-    stored: (h2.sources || []).reduce((n, x) => n + (Number(x.sessions) || 0), 0)
+    stored: (h2.sources || []).reduce((n, x2) => n + (Number(x2.sessions) || 0), 0)
   }) : null;
   if (emptyInfo && !groups?.length && shownLiveKeys.size === 0) {
     const acts = [];
@@ -26962,65 +27121,65 @@ function drawList(force, ease = false) {
     if (groups?.length && by !== "none") {
       const byKey = /* @__PURE__ */ new Map();
       for (const r of rows) {
-        const k = r.group || "";
-        if (!byKey.has(k)) byKey.set(k, []);
-        byKey.get(k).push(r);
+        const k2 = r.group || "";
+        if (!byKey.has(k2)) byKey.set(k2, []);
+        byKey.get(k2).push(r);
       }
       const loaded = /* @__PURE__ */ new Map();
       for (const r of h2.rows) loaded.set(r.group || "", (loaded.get(r.group || "") || 0) + 1);
       const allLoaded = !hasMoreHistory();
       let lastLoaded = -1;
-      groups.forEach((g, idx) => {
-        if (loaded.has(g.key)) lastLoaded = idx;
+      groups.forEach((g2, idx) => {
+        if (loaded.has(g2.key)) lastLoaded = idx;
       });
       const matchedKeys = /* @__PURE__ */ new Set();
       for (let i = 0; i < groups.length; i++) {
-        const g = groups[i];
-        const list2 = byKey.get(g.key) || [];
-        const open = !keysOf(by, histFold).has(g.key);
-        const got = loaded.get(g.key) || 0;
-        const hidden = g.sessions - got;
-        const cut = by === "project" && !keysOf(by, histOpen).has(g.key) && got >= PER_GROUP && hidden > 0;
-        if (!list2.length && !(open && cut) && !state.groupBusy.has(g.key) && !(!open && (allLoaded || i <= lastLoaded)))
+        const g2 = groups[i];
+        const list2 = byKey.get(g2.key) || [];
+        const open = !keysOf(by, histFold).has(g2.key);
+        const got = loaded.get(g2.key) || 0;
+        const hidden = g2.sessions - got;
+        const cut = by === "project" && !keysOf(by, histOpen).has(g2.key) && got >= PER_GROUP && hidden > 0;
+        if (!list2.length && !(open && cut) && !state.groupBusy.has(g2.key) && !(!open && (allLoaded || i <= lastLoaded)))
           continue;
-        matchedKeys.add(g.key);
+        matchedKeys.add(g2.key);
         const head = el(
           "button",
           {
             class: "grp-head",
             type: "button",
-            title: by === "project" ? g.key || STR.noProjectTip : void 0,
-            "data-group": g.key,
+            title: by === "project" ? g2.key || STR.noProjectTip : void 0,
+            "data-group": g2.key,
             "aria-expanded": String(open),
-            onclick: () => toggleHistoryGroup(by, g, open)
+            onclick: () => toggleHistoryGroup(by, g2, open)
           },
           el(
             "span",
             { class: "grp-left" },
             el("span", { class: "grp-chev" }, svgIcon("chevDown", 12)),
-            el("span", { class: "grp-title", text: groupLabel(by, g) })
+            el("span", { class: "grp-title", text: groupLabel(by, g2) })
           ),
           el(
             "span",
             { class: "grp-right" },
-            by === "project" ? el("span", { class: "grp-when", text: whenLabel(g.updatedAt) }) : null,
-            el("span", { class: "sb-count", text: String(g.sessions) })
+            by === "project" ? el("span", { class: "grp-when", text: whenLabel(g2.updatedAt) }) : null,
+            el("span", { class: "sb-count", text: String(g2.sessions) })
           )
         );
-        head._key = `head:${g.key}`;
+        head._key = `head:${g2.key}`;
         nodes.push(head);
         if (!open) continue;
-        for (const r of list2) nodes.push(historyRow(r, words2, by === "project" && Boolean(g.key), onPage));
-        if (hidden > 0 && (cut || state.groupBusy.has(g.key))) {
+        for (const r of list2) nodes.push(historyRow(r, words2, by === "project" && Boolean(g2.key), onPage));
+        if (hidden > 0 && (cut || state.groupBusy.has(g2.key))) {
           const more = el("button", {
             class: "grp-more",
             type: "button",
-            "data-more": g.key,
-            disabled: state.groupBusy.has(g.key),
-            text: state.groupBusy.has(g.key) ? "…" : STR.showMore(hidden),
-            onclick: () => growHistoryGroup(by, g, got)
+            "data-more": g2.key,
+            disabled: state.groupBusy.has(g2.key),
+            text: state.groupBusy.has(g2.key) ? "…" : STR.showMore(hidden),
+            onclick: () => growHistoryGroup(by, g2, got)
           });
-          more._key = `more:${g.key}`;
+          more._key = `more:${g2.key}`;
           nodes.push(more);
         }
       }
@@ -27102,38 +27261,38 @@ function foldList(key, closing) {
 }
 var foldedRows = /* @__PURE__ */ new Map();
 var growing = /* @__PURE__ */ new Map();
-function toggleHistoryGroup(by, g, isOpen) {
+function toggleHistoryGroup(by, g2, isOpen) {
   const fold2 = keysOf(by, histFold);
   const current = state.history?._filter === filterKey();
-  const id = g.key;
+  const id = g2.key;
   const rows = state.history?.rows || [];
-  const mine = rows.filter((r) => (r.group || "") === g.key);
+  const mine = rows.filter((r) => (r.group || "") === g2.key);
   const kept = current ? foldedRows.get(id) : void 0;
   if (isOpen) {
-    fold2.add(g.key);
+    fold2.add(g2.key);
     if (mine.length && current) foldedRows.set(id, mine);
   } else {
-    fold2.delete(g.key);
+    fold2.delete(g2.key);
     if (!mine.length && kept) {
-      const cut = by === "project" && !keysOf(by, histOpen).has(g.key);
-      const total = state.history.total + (cut ? Math.min(PER_GROUP, g.sessions) : g.sessions);
+      const cut = by === "project" && !keysOf(by, histOpen).has(g2.key);
+      const total = state.history.total + (cut ? Math.min(PER_GROUP, g2.sessions) : g2.sessions);
       state.history = { ...state.history, rows: [...rows, ...kept], total };
     }
   }
   if (state.history) state.history = { ...state.history, _patched: true };
   const known = mine.length > 0 || Boolean(kept);
-  if (!isOpen && !known) state.groupBusy.add(g.key);
-  foldList(`head:${g.key}`, isOpen);
-  void loadHistory(false, { keep: true, need: isOpen || known ? 0 : Math.min(g.sessions, PAGE_SIZE) });
+  if (!isOpen && !known) state.groupBusy.add(g2.key);
+  foldList(`head:${g2.key}`, isOpen);
+  void loadHistory(false, { keep: true, need: isOpen || known ? 0 : Math.min(g2.sessions, PAGE_SIZE) });
 }
-async function growHistoryGroup(by, g, had) {
+async function growHistoryGroup(by, g2, had) {
   const byKeyboard = document.activeElement?.matches(".grp-more:focus-visible");
-  keysOf(by, histOpen).add(g.key);
-  state.groupBusy.add(g.key);
-  growing.set(g.key, had);
+  keysOf(by, histOpen).add(g2.key);
+  state.groupBusy.add(g2.key);
+  growing.set(g2.key, had);
   renderList(true);
-  if (!await loadHistory(false, { keep: true, need: g.sessions - had })) return;
-  const rows = (state.history?.rows || []).filter((r) => (r.group || "") === g.key);
+  if (!await loadHistory(false, { keep: true, need: g2.sessions - had })) return;
+  const rows = (state.history?.rows || []).filter((r) => (r.group || "") === g2.key);
   if (rows.length <= had || !byKeyboard) return;
   rows.slice(had).map((r) => findRowEl(r.key)).find(Boolean)?.focus({ preventScroll: true });
 }
@@ -27504,7 +27663,7 @@ function renderReader(scrollToBottom = false) {
     if (m.role === "tools") {
       const tkey = `${s.key}:${m.n}`;
       const exp = Boolean(state.readerExpandedTools[tkey]);
-      const cleanTools = m.tools.filter((x) => typeof x === "string" && x.trim());
+      const cleanTools = m.tools.filter((x2) => typeof x2 === "string" && x2.trim());
       const unique = [...new Set(cleanTools)];
       const summary = unique.length ? unique.slice(0, 5).join(", ") + (unique.length > 5 ? ", …" : "") : "";
       msgNodes.push(
@@ -28304,13 +28463,13 @@ function renderPopover() {
         }
       }),
       ...families.map(
-        (f2) => el(
+        (f) => el(
           "button",
           {
-            class: `f-chip${state.family === f2.id ? " on" : ""}`,
+            class: `f-chip${state.family === f.id ? " on" : ""}`,
             type: "button",
             onclick: () => {
-              state.family = state.family === f2.id ? "" : f2.id;
+              state.family = state.family === f.id ? "" : f.id;
               state.account = "";
               renderFilters();
               renderPopover();
@@ -28318,8 +28477,8 @@ function renderPopover() {
               void loadProjects();
             }
           },
-          familyBadge(f2.id),
-          f2.title
+          familyBadge(f.id),
+          f.title
         )
       )
     ];
@@ -28404,7 +28563,7 @@ function renderPopover() {
       }
     });
     const srcs = state.history?.sources || [];
-    const srcSessions = srcs.reduce((n, x) => n + (Number(x.sessions) || 0), 0);
+    const srcSessions = srcs.reduce((n, x2) => n + (Number(x2.sessions) || 0), 0);
     els.popover.replaceChildren(
       el(
         "div",
@@ -29062,8 +29221,8 @@ function wireGlobalEvents() {
   });
 }
 function findRowByKey(key) {
-  const hr = (state.history?.rows || []).find((r) => r.key === key);
-  if (hr) return resolveHistoryRow(hr);
+  const hr2 = (state.history?.rows || []).find((r) => r.key === key);
+  if (hr2) return resolveHistoryRow(hr2);
   const hit = (state.toolScan?.hits || []).find((r) => r.key === key);
   if (hit) return resolveHistoryRow(hit);
   const ls = (state.snapshot.sessions || []).find((s) => `${s.account || ""}\0${s.sessionId}` === key);
