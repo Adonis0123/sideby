@@ -38,6 +38,25 @@ const SESSIONS = {
   problems: [],
 }
 
+const PLAN = {
+  schemaVersion: 1,
+  state: 'planned',
+  sessionId: ID,
+  from: 'claude:work',
+  place: 'terminal',
+  when: 'now',
+  auto: 'codex:main',
+  choices: [
+    { ref: 'codex:main', label: 'cx', family: 'codex', kind: 'subscription', ok: true, usedPercent: 36 },
+    { ref: 'claude:lab', label: 'ccl', family: 'claude', kind: 'subscription', ok: true, usedPercent: 40 },
+    { ref: 'claude:deepseek', label: 'ccd', family: 'claude', kind: 'api', ok: true },
+    { ref: 'grok:main', label: 'gk', family: 'grok', kind: 'subscription', ok: false, reason: 'expired' },
+  ].map((c) => ({
+    ...c,
+    warnings: c.kind === 'api' ? ['paid'] : c.family === 'claude' ? ['same-ai'] : [],
+  })),
+}
+
 const BAND = {
   plugin: 'sideby',
   component: 'AbovePrompt',
@@ -57,12 +76,17 @@ const PANE = {
   },
 } as const
 
+const HAND = { ...PANE, requestId: 'sideby-handover', props: { ...PANE.props, title: 'Hand over' } } as const
+
 type On = Parameters<Parameters<typeof test>[1]>[1]
 
 function engine(
   on: On,
   env: Record<string, string>,
-  sideby: { exitCode: number; stdout: string } | 'missing' | (() => { exitCode: number; stdout: string }),
+  sideby:
+    | { exitCode: number; stdout: string }
+    | 'missing'
+    | ((argv: readonly string[]) => { exitCode: number; stdout: string }),
 ) {
   const seen = {
     toasts: [] as string[],
@@ -94,7 +118,7 @@ function engine(
   on('process.run', (_, e) => {
     seen.runs.push([...e.argv])
     if (sideby === 'missing') throw new Error('spawn sideby ENOENT')
-    const answer = typeof sideby === 'function' ? sideby() : sideby
+    const answer = typeof sideby === 'function' ? sideby(e.argv) : sideby
     return { value: { ...answer, stderr: '' } }
   })
   on('clock.now', () => ({ value: seen.now }))
@@ -288,6 +312,69 @@ test('/sessions opens a pane that copies a session for another AI', async ($, on
     await ui.unmount()
   }
   expect(seen.copied).toEqual(["main's session 9a8b7c6d (docs)", "main's session 9a8b7c6d (docs)"])
+})
+
+test('/handover lists the accounts with their risk, runs the picked one, and leaves to the user what sideby keeps from an AI', async ($, on) => {
+  let plan: object = PLAN
+  const seen = engine(on, SIDEBY_ENV, (argv) => {
+    const say = (exitCode: number, out: object) => ({ exitCode, stdout: JSON.stringify(out) })
+    if (argv[2] !== 'handoff') return ANSWER
+    if (argv.includes('--cancel')) return say(0, { state: 'cancelled', sessionId: ID })
+    const to = argv[argv.indexOf('--to') + 1]
+    if (!argv.includes('--to')) return say('problem' in plan ? 1 : 0, plan)
+    if (to === 'claude:lab') return say(1, { error: 'the user can still pick it', code: 'ask-the-user' })
+    return say(0, { state: 'requested', sessionId: ID, to, when: 'turn-end' })
+  })
+  await $.session.start({ cwd: '/demo/me/app', surface: 'terminal', isInteractive: true })
+  const show = async (args?: string) => {
+    const ran = await $.command.run({ command: 'handover', ...(args ? { args } : {}) })
+    await settle()
+    return { ran, ui: await $.ui.mount({ ...HAND, surface: 'terminal' }) }
+  }
+
+  const { ui } = await show()
+  expect((await ui.find({ type: 'Text', text: /64% left/ }))?.text).toBe('Codex · 64% left')
+  expect(await ui.find({ type: 'Text', text: /That risk is yours/ })).toBeDefined()
+  expect((await ui.find({ type: 'Text', text: /Sign-in expired/ }))?.text).toBe(
+    'Grok Build · Sign-in expired, sign in again first',
+  )
+  expect(await ui.find({ type: 'Text', text: /pay per request/ })).toBeUndefined()
+  await ui.press({ key: 'api' })
+  expect(await ui.find({ type: 'Text', text: /pay per request/ })).toBeDefined()
+  await ui.press({ key: 'to-claude:lab' })
+  await settle()
+  expect(await ui.find({ type: 'Text', text: /run this in another terminal/ })).toBeDefined()
+  await ui.press({ key: 'copy' })
+  expect(seen.copied).toEqual([`sideby sessions handoff ${ID} --to claude:lab`])
+  await ui.unmount()
+
+  const direct = await show('codex:main')
+  expect(seen.runs.at(-1)).toEqual([
+    'sideby',
+    'sessions',
+    'handoff',
+    ID,
+    '--to',
+    'codex:main',
+    '--own-session',
+    '--json',
+  ])
+  expect(await direct.ui.find({ type: 'Text', text: /Goes to codex:main when this turn ends/ })).toBeDefined()
+  await direct.ui.press({ key: 'cancel' })
+  await settle()
+  expect(await direct.ui.find({ type: 'Text', text: /stays in its account/ })).toBeDefined()
+  await direct.ui.unmount()
+
+  // WHY: a plan with a problem exits 1, which is an answer and no failure.
+  plan = {
+    ...PLAN,
+    choices: [],
+    problem: { code: 'older-sideby', detail: 'd', command: `sideby sessions restart ${ID}` },
+  }
+  const stuck = await show()
+  expect(await stuck.ui.find({ type: 'Text', text: /Restart it once/ })).toBeDefined()
+  expect(await stuck.ui.find({ type: 'Text', text: /sessions restart/ })).toBeDefined()
+  await stuck.ui.unmount()
 })
 
 test('the pane says what to do when sideby fails', async ($, on) => {

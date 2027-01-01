@@ -34,7 +34,7 @@ const NO_PREVIEW = new Set(
     order.accounts order.families order.reset run next resume desktop desktop.grok-bot browser.open
     browser.set alias.add alias.rm alias.list shell-init shell-init.write quota quota.teardown quota.check
     tune handoff.status handoff.rules handoff.ready handoff.teardown sessions sessions.copy sessions.next
-    sessions.open-run history history.show history.open history.index send sidechat messages orca.open
+    sessions.open-run sessions.handoff history history.show history.open history.index send sidechat messages orca.open
     orca.open-here progress doctor network unattended unattended.pause unattended.presence unattended.wait
     ui ui.background ui.stop app.install app.uninstall menubar.hotkey menubar.sort theme theme.check
     theme.files config.get terminal update.auto commands commands.find ask plugins plugins.new plugins.check`.split(

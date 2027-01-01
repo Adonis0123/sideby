@@ -43,9 +43,9 @@
     }
   },
   "tests": {
-    "total": 998,
+    "total": 1050,
     "files": {
-      "mods/claude/hooks/register.test.ts": 7,
+      "mods/claude/hooks/register.test.ts": 8,
       "scripts/leak-check.test.ts": 1,
       "scripts/local.test.ts": 2,
       "scripts/orca-plugin-move.test.ts": 1,
@@ -62,7 +62,7 @@
       "src/cli/cli-next.test.ts": 7,
       "src/cli/cli-parity.test.ts": 4,
       "src/cli/cli-run.test.ts": 6,
-      "src/cli/cli-sessions.test.ts": 4,
+      "src/cli/cli-sessions.test.ts": 5,
       "src/cli/cli-tuning.test.ts": 4,
       "src/cli/cli-update.test.ts": 1,
       "src/cli/expired-login-cli.test.ts": 3,
@@ -77,6 +77,7 @@
       "src/cli/trust-cli.test.ts": 1,
       "src/cli/unattended-cli.test.ts": 7,
       "src/core/advisor.test.ts": 14,
+      "src/core/agy-chat-move.test.ts": 11,
       "src/core/aliases.test.ts": 8,
       "src/core/app-profiles.test.ts": 5,
       "src/core/ask.test.ts": 4,
@@ -98,10 +99,10 @@
       "src/core/fs-safe.test.ts": 1,
       "src/core/handoff-brief.test.ts": 1,
       "src/core/handoff-chain.test.ts": 2,
-      "src/core/handoff-chat.test.ts": 11,
+      "src/core/handoff-chat.test.ts": 12,
       "src/core/handoff-enable.test.ts": 5,
-      "src/core/handoff-run.test.ts": 15,
-      "src/core/handoff-select.test.ts": 14,
+      "src/core/handoff-run.test.ts": 21,
+      "src/core/handoff-select.test.ts": 17,
       "src/core/handoff-title.test.ts": 2,
       "src/core/handoff.test.ts": 10,
       "src/core/history-plugins.test.ts": 1,
@@ -147,6 +148,7 @@
       "src/core/secret-file.test.ts": 6,
       "src/core/session-attention.test.ts": 2,
       "src/core/session-closed.test.ts": 2,
+      "src/core/session-handoff.test.ts": 27,
       "src/core/session-hooks.test.ts": 1,
       "src/core/session-restart.test.ts": 3,
       "src/core/session-select.test.ts": 5,
@@ -234,10 +236,10 @@
       "src/panel/network-page.test.ts": 3,
       "src/panel/open-bridge.test.ts": 1,
       "src/panel/orca.test.ts": 1,
-      "src/panel/page-logic.test.ts": 11,
+      "src/panel/page-logic.test.ts": 12,
       "src/panel/panel.test.ts": 30,
       "src/panel/send.test.ts": 6,
-      "src/panel/sessions.test.ts": 3,
+      "src/panel/sessions.test.ts": 4,
       "src/panel/sidechat-client.test.ts": 12,
       "src/panel/sidechat.test.ts": 7,
       "src/panel/unattended.test.ts": 4,
@@ -966,6 +968,12 @@
         "reason": "pure logic callable without rendering: which chat reopens, and that nothing new starts",
         "from": 996,
         "to": 998
+      },
+      {
+        "date": "2027-01-01",
+        "reason": "ADR-0174: hand-over by hand ends Hosts, writes request files and keeps the Handoff Rules; each test covers such a write or permission, or reproduces a bug found in review or a real run",
+        "from": 998,
+        "to": 1050
       }
     ]
   },

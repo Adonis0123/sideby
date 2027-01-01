@@ -63,7 +63,8 @@ export function runProgram(
       if (size > maxBytes) end(new Error(`${basename(bin)} printed more than sideby reads`))
       else chunks.push(d)
     })
-    child.once('error', (err) => end(err))
+    // WHY: a program that may not be ended says so with a second error, which would end sideby itself.
+    child.on('error', (err) => end(err))
     child.once('close', (code, sig) =>
       end(code === 0 ? null : new Error(`${basename(bin)} exited with ${sig ?? code}`)),
     )

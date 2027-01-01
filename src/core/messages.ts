@@ -321,7 +321,7 @@ const AI_VARS = [
   ORCA_AGENT_SESSION_VAR,
 ] as const
 
-const runByAi = (env: Env): boolean => AI_VARS.some((name) => Boolean(env[name]?.trim()))
+export const runByAi = (env: Env): boolean => AI_VARS.some((name) => Boolean(env[name]?.trim()))
 
 /** The line the user pastes into the target (and keeps for reference when it was delivered); English (ADR-0134). */
 export function pasteLine(id: string, file: string, screenshots: number): string {

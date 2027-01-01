@@ -608,7 +608,7 @@ The same settings live under `handoff` in the config file (see the [configuratio
 - **Quota windows.** Every window a tool reports counts (5 hours, weekly, a billing period): the session hands over when its fullest window reaches the threshold, the same for every window; there is no daily quota. Which account takes over is judged per window, with a higher line for weekly windows (see [When an account hits its limit](#when-an-account-hits-its-limit)).
 - **Before it moves.** A 10-second countdown (`countdownSeconds`); press Enter to stay, and sideby resumes the same session in the old account.
 - **By hand.** Inside such a session, run `sideby handoff ready` (or ask the agent to), optionally with `--brief <file>` from your own handoff tool; the next account starts when the turn ends. When the session sits at its usage limit (waiting for the reset, or no account could take over when it hit it), no turn will end, so typed as `! sideby handoff ready` it hands over at once. An automatic handoff goes back to an account this chain already used only once the quota window it handed over for has reset (for one you handed over from by hand: once its own quota shows room); to hand the task back sooner (say, to the first account once its quota came back), run `sideby handoff ready --to <account>`.
-- **The brief.** Kept under `~/.local/state/sideby/handoffs/<chain>/`, mode 600, never in your repository; sideby adds the branch, uncommitted files and diff stat, and never commits or stashes. The brief copies any standing permission or limit you gave word for word, with where it comes from, and adds none of its own. It is in English, except its title and your own words, and says which language you write in, so the next session answers you in it. The next session gets the brief's path, not its text. When the old session could not write one, sideby puts one together from the session's records, marked as possibly incomplete.
+- **The brief.** Kept under `~/.local/state/sideby/handoffs/<chain>/`, mode 600, never in your repository; sideby adds the branch, uncommitted files and diff stat, and never commits or stashes. The brief copies any standing permission or limit you gave word for word, with where it comes from, and adds none of its own. It is in English, except its title and your own words, and says which language you write in, so the next session answers you in it. The next session gets the brief's path, not its text. When the old session could not write one, sideby puts one together from the session's records, marked as possibly incomplete: your first request, the latest exchange, your decisions with the question each one answered, the last tool calls and the files changed. Anything that looks like a key is taken out first.
 
 | Host | Starts a handoff | Needs |
 |---|---|---|
@@ -618,6 +618,26 @@ The same settings live under `handoff` in the config file (see the [configuratio
 | pi | never; it can take over | — |
 
 A Claude Code session that ends its turn to wait on background agents still hands over: sideby wakes it when a window reaches its level, asks it to write the brief (naming the background work still running, which stops with the session) and end its turn. Messages go only to the main conversation, never to a subagent. A headless run (`claude -p`, `codex exec`, `grok -p`; an Orca Claude chat is not one), Codex with `--remote`, or a session started without sideby never hands over. `sideby doctor` warns when Auto Handoff is on but the Claude quota tap or the Grok hook file is missing, or when `order` is empty or names an account sideby cannot find. Auto Handoff turns itself off for a run, and says so, when the `sideby` on your `PATH` is missing, comes from the npx cache, or is too old to have the hook.
+
+### Give a running session to another account
+
+You do not have to wait for the quota to run out. Pick an account for a session yourself:
+
+- **In the Orca sidebar** or on the panel's **Sessions** page: open the **⋯** menu on the session's row and choose **Hand over to…**. In a Claude or Antigravity chat the entry is **Use another account…**.
+- **In Claude Code**: type `/handover`. Another account of the same AI or of another organization takes one click there too; the countdown is then at least 5 seconds, so you can still press Enter to stay. For a paid account or another AI your handoff rules do not allow, it gives you one command to run yourself, because sideby cannot tell your click from an AI's there. In an Orca chat `/handover` only says where to click in the sidebar.
+- **In any terminal**: run `sideby sessions handoff` and choose with the arrow keys, or name both: `sideby sessions handoff cc002 --to codex001`.
+
+The list shows what each account has left and why one cannot take over. **Automatic** follows your handoff rules. When you pick by hand you may also choose another account of the same AI or of another organization; the list says what that risks.
+
+- A working session finishes its turn first. An idle one writes its handoff brief, then the next account goes on in the same terminal. While it writes you can cancel, or choose not to wait and use a short brief that sideby puts together.
+- sideby cannot see whether a Codex or Grok session outside Orca is working, so it waits: the session is handed over after its next turn. If it is idle, write anything in it.
+- A session that waits for your answer needs that answer first.
+- This needs a session that sideby started with Auto Handoff on. Restart one that an older sideby started once.
+- Text you typed in the terminal and did not send is lost when the session ends.
+
+**Chats in Orca** stay the same chat. A Claude chat can move to another Claude account. An Antigravity chat can move to another `agy` account, also without Auto Handoff: the new account gets what was said in the chat so far. If its last turn failed because the quota ran out, it goes on by itself; otherwise the new account answers your next message. This needs `sideby orca setup`, and the chat must not be working at that moment. For Codex and Grok chats use Orca's own **Hand off to agent**.
+
+If the next account cannot start or ends right after it starts, the list says so and gives you the command that goes back to the old session.
 
 ## Start at login
 

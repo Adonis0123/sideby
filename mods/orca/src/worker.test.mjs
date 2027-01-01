@@ -95,6 +95,7 @@ test('projects only minimal panel fields and stays on session count without host
     'account',
     'accountBadge',
     'bindingState',
+    'chat',
     'cwd',
     'family',
     'guessed',
@@ -483,6 +484,7 @@ test('does not guess current Chat when a workspace has both an active and an idl
   let stuck = ''
   let mainOut = false
   let spareState = 'ok'
+  const handoffs = []
   const rebinds = []
   main.setWorkerDepsForTest({
     readSessions: async () => ({ sessions: SAMPLE_RAW, error: null }),
@@ -519,6 +521,10 @@ test('does not guess current Chat when a workspace has both an active and an idl
           ]
         : []),
     ],
+    handoff: async (action, params) => {
+      handoffs.push([action, params])
+      return { ok: true, data: action === 'plan' ? { place: 'agy-chat', choices: [] } : {} }
+    },
     rebindOrcaChat: async (id) => {
       rebinds.push(id)
       stuck = 'fixed'
@@ -690,6 +696,20 @@ test('does not guess current Chat when a workspace has both an active and an idl
   const moved = await activeWorker.request('orca.rebindChat', { sessionId: stuckRow.sessionId })
   assert.deepEqual(moved, { ok: true, accountLabel: 'agy002' })
   assert.deepEqual(rebinds, ['stuck-agy-4444'])
+
+  // ADR-0174: a hand-over names the Chat by Orca's id to sideby only, and passes on nothing but what it needs.
+  assert.equal(stuckRow.chat, true)
+  const handed = await activeWorker.request('handoff.plan', { sessionId: stuckRow.sessionId, to: 'x' })
+  assert.equal(JSON.stringify(handed).includes('stuck-agy-4444'), false)
+  await activeWorker.request('handoff.request', {
+    sessionId: stuckRow.sessionId,
+    to: 'agy:002',
+    byUser: false,
+  })
+  assert.deepEqual(handoffs, [
+    ['plan', { chat: 'stuck-agy-4444' }],
+    ['request', { chat: 'stuck-agy-4444', to: 'agy:002' }],
+  ])
   assert.equal((await row()).canRebind, undefined)
   assert.equal((await activeWorker.request('orca.rebindChat', { sessionId: 'other' })).ok, false)
 

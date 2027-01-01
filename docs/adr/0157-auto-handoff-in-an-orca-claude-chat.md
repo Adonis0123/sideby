@@ -41,6 +41,10 @@ The rules are in spec §3.17, "Orca 的 Claude Chat".
 - An orchestrator may be told that a worker hit its limit just before the worker goes on in the next Account.
 - Orca Chats of other AIs are not covered.
 
+## Note: the user may pick by hand (2027-01-01)
+
+ADR-0174 lets the user give a Chat to another Claude Account at any time, also one the Handoff Rules would not take. Decisions 1, 2 and 4 stay, and it still never leaves the Family.
+
 ## Note: Orca's own account switching (2026-12-29)
 
 Read in Orca's source (main at `8365254b`, 2026-12-28) and its release notes, not run. Since 1.4.291 Orca has **Switch accounts automatically**, off by default, one switch for Claude, Codex, Antigravity, OpenCode, Devin and Muse. After a limit was hit it selects the next account saved in Orca, for the whole computer, starts the same chat again there and sends its continue message. Its Claude accounts share one history folder, so the whole conversation goes along.

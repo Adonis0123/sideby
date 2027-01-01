@@ -88,6 +88,7 @@ import {
 import { editSettings, isEditor } from '../core/edit-settings.ts'
 import { UserError } from '../core/errors.ts'
 import { blocked, type HandoffPlan, type PickRecord, planHandoff } from '../core/handoff.ts'
+import type { OutcomeFile } from '../core/handoff-chain.ts'
 import { stoppedChats } from '../core/handoff-chat-mark.ts'
 import { applyHandoffEnable, type EnablePlan, planHandoffEnable } from '../core/handoff-enable.ts'
 import { handoffOverview } from '../core/handoff-overview.ts'
@@ -150,6 +151,13 @@ import { openRunBoard, withRuns } from '../core/run-link.ts'
 import { SECRET_VAR_NAME, secretVarFor, setSecret } from '../core/secret-file.ts'
 import { withAttention } from '../core/session-attention.ts'
 import { closedAsOf } from '../core/session-closed.ts'
+import {
+  cancelSessionHandoff,
+  requestSessionHandoff,
+  type SessionHandoffDeps,
+  sessionHandoffPlan,
+  shownOutcomes,
+} from '../core/session-handoff.ts'
 import { readHandoffChains } from '../core/session-handoffs.ts'
 import { markSeen, type SeenTarget } from '../core/session-seen.ts'
 import { SKILL_INSTALL } from '../core/skill-check.ts'
@@ -309,6 +317,7 @@ export interface LiveSessionsSource {
   orca?: OrcaDeps
   send?: typeof sendMessage
   messages?: typeof listMessages
+  handoff?: SessionHandoffDeps
 }
 
 export const MAX_MESSAGE_TEXT = 8000
@@ -337,6 +346,27 @@ export interface PanelSession extends Omit<LiveSession, 'orcaSessionId'> {
   copy: { reference: string; id: string; resume: string }
   orca?: true
   side?: SideMark
+  /** It can be handed over (ADR-0174). */
+  handsOver?: true
+  /** It runs in an Orca Chat, so only the Account changes; Orca's id of the Chat stays on the server (ADR-0088). */
+  chat?: true
+}
+
+/** ADR-0174: how far a hand-over the user asked for got, with the names the user knows; never the Brief's path or Orca's id of the Chat. */
+export interface PanelHandoff extends Omit<OutcomeFile, 'brief' | 'chat' | 'pid'> {
+  fromLabel: string
+  toLabel?: string
+}
+
+async function handoffViews(rt: Runtime, list: readonly OutcomeFile[]): Promise<PanelHandoff[]> {
+  if (!list.length) return []
+  const labels = accountLabels(rt, await rt.accounts())
+  return list.map(({ brief: _brief, chat: _chat, pid: _pid, ...o }) => ({
+    ...o,
+    fromLabel: labels.get(o.from) ?? o.from,
+    ...(o.to ? { toLabel: labels.get(o.to) ?? o.to } : {}),
+    ...(o.detail ? { detail: o.detail.split(rt.paths.home).join('~') } : {}),
+  }))
 }
 
 function resolveBridge(name: 'ask' | 'open', value: unknown): { bridge: 'postMessage' } | undefined {
@@ -2875,9 +2905,16 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
             readOnly: opts.readOnly,
           })
           const sessions = await withProjects(heard)
-          return { sessions, tabs, problems: listed.problems, home }
+          const handoffs = await handoffViews(
+            rt,
+            await shownOutcomes(rt, { orca: orcaOf(rt), readOnly: opts.readOnly }),
+          ).catch((): PanelHandoff[] => [])
+          const handsOver = new Set(
+            [...rt.families.values()].filter((f) => f.handoff?.starts.length).map((f) => f.id),
+          )
+          return { sessions, tabs, problems: listed.problems, home, handoffs, handsOver }
         })
-        const { sessions, tabs, problems, home } = raw
+        const { sessions, tabs, problems, home, handoffs, handsOver } = raw
         const side = await sideChats.marks()
         return {
           sessions: sessions.map(
@@ -2919,6 +2956,10 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
                 : {}),
               ...(!s.orcaSessionId && tabs.has(sessionKey(s)) ? { orca: true as const } : {}),
               ...(side(s.account, s.sessionId) ? { side: side(s.account, s.sessionId)! } : {}),
+              ...(handsOver.has(s.family) || (s.family === 'agy' && s.orcaSessionId)
+                ? { handsOver: true as const }
+                : {}),
+              ...(s.orcaSessionId ? { chat: true as const } : {}),
               copy: {
                 reference: copyText(s, 'reference'),
                 id: copyText(s, 'id'),
@@ -2927,6 +2968,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
             }),
           ),
           problems: problems.map((p) => p.split(home).join('~')),
+          ...(handoffs.length ? { handoffs } : {}),
         }
       },
     },
@@ -3192,6 +3234,46 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         const manual = item.reason === 'shell-busy' || item.reason === 'resume-not-sent'
         const { command, detail: _detail, ...shown } = item
         return manual && command ? { ...shown, command } : shown
+      },
+    },
+    // ADR-0174: `byUser`, since only the user's own click in the Panel sends it, after the list named the risk.
+    '/api/sessions/handoff': {
+      writes: (body) => body.action !== 'plan',
+      queued: false,
+      async run(body) {
+        const id = optString(body, 'sessionId')
+        const account = optString(body, 'account')
+        if (!id || !account) throw new HttpError(400, '"sessionId" and "account" are required')
+        const action = body.action
+        if (action !== 'plan' && action !== 'request' && action !== 'cancel')
+          throw new HttpError(400, '"action" must be "plan", "request" or "cancel"')
+        const to = optString(body, 'to')
+        const now = optBool(body, 'now')
+        if (action === 'request' && !to && !now) throw new HttpError(400, '"to" is required')
+        const rt = await getRuntime()
+        // WHY: core follows an id that was handed over to the Session that took over, and this click was on the old row.
+        const session = (await liveSessions(rt)).sessions.find(
+          (s) => s.sessionId === id && s.account === account,
+        )
+        if (!session) throw new HttpError(404, 'This session is no longer running; refresh the list.')
+        const deps = sessionsSource?.handoff
+        const [run, ask] = [optString(body, 'run'), optString(body, 'ask')]
+        const seen = { session: id, from: account, ...(run ? { run } : {}), ...(ask ? { ask } : {}) }
+        // WHY: an Antigravity Chat that fell asleep since is known by Orca's id alone, which stays here (ADR-0088).
+        const own = <T extends { sessionId: string }>(r: T): T =>
+          session.family === 'agy' ? { ...r, sessionId: id } : r
+        if (action === 'cancel') return own(await cancelSessionHandoff(rt, id, deps, seen))
+        if (action === 'request')
+          return own(
+            await requestSessionHandoff(
+              rt,
+              id,
+              { ...(to ? { to } : {}), byUser: true, ...(now ? { now } : {}), seen },
+              deps,
+            ),
+          )
+        const plan = own(await sessionHandoffPlan(rt, id, deps))
+        return plan.pending ? { ...plan, pending: (await handoffViews(rt, [plan.pending]))[0] } : plan
       },
     },
     '/api/sessions/run': {

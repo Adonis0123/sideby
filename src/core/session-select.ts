@@ -119,10 +119,17 @@ export function pickSession(
     )
   }
   const who = account && !byId.length ? account.label : target
-  const rows = list.map((s) => `  ${next.command(shortId(s.sessionId))}    ${s.label}`).join('\n')
-  throw new UserError(`${who} runs ${list.length} sessions now; ${next.verb} one by its id:\n${rows}`, {
-    code: 'several-sessions',
-  })
+  // WHY: two accounts can hold the same session id, and then only the account tells them apart.
+  const twins = new Set(list.map((s) => s.sessionId)).size < list.length
+  const rows = list
+    .map((s) => `  ${next.command(twins ? s.accountLabel : shortId(s.sessionId))}    ${s.label}`)
+    .join('\n')
+  throw new UserError(
+    `${who} runs ${list.length} sessions now; ${next.verb} one by its ${twins ? 'account' : 'id'}:\n${rows}`,
+    {
+      code: 'several-sessions',
+    },
+  )
 }
 
 // WHY: `onListed` sees the listing before the pick, so its problems are shown also when the pick fails.

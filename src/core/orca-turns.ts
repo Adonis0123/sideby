@@ -10,6 +10,8 @@ export interface OrcaTurn {
   at: number
   /** WHY: a turn that ended and that Orca has as read; false also when Orca does not say, so nothing is hidden. */
   read: boolean
+  /** WHY: a Chat at its limit has no reply that says so; Orca only keeps that its last turn failed (ADR-0174). */
+  failed?: true
 }
 
 export type OrcaTurns = ReadonlyMap<string, OrcaTurn>
@@ -48,7 +50,13 @@ export async function orcaTurns(deps: Pick<OrcaDeps, 'run'>, now = Date.now()): 
         const read =
           state === 'done' &&
           (seen?.unread === false || (seen?.listed === false && seen.unread === undefined))
-        const turn: OrcaTurn = { state: state as OrcaTurn['state'], at, read }
+        const failed = state === 'done' && record(a?.mainAgent)?.outcome === 'failure'
+        const turn: OrcaTurn = {
+          state: state as OrcaTurn['state'],
+          at,
+          read,
+          ...(failed ? { failed: true as const } : {}),
+        }
         const put = (key: string) => {
           if ((out.get(key)?.at ?? 0) <= at) out.set(key, turn)
         }

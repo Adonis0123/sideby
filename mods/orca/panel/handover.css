@@ -1,0 +1,250 @@
+/* ADR-0174: handing a session over to an account the user picks. */
+/* The line under a row, and the notice above the list for a session that has no row any more. */
+.s-hand {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: center;
+  margin-top: 5px;
+  padding-left: 23px;
+  color: var(--sb-muted-fg);
+  font-size: 11.5px;
+  line-height: 1.4;
+  cursor: default;
+}
+
+.s-hand.in-list {
+  margin: 8px;
+  padding: 9px 10px;
+  border: 1px solid var(--sb-warn-border);
+  border-radius: 8px;
+  background: var(--sb-warn-bg);
+}
+
+.s-hand.in-list.starting {
+  border-color: var(--sb-border-strong);
+  background: var(--sb-hover);
+}
+
+.hand-say {
+  flex: 1 1 130px;
+  min-width: 0;
+}
+
+.hand-say > b,
+.hand-say > span {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.hand-say > b {
+  color: var(--sb-fg);
+}
+
+.s-hand.in-list .hand-say {
+  flex-basis: 100%;
+}
+
+.s-hand.in-list.starting .hand-say {
+  flex-basis: 0;
+}
+
+.hand-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.hand-acts:empty {
+  display: none;
+}
+
+.hand-spin {
+  width: 11px;
+  height: 11px;
+  border: 1.5px solid var(--sb-border-strong);
+  border-top-color: var(--sb-primary);
+  border-radius: 50%;
+  animation: hand-spin 0.9s linear infinite;
+}
+
+.pop-hand small {
+  display: block;
+  margin-top: 1px;
+  font-size: 10.5px;
+  line-height: 1.35;
+}
+
+.hand-about {
+  margin: -4px 0 8px;
+  overflow: hidden;
+  color: var(--sb-muted-fg);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hand-list {
+  margin: 0 -4px;
+}
+
+.hand-opt {
+  display: grid;
+  grid-template-columns: 14px 18px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  padding: 6px;
+  border-radius: 7px;
+  font-size: 12px;
+  line-height: 1.35;
+  cursor: pointer;
+}
+
+.hand-opt:hover {
+  background: var(--sb-hover);
+}
+
+.hand-opt:has(input:checked) {
+  background: var(--sb-brand-soft-strong);
+}
+
+.hand-opt:has(input:focus-visible) {
+  box-shadow: inset 0 0 0 1.5px var(--sb-primary);
+}
+
+.hand-opt.off {
+  cursor: default;
+}
+
+.hand-opt.off:hover {
+  background: none;
+}
+
+.hand-opt.off > :not(.hand-who) {
+  opacity: 0.45;
+}
+
+.hand-opt input {
+  margin: 0;
+  outline: 0;
+  accent-color: var(--sb-primary);
+}
+
+.hand-who {
+  min-width: 0;
+}
+
+.hand-who b {
+  display: block;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hand-opt.off b {
+  color: var(--sb-muted-fg);
+}
+
+.hand-who > span {
+  display: block;
+  color: var(--sb-muted-fg);
+  font-size: 11px;
+}
+
+.hand-room {
+  min-width: 62px;
+  color: var(--sb-muted-fg);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.hand-room > i {
+  display: block;
+  height: 4px;
+  margin-top: 3px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--sb-border-strong);
+}
+
+.hand-room > i > i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--sb-primary);
+}
+
+.hand-room.low > i > i {
+  background: var(--sb-warn-dot);
+}
+
+.hand-more {
+  margin: 4px 2px 0;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--sb-brand-text);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.hand-more:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.hand-note {
+  margin-top: 8px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: var(--sb-hover);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.hand-note.warn {
+  background: var(--sb-warn-bg);
+  color: var(--sb-warn);
+}
+
+.hand-note + .hand-note {
+  margin-top: 4px;
+}
+
+.hand-note + .hand-list {
+  margin-top: 6px;
+}
+
+.hand-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+  /* A long list of accounts scrolls under the buttons. */
+  position: sticky;
+  bottom: -10px;
+  margin: 10px -10px -10px;
+  padding: 8px 10px 10px;
+  background: var(--sb-elevated);
+}
+
+.hand-foot .hand-note {
+  flex: 1 0 100%;
+  box-sizing: border-box;
+  margin: 0;
+}
+
+@keyframes hand-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hand-spin {
+    animation: none;
+  }
+}

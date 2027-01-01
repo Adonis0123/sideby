@@ -9,6 +9,7 @@ import {
   findSkills,
   formatLaunchArgs,
   handoffChangeOf,
+  handoffRows,
   handoffTaskFacts,
   type LogicAccount,
   mdInline,
@@ -969,5 +970,53 @@ describe('skills (ADR-0135)', () => {
     assert.deepEqual(by('escribe'), ['describe'], 'a description shown as the short text is still one')
     assert.deepEqual(by('reveiw'), ['code-review'], 'a slip, where nothing else fits')
     assert.deepEqual(by('delegat gats'), [], 'short words have no slips')
+  })
+})
+
+describe('hand-overs in the list (ADR-0174)', () => {
+  it('shows each row its newest one, the row that took over where it came from, and the rest above the list', () => {
+    const now = Date.parse('2026-10-20T10:00:00Z')
+    const at = (s: number) => new Date(now - s * 1000).toISOString()
+    const o = (id: string, state: string, sessionId: string, age = 5) =>
+      ({ id, state, sessionId, at: at(age), from: 'claude:work', to: 'codex:main' }) as const
+    const row = (account: string, sessionId: string, handedOverFrom?: string[]) => ({
+      account,
+      sessionId,
+      ...(handedOverFrom ? { handedOverFrom } : {}),
+    })
+    const rows = [
+      row('claude:work', 's1'),
+      row('codex:main', 'n2', ['s0', 's2']),
+      row('claude:work', 's3'),
+      row('agy:lab', 'g1'),
+    ]
+    const all = [
+      { ...o('moved', 'done', 'g1'), from: 'agy:main', to: 'agy:lab' },
+      { ...o('asleep', 'done', 'g2', 300), from: 'agy:main', to: 'agy:lab', next: 'message' },
+      o('new', 'writing', 's1'),
+      o('old', 'refused', 's1', 60),
+      o('took', 'done', 's2'),
+      o('lost', 'failed', 's4', 300),
+      o('soon', 'starting', 's5'),
+      o('stale', 'starting', 's6', 600),
+      o('ended', 'writing', 's7'),
+    ]
+    const ids = (hidden: string[]) => {
+      const r = handoffRows(all, rows as never, hidden, now)
+      return [Object.entries(r.rows).map(([k, x]) => [k, x.id]), r.notices.map((x) => x.id)]
+    }
+    assert.deepEqual(ids([]), [
+      [
+        ['claude:work s1', 'new'],
+        ['codex:main n2', 'took'],
+        ['agy:lab g1', 'moved'],
+      ],
+      ['asleep', 'lost', 'soon'],
+    ])
+    assert.deepEqual(
+      ids(['new', 'lost', 'moved', 'asleep']),
+      [[['codex:main n2', 'took']], ['soon']],
+      'an older one never returns',
+    )
   })
 })

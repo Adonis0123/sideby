@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import type { QuotaResult } from '../types.ts'
 import { handoffSettings } from './config.ts'
-import { type SelectCandidate, sameOrganization, selectNext } from './handoff-select.ts'
+import { handoffChoices, type SelectCandidate, sameOrganization, selectNext } from './handoff-select.ts'
 
 const NOW = new Date('2026-10-09T12:00:00Z')
 const inMinutes = (m: number) => new Date(NOW.getTime() + m * 60_000).toISOString()
@@ -659,6 +659,109 @@ describe('selectNext spreads by Room per Session (ADR-0083)', () => {
       selectNext({ ...base, candidates: [origin, a, b], picks }),
       pick('claude:003'),
       'a Pick Record a minute ago',
+    )
+  })
+})
+
+describe('an Account the user picked by hand (ADR-0174)', () => {
+  const from = acct('claude:001', { identity: { email: 'me@work.dev' }, sameLogin: ['claude:003'] })
+  const candidates = [
+    acct('claude:002', { identity: { email: 'me@work.dev' } }),
+    acct('claude:003'),
+    acct('codex:main', { identity: { email: 'me@example.com' } }),
+    acct('codex:002', { loginProblem: { kind: 'expired' } as never }),
+    acct('grok:main', { quota: quota(100) }),
+    acct('grok:002', { login: 'logged-out' }),
+  ]
+  const ask = (to: string, byUser: boolean) =>
+    selectNext({
+      origin: from,
+      candidates: [from, ...candidates],
+      settings: settings({ auto: true }),
+      aliases: {},
+      used: [],
+      now: NOW,
+      manual: true,
+      to,
+      ...(byUser ? { byUser } : {}),
+    }).kind
+
+  it('may be of the same AI or another organization, and nothing else is relaxed', () => {
+    for (const ref of ['claude:002', 'codex:main']) {
+      assert.equal(ask(ref, false), 'none', `${ref}: a request that is not the user's keeps the rule`)
+      assert.equal(ask(ref, true), 'pick', ref)
+    }
+    for (const ref of ['claude:001', 'claude:003', 'codex:002', 'grok:main', 'grok:002'])
+      assert.equal(ask(ref, true), 'none', ref)
+  })
+
+  it('has to be one Auto Handoff itself could pick when an AI named it from outside', () => {
+    const unknown = acct('claude:006', { quota: { status: 'unavailable', reason: 'no-source' } })
+    const at = (
+      to: string,
+      o: Partial<Parameters<typeof settings>[0]>,
+      used: Parameters<typeof selectNext>[0]['used'] = [],
+      byUser = false,
+    ) =>
+      selectNext({
+        origin: from,
+        candidates: [
+          from,
+          acct('claude:api', { kind: 'api' }),
+          acct('codex:main'),
+          acct('claude:005'),
+          unknown,
+        ],
+        settings: settings({ auto: true, sameFamily: true, ...o }),
+        aliases: {},
+        used,
+        now: NOW,
+        manual: true,
+        to,
+        byAi: true,
+        byUser,
+      }).kind
+    assert.deepEqual([at('claude:api', { api: false }), at('claude:api', { api: true })], ['none', 'pick'])
+    assert.deepEqual(
+      [at('codex:main', { otherFamilies: false }), at('codex:main', { otherFamilies: true })],
+      ['none', 'pick'],
+    )
+    assert.deepEqual([at('claude:005', {}, ['claude:005']), at('claude:005', {})], ['none', 'pick'])
+    // ADR-0174: from `/handover` only the rule about the same AI, and the one about organizations, is left out.
+    assert.deepEqual(
+      [at('claude:005', { sameFamily: false }), at('claude:005', { sameFamily: false }, [], true)],
+      ['none', 'pick'],
+    )
+    assert.deepEqual(
+      [
+        at('claude:api', { api: false }, [], true),
+        at('codex:main', { otherFamilies: false }, [], true),
+        at('claude:005', {}, ['claude:005'], true),
+      ],
+      ['none', 'none', 'none'],
+    )
+    assert.deepEqual([at(unknown.ref, {}, [{ ref: unknown.ref }]), at(unknown.ref, {})], ['none', 'pick'])
+  })
+
+  it('is listed with what the user should know, and with the reason where it cannot take over', () => {
+    const list = handoffChoices({
+      origin: from,
+      candidates: [from, ...candidates],
+      settings: settings({ auto: true }),
+      now: NOW,
+    })
+    const of = (ref: string) => list.find((c) => c.ref === ref)
+    assert.equal(of('claude:001'), undefined)
+    assert.deepEqual(of('claude:002')?.warnings, ['same-ai'])
+    assert.deepEqual(of('codex:main')?.warnings, ['other-organization'])
+    assert.equal(of('codex:main')?.organization, 'example.com')
+    assert.deepEqual(
+      ['claude:003', 'codex:002', 'grok:main', 'grok:002'].map((r) => of(r)?.reason),
+      ['same-login', 'expired', 'full', 'signed-out'],
+    )
+    assert.deepEqual(
+      list.map((c) => c.ok),
+      [true, true, false, false, false, false],
     )
   })
 })

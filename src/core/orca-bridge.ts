@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 import type { SideStage } from '../families/sidechat.ts'
 import { createRuntime, type Runtime } from '../runtime.ts'
 import type { Env } from '../types.ts'
+import type { OutcomeFile } from './handoff-chain.ts'
 import { withResolvedHandoffs } from './handoff-title-lookup.ts'
 import {
   type CategoriesLookup,
@@ -29,11 +30,18 @@ import {
 } from './history.ts'
 import { openHistorySession } from './history-open.ts'
 import { projectsOf } from './history-project.ts'
-import { type LiveSessionsResult, listAndRecordSessions, listLiveSessions, liveKey } from './live-sessions.ts'
+import {
+  accountLabels,
+  type LiveSessionsResult,
+  listAndRecordSessions,
+  listLiveSessions,
+  liveKey,
+} from './live-sessions.ts'
 import { referenceText } from './live-sessions-format.ts'
 import type { ProcessInfo } from './live-sessions-procs.ts'
 import { systemDeps } from './live-sessions-procs.ts'
 import { sendMessage } from './messages.ts'
+import { ORCA_SESSION_PREFIX } from './orca-chat.ts'
 import { launchBlankAgyInOrcaChat } from './orca-chat-launch.ts'
 import { startChoices, startInOrca } from './orca-start.ts'
 import { orcaPanes, sessionKey } from './orca-terminals.ts'
@@ -43,6 +51,7 @@ import type { ProjectCategories } from './project-categories.ts'
 import { quotaAsking as quotaBeingAsked } from './quota-fetch.ts'
 import { withRuns } from './run-link.ts'
 import { chatReplies, withAttention } from './session-attention.ts'
+import type { SessionHandoffSeen } from './session-handoff.ts'
 import { readHandoffChains } from './session-handoffs.ts'
 import { restartChecks, restartSessions } from './session-restart.ts'
 import { markSeen } from './session-seen.ts'
@@ -505,6 +514,38 @@ export function sideEvents(
       pending.clear()
     },
   }
+}
+
+/** ADR-0174: a session, or an Antigravity Chat by Orca's id, which needs no process running. */
+function handoffTarget(params: Record<string, unknown>): string {
+  const chat = str(params, 'chat')
+  const target = chat ? `${ORCA_SESSION_PREFIX}${chat}` : str(params, 'sessionId')
+  if (!target) throw new Error('"sessionId" is required')
+  return target
+}
+
+/** ADR-0174: what the sidebar showed when the user clicked; an older plugin says nothing of it. */
+function handoffSeen(params: Record<string, unknown>): SessionHandoffSeen {
+  const [from, run, ask, chat, session] = ['from', 'run', 'ask', 'chat', 'sessionId'].map((k) =>
+    str(params, k),
+  )
+  return {
+    ...(from ? { from } : {}),
+    ...(run ? { run } : {}),
+    ...(ask ? { ask } : {}),
+    ...(session && !chat ? { session } : {}),
+  }
+}
+
+/** ADR-0174: outcomes with the names the user knows; never the Brief's path. */
+async function labelOutcomes(rt: Runtime, list: readonly OutcomeFile[]) {
+  if (!list.length) return []
+  const labels = accountLabels(rt, await rt.accounts())
+  return list.map(({ brief: _brief, pid: _pid, ...o }) => ({
+    ...o,
+    fromLabel: labels.get(o.from) ?? o.from,
+    ...(o.to ? { toLabel: labels.get(o.to) ?? o.to } : {}),
+  }))
 }
 
 export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
@@ -1321,6 +1362,39 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
         const manual = item.reason === 'shell-busy' || item.reason === 'resume-not-sent'
         const { command, detail: _detail, ...shown } = item
         return manual && command ? { ...shown, command } : shown
+      }
+
+      // ADR-0174: only the user's own click in the sidebar sends these, after it showed the account's warnings.
+      case 'handoff.plan': {
+        const target = handoffTarget(params)
+        const { sessionHandoffPlan } = await import('./session-handoff.ts')
+        const plan = await sessionHandoffPlan(rt, target)
+        return plan.pending ? { ...plan, pending: (await labelOutcomes(rt, [plan.pending]))[0] } : plan
+      }
+
+      case 'handoff.request': {
+        const target = handoffTarget(params)
+        const now = params.now === true
+        const to = str(params, 'to')
+        if (!to && !now) throw new Error('"to" is required')
+        const { requestSessionHandoff } = await import('./session-handoff.ts')
+        return requestSessionHandoff(rt, target, {
+          ...(to ? { to } : {}),
+          byUser: true,
+          ...(now ? { now } : {}),
+          seen: handoffSeen(params),
+        })
+      }
+
+      case 'handoff.cancel': {
+        const target = handoffTarget(params)
+        const { cancelSessionHandoff } = await import('./session-handoff.ts')
+        return cancelSessionHandoff(rt, target, {}, handoffSeen(params))
+      }
+
+      case 'handoff.outcomes': {
+        const { shownOutcomes } = await import('./session-handoff.ts')
+        return { outcomes: await labelOutcomes(rt, await shownOutcomes(rt)) }
       }
 
       case 'sessions.send': {

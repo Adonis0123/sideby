@@ -101,9 +101,12 @@ function waitUntil(
   return new Date(last).toISOString()
 }
 
-function stateOf(c: SelectCandidate, s: HandoffSettings, now: Date): HandoffEntry {
-  return planHandoff(c.family, [c], now, { includeApi: true, limits: takeoverLimits(s.threshold) })
-    .accounts[0]!
+function stateOf(c: SelectCandidate, s: HandoffSettings, now: Date, quotaGroup?: string): HandoffEntry {
+  return planHandoff(c.family, [c], now, {
+    includeApi: true,
+    limits: takeoverLimits(s.threshold),
+    ...(quotaGroup ? { quotaGroup } : {}),
+  }).accounts[0]!
 }
 
 function familiesInOrder(s: HandoffSettings, candidates: readonly SelectCandidate[]): string[] {
@@ -122,6 +125,13 @@ export function selectNext(input: {
   to?: string
   /** The user asked to hand over (`sideby handoff ready`): never wait for a reset (ADR-0018). */
   manual?: boolean
+  /**
+   * ADR-0174: the user picked `to` from a list that named the risk, so the rules for a move nobody watches
+   * (`sameFamily`, `crossOrganization`) do not apply. Never set for a request an AI made.
+   */
+  byUser?: boolean
+  /** ADR-0174: an AI named `to` from outside the session, so it has to be one Auto Handoff itself could pick. */
+  byAi?: boolean
   loginLost?: boolean
   picks?: readonly PickRecord[]
 }): HandoffDecision {
@@ -131,7 +141,10 @@ export function selectNext(input: {
   if (input.to !== undefined) {
     const target = byRef.get(refOf(input.to))
     if (!target) return { kind: 'none', reason: `${input.to} is not an account sideby can find` }
-    return toTarget(origin, target, s, new Set(s.crossOrganization.map(refOf)), now)
+    const allowed = new Set(s.crossOrganization.map(refOf))
+    const d = toTarget(origin, target, s, allowed, now, input.byUser === true)
+    const off = d.kind === 'pick' && input.byAi ? offForAi(input, target, refOf) : undefined
+    return off ? { kind: 'none', reason: `${target.ref} may not take over: ${off}` } : d
   }
   const lost = input.loginLost || loginGone(origin.loginProblem)
   const until = input.manual || lost ? undefined : waitUntil(origin, s, now, input.ahead === true)
@@ -226,23 +239,65 @@ export function selectNext(input: {
   }
 }
 
+function offForAi(
+  input: Parameters<typeof selectNext>[0],
+  target: SelectCandidate,
+  refOf: (name: string) => string,
+): string | undefined {
+  const { origin, settings: s, now } = input
+  const family = s.families[origin.family]
+  if (target.kind === 'api' && !s.api) return 'paying per request is off (`handoff.api`)'
+  if (family?.policy === 'order') {
+    if (!family.order.map(refOf).includes(target.ref))
+      return `it is not in the order your Handoff Rules give (\`handoff.families.${origin.family}\`)`
+  } else if (target.kind !== 'api' && target.family !== origin.family && !s.otherFamilies)
+    return 'handing over to other AIs is off (`handoff.otherFamilies`)'
+  const used = stillUsed(origin.ref, input.used, now)
+  if (used.out.has(target.ref)) return 'this task already used it up, and its quota is not back yet'
+  return used.ifReady.has(target.ref) && stateOf(target, s, now).state !== 'ready'
+    ? 'this task already used it, and its quota is not known'
+    : undefined
+}
+
+export type RefusalCode =
+  | 'same-account'
+  | 'same-login'
+  | 'expired'
+  | 'not-installed'
+  | 'cannot-take-over'
+  | 'same-ai-off'
+  | 'other-organization'
+  | 'full'
+  | 'signed-out'
+
+interface Refusal {
+  code: RefusalCode
+  text: string
+}
+
 function refusal(
   origin: SelectCandidate,
   target: SelectCandidate,
   s: HandoffSettings,
   allowed: ReadonlySet<string>,
-): string | null {
-  if (target.ref === origin.ref) return 'it is the account this session runs in'
+  byUser: boolean,
+): Refusal | null {
+  const no = (code: RefusalCode, text: string): Refusal => ({ code, text })
+  if (target.ref === origin.ref) return no('same-account', 'it is the account this session runs in')
   if (!loginGone(origin.loginProblem) && origin.sameLogin?.includes(target.ref))
-    return `it is the same login as ${origin.ref}, so it shares the same quota`
+    return no('same-login', `it is the same login as ${origin.ref}, so it shares the same quota`)
   if (loginGone(target.loginProblem))
-    return `its sign-in has expired; run \`sideby login ${target.ref}\` first`
-  if (!target.installed) return 'its host is not installed'
-  if (!target.receive) return 'it cannot take over a task'
+    return no('expired', `its sign-in has expired; run \`sideby login ${target.ref}\` first`)
+  if (!target.installed) return no('not-installed', 'its host is not installed')
+  if (!target.receive) return no('cannot-take-over', 'it cannot take over a task')
+  if (byUser) return null
   if (!s.sameFamily && target.family === origin.family && target.kind !== 'api')
-    return 'handing over within one host is off; turn on `handoff.sameFamily`'
+    return no('same-ai-off', 'handing over within one host is off; turn on `handoff.sameFamily`')
   if (!allowed.has(target.ref) && !sameOrganization(origin.identity, target.identity))
-    return `it is signed in to another organization; add it to \`handoff.crossOrganization\` to allow it`
+    return no(
+      'other-organization',
+      `it is signed in to another organization; add it to \`handoff.crossOrganization\` to allow it`,
+    )
   return null
 }
 
@@ -252,9 +307,10 @@ function toTarget(
   s: HandoffSettings,
   allowed: ReadonlySet<string>,
   now: Date,
+  byUser: boolean,
 ): HandoffDecision {
-  const why = refusal(origin, target, s, allowed)
-  if (why) return { kind: 'none', reason: `${target.ref} may not take over: ${why}` }
+  const why = refusal(origin, target, s, allowed, byUser)
+  if (why) return { kind: 'none', reason: `${target.ref} may not take over: ${why.text}` }
   const e = stateOf(target, s, now)
   if (e.state === 'ready' || e.state === 'unknown' || e.state === 'api')
     return { kind: 'pick', ref: target.ref }
@@ -263,4 +319,64 @@ function toTarget(
     reason: `${target.ref} cannot take over now: ${e.state === 'full' ? `its quota${e.modelFull ? ` for ${e.modelFull}` : ''} is full${e.modelFull ? '; another model still has room, start it yourself' : ''}` : 'it is signed out'}`,
     ...(e.state === 'full' && e.resetsAt ? { earliestReset: { ref: target.ref, at: e.resetsAt } } : {}),
   }
+}
+
+/** ADR-0174: what the user should know before they pick this Account; shown, never a second confirmation. */
+export type ChoiceWarning = 'same-ai' | 'other-organization' | 'paid'
+
+export interface HandoffChoice {
+  ref: string
+  family: string
+  kind: Account['kind']
+  ok: boolean
+  reason?: RefusalCode
+  detail?: string
+  usedPercent?: number
+  resetsAt?: string
+  organization?: string
+  warnings: ChoiceWarning[]
+}
+
+/** ADR-0174: every other Account as the user's list shows it: the ones that can take over first, the most room first. */
+export function handoffChoices(input: {
+  origin: SelectCandidate
+  candidates: readonly SelectCandidate[]
+  settings: HandoffSettings
+  now: Date
+  /** The models whose Quota counts, where a Family has several (ADR-0096). */
+  quotaGroup?: string
+}): HandoffChoice[] {
+  const { origin, settings: s, now } = input
+  const choices = input.candidates
+    .filter((c) => c.ref !== origin.ref)
+    .map((c): HandoffChoice => {
+      const e = stateOf(c, s, now, input.quotaGroup)
+      const no = refusal(origin, c, s, new Set(), true)
+      const other = !sameOrganization(origin.identity, c.identity)
+      const organization = c.identity?.org ?? (c.identity?.email ? domain(c.identity.email) : undefined)
+      const reason =
+        no?.code ?? (e.state === 'full' ? 'full' : e.state === 'logged-out' ? 'signed-out' : undefined)
+      const warnings: ChoiceWarning[] = [
+        ...(c.kind !== 'api' && c.family === origin.family ? (['same-ai'] as const) : []),
+        ...(other ? (['other-organization'] as const) : []),
+        ...(c.kind === 'api' ? (['paid'] as const) : []),
+      ]
+      return {
+        ref: c.ref,
+        family: c.family,
+        kind: c.kind,
+        ok: reason === undefined,
+        ...(reason ? { reason } : {}),
+        ...(no ? { detail: no.text } : {}),
+        ...(e.pressure === null ? {} : { usedPercent: Math.round(e.pressure) }),
+        ...(e.resetsAt ? { resetsAt: e.resetsAt } : {}),
+        ...(other && organization ? { organization } : {}),
+        warnings: reason === undefined ? warnings : [],
+      }
+    })
+  const rank = (c: HandoffChoice) => (c.ok ? (c.kind === 'api' ? 1 : 0) : 2)
+  return choices.sort(
+    (a, b) =>
+      rank(a) - rank(b) || (a.usedPercent ?? 50) - (b.usedPercent ?? 50) || a.ref.localeCompare(b.ref),
+  )
 }

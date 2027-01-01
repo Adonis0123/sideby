@@ -1,5 +1,7 @@
 // WHY: ADR-0129 unified Orca HTML panel client. Pure DOM construction (no innerHTML on transcript data),
 // memory-only reader LRU cache, zero-redraw background polls, one-click Orca session jumping, and 1/2/3-column responsive workspace.
+
+import { createHandoverView, HANDOVER_TEXT, handoverItem } from './handover.js'
 import {
   BUILTIN_LOGOS,
   categoryOrder,
@@ -610,6 +612,7 @@ const STR = ZH
 
 const SIDE = SIDE_TEXT[ZH ? 'zh' : 'en']
 const START = START_TEXT[ZH ? 'zh' : 'en']
+const HAND = HANDOVER_TEXT[ZH ? 'zh' : 'en']
 
 const FAMILY_NAMES = {
   claude: 'Claude Code',
@@ -2103,6 +2106,27 @@ function buildShell() {
       if (state.openPopover === 'agy') redrawStart(moved)
     },
   })
+  hand ??= createHandoverView({
+    el,
+    text: HAND,
+    gap: ZH ? '' : ' ',
+    request: (name, params) => orca.plugin.request(name, params),
+    badge: (family) => familyBadge(family),
+    name: (family) => FAMILY_NAMES[family] ?? family,
+    until: formatResetDuration,
+    popup: toast,
+    copy: (text) => void copyPlainText(text, STR.copyCmd),
+    open: () => openPopoverAt('handover', null),
+    close: () => state.openPopover === 'handover' && closePopover(false, true),
+    redraw: () => state.openPopover === 'handover' && redrawHandover(),
+    changed: () => renderList(),
+    jump: (row) => void (row.openKind ? doOpenLive(row) : toast(STR.outsidePreview)),
+    restart: (row) => {
+      state.restartTarget = row
+      openPopoverAt('restart', null)
+    },
+    addAccount: () => void orca.plugin.request('panel.openFull'),
+  })
   side ??= createSideView({
     el,
     svgIcon,
@@ -2278,6 +2302,7 @@ function setLiveScope(scope) {
 let skills = null
 let side = null
 let start = null
+let hand = null
 const agyErrorShown = { text: '' }
 
 /** ADR-0140, ADR-0150: covers the session lists with the Skills or the Side Chat view, or shows them again (''). */
@@ -4013,6 +4038,7 @@ function buildLiveRow(s, words, inProject) {
           }),
         )
       : null,
+    hand?.rowLine(s) ?? null,
     chipLine(s),
   )
 }
@@ -4501,6 +4527,7 @@ function drawList(force, ease = false) {
     state.front?.row,
     state.snapshot.error,
     [...chipSent],
+    hand?.key(),
     isWide(),
     h ? [h.total, h.state, h.rows, h.groups] : null,
     state.toolScan,
@@ -4512,7 +4539,9 @@ function drawList(force, ease = false) {
 
   const how = { ease, hold: !force || late, held: late }
   const onPage = new Map([...els.listPane.children].map((n) => [n.getAttribute('data-key'), n]))
-  const nodes = []
+  // ADR-0174: a session that was handed over and did not start in the next account has no row to say so.
+  const lead = state.mode === 'live' && !hasQuery ? (hand?.notices(shownSessions) ?? []) : []
+  const nodes = [...lead]
   state.liveHeads = []
   state.liveIn.clear()
 
@@ -4536,6 +4565,7 @@ function drawList(force, ease = false) {
       const failed = !hasAny && Boolean(state.snapshot.error)
       putList(
         [
+          ...lead,
           el(
             'div',
             { class: 'state-box' },
@@ -4571,7 +4601,7 @@ function drawList(force, ease = false) {
     }
 
     if (state.liveBy === 'project') {
-      putList(projectNodes(liveAll, words), how)
+      putList([...lead, ...projectNodes(liveAll, words)], how)
       return
     }
 
@@ -5657,6 +5687,7 @@ function closePopover(immediate = false, restoreFocus = false) {
   state.menuRow = null
   state.sendTarget = null
   state.restartTarget = null
+  hand?.closed()
   els.btnSince?.setAttribute('aria-expanded', 'false')
   els.btnGroup?.setAttribute('aria-expanded', 'false')
   els.btnLiveBy?.setAttribute('aria-expanded', 'false')
@@ -5711,14 +5742,15 @@ function openPopoverAt(kind, anchor) {
 
   const isSelectMenu = kind === 'since' || kind === 'group'
   const isAgy = kind === 'agy'
+  const isHand = kind === 'handover'
   els.popover.classList.toggle('pop-menu', isSelectMenu)
   els.popover.classList.toggle('pop-agy', isAgy)
   if (isSelectMenu) els.popover.setAttribute('role', 'listbox')
-  else if (isAgy) els.popover.setAttribute('role', 'dialog')
+  else if (isAgy || isHand) els.popover.setAttribute('role', 'dialog')
   else els.popover.removeAttribute('role')
 
   const pRect = root.getBoundingClientRect()
-  const width = isSelectMenu ? 172 : isAgy ? 314 : kind === 'menu' ? 206 : 270
+  const width = isSelectMenu ? 172 : isAgy || isHand ? 314 : kind === 'menu' ? 206 : 270
   let top = 44
   let origin = isSelectMenu ? 'top left' : 'top right'
 
@@ -6009,6 +6041,21 @@ function startFreshness(at, { busy, spin, tip, run }) {
       svgIcon('refresh', 12.5),
     ),
   )
+}
+
+/** WHY: a choice redraws the list it stands in, and the keyboard has to stay on it. */
+function redrawHandover() {
+  const box = els.popover
+  const before = box.offsetHeight
+  const at = document.activeElement?.closest?.('.hand-opt')?.getAttribute('data-to')
+  const inside = box.contains(document.activeElement) || document.activeElement === document.body
+  renderPopover()
+  if (at) box.querySelector(`.hand-opt[data-to="${CSS.escape(at)}"] input`)?.focus({ preventScroll: true })
+  else if (inside) hand.focus(box)
+  const after = box.offsetHeight
+  if (before === after || !box.animate || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
+    return
+  box.animate([{ height: `${before}px` }, { height: `${after}px` }], { duration: 160, easing: 'ease-out' })
 }
 
 function redrawStart(moved) {
@@ -6707,6 +6754,22 @@ function renderPopover() {
           )
         }
       }
+      const family = normalizeFamily(row.family, row.account)
+      const over = handoverItem(HAND, row, family, FAMILY_NAMES[family] ?? family)
+      if (over)
+        items.push(
+          el('div', { class: 'pop-sep' }),
+          el(
+            'button',
+            {
+              class: 'pop-opt pop-hand',
+              type: 'button',
+              disabled: Boolean(over.off),
+              onclick: () => hand.open({ ...row, family }),
+            },
+            el('span', {}, over.text, over.off ? el('small', { text: over.off }) : null),
+          ),
+        )
       items.push(el('div', { class: 'pop-sep' }))
       items.push(
         el('button', {
@@ -6799,6 +6862,11 @@ function renderPopover() {
       el('div', { class: 'pop-row', style: { marginTop: '6px', justifyContent: 'flex-end' } }, btn),
     )
     ta.focus()
+    return
+  }
+
+  if (kind === 'handover') {
+    els.popover.replaceChildren(...hand.view().filter(Boolean))
     return
   }
 
@@ -6966,6 +7034,8 @@ function wireGlobalEvents() {
   document.addEventListener('click', (ev) => {
     if (
       state.openPopover &&
+      // WHY: a menu item that opens the next popover is off the page by now, and the path still says where it was.
+      !ev.composedPath().includes(els.popover) &&
       !ev.target.closest('.popover, .agy-pill, .ic-btn, .f-chip, .search-filter-btn')
     ) {
       closePopover()
@@ -7195,7 +7265,11 @@ async function init() {
     })
   }
   if (orca?.plugin?.on) {
-    orca.plugin.on('sessions.updated', (snap) => applySnapshot(snap))
+    orca.plugin.on('sessions.updated', (snap) => {
+      applySnapshot(snap)
+      hand?.follow()
+    })
+    void hand?.look()
     orca.plugin.on('agy.openPicker', () => openAgyPickerFromBar())
     orca.plugin.on('skills.open', () => openSkills(true))
     orca.plugin.on('skills.list', (list) => skills.take(list))

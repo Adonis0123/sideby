@@ -1,4 +1,544 @@
 // WHY: ADR-0129: built by scripts/build-orca-bundle.ts from the sources beside it; change those.
+// handover.js
+var HANDOVER_TEXT = {
+  zh: {
+    item: "交给另一个 AI…",
+    itemChat: "换个账号继续…",
+    cannot: (ai) => `${ai} 的会话还不能交接`,
+    title: "交给另一个 AI",
+    titleChat: "换个账号继续",
+    loading: "正在看哪些账号能接手…",
+    retry: "重试",
+    failed: "没能读到账号，请重试",
+    old: "请先更新 sideby，再重启 Orca",
+    auto: "自动选",
+    autoNow: (label) => `现在选 ${label}`,
+    left: (n) => `剩 ${n}%`,
+    used: "已用完",
+    back: (when) => `${when} 后恢复`,
+    paid: "按次付费",
+    otherOrg: "另一个组织",
+    reason: {
+      "same-login": "和当前账号是同一个登录，共用额度",
+      expired: "登录已过期，请先重新登录",
+      "signed-out": "还没登录",
+      "not-installed": "没有安装",
+      "cannot-take-over": "不能接手任务"
+    },
+    warn: {
+      "same-ai": "同一家 AI 之间换号，供应商可能当作绕过限额，风险由你承担。",
+      "other-organization": (org) => `它登录的是另一个组织${org ? `（${org}）` : ""}，交接说明会带到那边。`,
+      paid: "按次付费，sideby 不限制花费。",
+      conversation: (label) => `这个聊天之前的内容会一起带给 ${label}。它自己在后台跑着的命令会停掉。`
+    },
+    sameChat: "还在这个聊天里继续，只能换其他 Claude 账号。",
+    goesOn: "换好后它会自己接着做。",
+    nextMessage: "换好后，你的下一条消息由新账号回答。如果它是额度用完才停的，会自己接着做。",
+    turnEnd: "它正在工作，会在这一轮结束后交接。",
+    apiFold: (n) => `显示按次付费的 API 账号（${n}）`,
+    go: (label) => `交给 ${label}`,
+    goChat: (label) => `换到 ${label}`,
+    cancel: "取消",
+    close: "关闭",
+    problem: {
+      "auto-handoff-off": "要先打开自动接力。打开后新启动的会话才能交接。",
+      "not-started-by-sideby": "这个会话不是由 sideby 带着自动接力启动的，换不了。下次用 sideby 启动就可以。",
+      "run-ended": "带着这个会话的 `sideby run` 已经退出，没法交接了。先结束会话，再用复制的命令恢复它。",
+      "older-sideby": "这个会话是旧版 sideby 启动的，重启一次就能交接。",
+      "cannot-hand-over": "这种会话还不能由 sideby 交接。可以用 Orca 聊天里的「Hand off to agent」。",
+      "waiting-for-answer": "它在等你回答。先回答，再交接。",
+      "no-account": "还没有别的账号能接手。",
+      "no-account-chat": "还没有别的账号能接着这个聊天。",
+      "all-full": "现在没有账号能接手，原会话不会动。",
+      working: "它正在工作。等这一轮结束，再换账号。",
+      "cannot-tell": "暂时看不出它是不是在工作，请稍后再试。",
+      "chat-setup": "要先让 sideby 管理 Orca 里的 Antigravity 聊天账号，然后重启 Orca。",
+      "orca-chooses": "现在由 Orca 自己选 Antigravity 账号，请在 Orca 的账号设置里换。"
+    },
+    firstBack: (label, when) => `最早是 ${label}，${when} 后恢复。`,
+    act: {
+      "waiting-for-answer": "去回答",
+      "older-sideby": "重启会话",
+      "no-account": "添加账号",
+      "auto-handoff-off": "复制开启命令",
+      "not-started-by-sideby": "复制启动命令",
+      "run-ended": "复制恢复命令",
+      "chat-setup": "复制设置命令",
+      working: "再看一次",
+      "cannot-tell": "再看一次"
+    },
+    state: {
+      requested: (to) => `这一轮结束后交给 ${to}`,
+      nextTurn: (to) => `下一轮结束后交给 ${to}。它停着的话，随便发一句就行。`,
+      asks: "它有件事要你确认，确认后就继续交接。",
+      writing: (to) => `正在写交接说明，然后交给 ${to}`,
+      starting: (to) => `正在启动 ${to}`,
+      done: (from) => `从 ${from} 接过来`,
+      refused: (to) => `没有交给 ${to}`,
+      failed: (to) => `${to} 没能接手，任务没丢`,
+      cancelled: "已取消，留在原账号"
+    },
+    why: {
+      "ended-early": "它一打开就退出了。",
+      "cannot-start": "它没能启动。",
+      "did-not-exit": "原会话没有退出，所以没有交接。",
+      "send-message": "在聊天里发任意一条消息，它就会接着做。",
+      "next-message": "你的下一条消息由它回答。",
+      refused: "它现在不能接手了，请选别的账号。",
+      "session-ended": "会话先结束了，没有交接。",
+      "session-changed": "那个终端已经换成别的会话，没有交接。",
+      again: "在聊天里发任意一条消息，会再试一次。"
+    },
+    changed: "这个会话刚刚有变化，请再看一次。",
+    undo: "取消",
+    skip: "不等了，用简短说明",
+    backCommand: "复制回到原会话的命令",
+    hide: "知道了"
+  },
+  en: {
+    item: "Hand over to…",
+    itemChat: "Use another account…",
+    cannot: (ai) => `${ai} sessions can't be handed over yet`,
+    title: "Hand over to another AI",
+    titleChat: "Go on with another account",
+    loading: "Checking which accounts can take over…",
+    retry: "Try again",
+    failed: "Couldn't load the accounts. Try again.",
+    old: "Update sideby first, then restart Orca",
+    auto: "Automatic",
+    autoNow: (label) => `now ${label}`,
+    left: (n) => `${n}% left`,
+    used: "Used up",
+    back: (when) => `back in ${when}`,
+    paid: "Pay per request",
+    otherOrg: "another organization",
+    reason: {
+      "same-login": "Same login as this account, so the same quota",
+      expired: "Sign-in expired, sign in again first",
+      "signed-out": "Not signed in",
+      "not-installed": "Not installed",
+      "cannot-take-over": "Can't take over a task"
+    },
+    warn: {
+      "same-ai": "Moving between accounts of one AI can look like getting around a limit. That risk is yours.",
+      "other-organization": (org) => `It is signed in to another organization${org ? ` (${org})` : ""}. The handoff brief goes there.`,
+      paid: "You pay per request. sideby does not limit the cost.",
+      conversation: (label) => `${label} gets what was said in this chat so far. Commands the chat still runs in the background stop.`
+    },
+    sameChat: "It goes on in this chat, so only other Claude accounts can take over.",
+    goesOn: "It goes on by itself once it is moved.",
+    nextMessage: "The new account answers your next message. If a used-up quota stopped this chat, it goes on by itself.",
+    turnEnd: "It is working now and hands over when this turn ends.",
+    apiFold: (n) => `Show pay-per-request API accounts (${n})`,
+    go: (label) => `Hand over to ${label}`,
+    goChat: (label) => `Switch to ${label}`,
+    cancel: "Cancel",
+    close: "Close",
+    problem: {
+      "auto-handoff-off": "Turn on Auto Handoff first. Sessions you start after that can be handed over.",
+      "not-started-by-sideby": "sideby didn't start this session with Auto Handoff, so it can't be handed over. The next one you start with sideby can.",
+      "run-ended": "The `sideby run` beside this session has ended, so nothing can hand it over. End the session, then resume it with the copied command.",
+      "older-sideby": "An older sideby started this session. Restart it once, then hand it over.",
+      "cannot-hand-over": `sideby can't hand over this kind of session yet. In the chat, use Orca's own "Hand off to agent".`,
+      "waiting-for-answer": "It waits for your answer. Answer first, then hand it over.",
+      "no-account": "There is no other account that can take over.",
+      "no-account-chat": "There is no other account this chat can go on with.",
+      "all-full": "No account can take over now. This session stays as it is.",
+      working: "It is working now. Change its account when this turn ends.",
+      "cannot-tell": "sideby can't tell whether it is working right now. Try again in a moment.",
+      "chat-setup": "Let sideby choose the account of Antigravity chats in Orca first, then restart Orca.",
+      "orca-chooses": "Orca chooses the Antigravity account itself now. Change it in Orca's account settings."
+    },
+    firstBack: (label, when) => `${label} is back first, in ${when}.`,
+    act: {
+      "waiting-for-answer": "Answer it",
+      "older-sideby": "Restart session",
+      "no-account": "Add an account",
+      "auto-handoff-off": "Copy the command",
+      "chat-setup": "Copy the command",
+      working: "Check again",
+      "cannot-tell": "Check again",
+      "not-started-by-sideby": "Copy the command",
+      "run-ended": "Copy the command"
+    },
+    state: {
+      requested: (to) => `Goes to ${to} when this turn ends`,
+      nextTurn: (to) => `Goes to ${to} after its next turn. If it is idle, write anything there.`,
+      asks: "It asks you something first. Answer it and the hand-over goes on.",
+      writing: (to) => `Writing the brief, then ${to} takes over`,
+      starting: (to) => `Starting ${to}`,
+      done: (from) => `Taken over from ${from}`,
+      refused: (to) => `Not handed over to ${to}`,
+      failed: (to) => `${to} did not take over. Your task is safe.`,
+      cancelled: "Cancelled. It stays in its account."
+    },
+    why: {
+      "ended-early": "It ended right after it started.",
+      "cannot-start": "It could not be started.",
+      "did-not-exit": "The session did not exit, so nothing was handed over.",
+      "send-message": "Send any message in this chat and it goes on.",
+      "next-message": "It answers your next message.",
+      refused: "It can't take over any more. Pick another account.",
+      "session-ended": "The session ended first, so nothing was handed over.",
+      "session-changed": "That terminal is in another session now, so nothing was handed over.",
+      again: "Send any message in this chat to try again."
+    },
+    changed: "This session just changed. Check again.",
+    undo: "Cancel",
+    skip: "Don't wait, use a short brief",
+    backCommand: "Copy the command that goes back",
+    hide: "Got it"
+  }
+};
+var OPEN = /* @__PURE__ */ new Set(["requested", "writing", "starting"]);
+var STARTS = /* @__PURE__ */ new Set(["claude", "codex", "grok"]);
+var LOOK_MS = 1500;
+var LATER_MS = 5e3;
+var SOON_MS = 6e4;
+var LOOK_FOR_MS = 30 * 6e4;
+var STARTED_MS = 2e4;
+function handoverItem(text4, row, family, name) {
+  if (family === "agy" && row.chat) return { text: text4.itemChat };
+  if (String(row.sessionId || "").startsWith("sleeping:")) return null;
+  if (!STARTS.has(family)) return { text: text4.item, off: text4.cannot(name) };
+  return { text: family === "claude" && row.chat ? text4.itemChat : text4.item };
+}
+function handoverNotes(text4, plan, picked) {
+  const notes = [];
+  const c = plan.choices.find((x) => x.ref === (picked === "auto" ? plan.auto : picked));
+  if (plan.place === "agy-chat" && c) notes.push({ warn: true, text: text4.warn.conversation(c.label) });
+  if (c)
+    for (const w2 of c.warnings ?? []) {
+      if (picked === "auto" && plan.place !== "agy-chat" && w2 !== "paid") continue;
+      const say = text4.warn[w2];
+      if (say) notes.push({ warn: true, text: typeof say === "function" ? say(c.organization) : say });
+    }
+  if (plan.place === "chat") notes.push({ text: text4.sameChat });
+  if (plan.place === "agy-chat") notes.push({ text: plan.continues ? text4.goesOn : text4.nextMessage });
+  if (plan.when === "turn-end") notes.push({ text: text4.turnEnd });
+  return notes;
+}
+function outcomeFor(outcomes, row, hidden = /* @__PURE__ */ new Set()) {
+  const own3 = outcomes.find((o) => o.sessionId === row.sessionId && !hidden.has(o.id));
+  if (own3) return own3;
+  const from = new Set(row.handedOverFrom ?? []);
+  return outcomes.find((o) => o.state === "done" && from.has(o.sessionId) && !hidden.has(o.id));
+}
+function createHandoverView(o) {
+  const { el: el2, text: T2, request } = o;
+  let row = null;
+  let plan = null;
+  let error = "";
+  let picked = "";
+  let showApi = false;
+  let busy = false;
+  let asked = 0;
+  let outcomes = [];
+  let timer = 0;
+  let since = 0;
+  let looked = 0;
+  const hidden = /* @__PURE__ */ new Set();
+  const label = (ref) => plan?.choices.find((c) => c.ref === ref)?.label ?? ref;
+  const when = (iso) => o.until(iso);
+  const young = (x) => x.state === "done" && Date.now() - Date.parse(x.at) < STARTED_MS;
+  const problemOf = (res) => res?.old ? T2.old : res?.code === "changed" ? T2.changed : res?.code === "no-pick" ? T2.why.refused : T2.why[res?.code === "did-not-exit" ? res.code : ""] ?? T2.problem[res?.code] ?? (res?.error || T2.failed);
+  async function load2() {
+    const mine = ++asked;
+    plan = null;
+    error = "";
+    o.redraw();
+    const res = await request("handoff.plan", { sessionId: row.sessionId }).catch(() => null);
+    if (mine !== asked || !row) return;
+    if (!res?.ok) error = problemOf(res);
+    else {
+      plan = res.plan;
+      const first = plan.choices.find((c) => c.ok && c.kind !== "api")?.ref ?? "";
+      picked = plan.auto && plan.place !== "agy-chat" ? "auto" : plan.auto ?? first;
+      if (plan.pending) void look2();
+    }
+    o.redraw();
+  }
+  function open(next) {
+    row = next;
+    showApi = false;
+    busy = false;
+    o.open();
+    void load2();
+  }
+  function closed() {
+    asked++;
+    row = null;
+    plan = null;
+  }
+  async function send(params) {
+    busy = true;
+    o.redraw();
+    const target = row;
+    const seen = { ...plan.from ? { from: plan.from } : {}, ...plan.run ? { run: plan.run } : {} };
+    const res = await request("handoff.request", { sessionId: target.sessionId, ...seen, ...params }).catch(
+      () => null
+    );
+    busy = false;
+    if (!res?.ok) {
+      if (res?.code === "already-asked" && row) return load2();
+      error = problemOf(res);
+      plan = null;
+      return o.redraw();
+    }
+    o.close();
+    since = Date.now();
+    await look2();
+  }
+  async function look2() {
+    clearTimeout(timer);
+    timer = 0;
+    looked = Date.now();
+    const res = await request("handoff.outcomes").catch(() => null);
+    if (res?.ok) {
+      const next = Array.isArray(res.outcomes) ? res.outcomes : [];
+      const moved = JSON.stringify(next) !== JSON.stringify(outcomes);
+      outcomes = next;
+      if (moved) o.changed();
+    }
+    if (!outcomes.some((x) => OPEN.has(x.state) || young(x))) {
+      if (since) o.changed();
+      since = 0;
+      return;
+    }
+    since ||= Date.now();
+    const age = Date.now() - since;
+    if (age < LOOK_FOR_MS) timer = setTimeout(() => void look2(), age < SOON_MS ? LOOK_MS : LATER_MS);
+  }
+  async function act(name, x) {
+    const res = await request(name, {
+      sessionId: x.sessionId,
+      ask: x.id,
+      ...name === "handoff.request" ? { now: true } : {}
+    }).catch(() => null);
+    if (!res?.ok) o.popup(problemOf(res));
+    await look2();
+  }
+  const button = (words2, onclick, kind = "") => el2("button", {
+    class: `btn btn-sm${kind}`,
+    type: "button",
+    text: words2,
+    disabled: busy,
+    onclick: (ev) => {
+      ev.stopPropagation();
+      onclick();
+    }
+  });
+  const head = () => el2(
+    "div",
+    { class: "pop-h" },
+    el2("span", { text: (plan ? plan.place !== "terminal" : row.chat) ? T2.titleChat : T2.title })
+  );
+  const about = () => el2("div", {
+    class: "hand-about",
+    text: [row.title || row.shortId, row.accountLabel || row.account].join(" · ")
+  });
+  const foot = (...kids) => footWith([], ...kids);
+  const footWith = (notes, ...kids) => el2(
+    "div",
+    { class: "hand-foot" },
+    ...notes,
+    button(T2.cancel, () => o.close()),
+    ...kids
+  );
+  function choice(value, c, first) {
+    const auto = value === "auto";
+    const under = auto ? T2.autoNow(c.label) : c.reason === "full" ? c.resetsAt ? T2.back(when(c.resetsAt)) : "" : c.reason ? T2.reason[c.reason] : [o.name(c.family), c.warnings?.includes("other-organization") && T2.otherOrg].filter(Boolean).join(" · ");
+    const left = c.usedPercent === void 0 || c.kind === "api" ? null : Math.max(0, 100 - c.usedPercent);
+    return el2(
+      "label",
+      { class: `hand-opt${c.ok ? "" : " off"}`, "data-to": value },
+      el2("input", {
+        type: "radio",
+        name: "hand-to",
+        checked: picked === value,
+        disabled: !c.ok || busy,
+        ...first ? { "data-first": "" } : {},
+        onchange: () => {
+          picked = value;
+          o.redraw();
+        }
+      }),
+      o.badge(c.family),
+      el2(
+        "span",
+        { class: "hand-who" },
+        el2("b", { text: auto ? T2.auto : c.label }),
+        under ? el2("span", { text: under }) : null
+      ),
+      c.kind === "api" ? el2("span", { class: "hand-room", text: c.ok ? T2.paid : "" }) : left === null ? null : el2(
+        "span",
+        { class: `hand-room${left < 30 ? " low" : ""}` },
+        el2("span", { text: c.reason === "full" ? T2.used : T2.left(left) }),
+        el2("i", {}, el2("i", { style: { width: `${c.reason === "full" ? 0 : left}%` } }))
+      )
+    );
+  }
+  function problemAction(p) {
+    const words2 = T2.act[p.code];
+    if (!words2) return null;
+    const copies = ["auto-handoff-off", "not-started-by-sideby", "run-ended", "chat-setup"].includes(p.code);
+    if (p.code === "working" || p.code === "cannot-tell")
+      return button(words2, () => void load2(), " btn-primary");
+    return button(
+      words2,
+      () => {
+        const target = row;
+        o.close();
+        if (copies) o.copy(p.command);
+        else if (p.code === "no-account") o.addAccount();
+        else if (p.code === "older-sideby") o.restart(target);
+        else o.jump(target);
+      },
+      " btn-primary"
+    );
+  }
+  function view() {
+    if (!row) return [];
+    if (error)
+      return [
+        head(),
+        about(),
+        el2("div", { class: "hand-note warn", role: "alert", text: error }),
+        foot(button(T2.retry, () => void load2(), " btn-primary"))
+      ];
+    if (!plan)
+      return [head(), about(), el2("div", { class: "hand-note", role: "status", text: T2.loading }), foot()];
+    if (plan.pending)
+      return [
+        head(),
+        about(),
+        el2("div", {
+          class: "hand-note",
+          text: stateWords(plan.pending, plan.asks)
+        }),
+        el2(
+          "div",
+          { class: "hand-foot" },
+          button(T2.close, () => o.close())
+        )
+      ];
+    const p = plan.problem;
+    const api = plan.choices.filter((c) => c.kind === "api");
+    const subs = plan.choices.filter((c) => c.kind !== "api");
+    const say = p && (T2.problem[p.code === "no-account" && plan.place !== "terminal" ? "no-account-chat" : p.code] ?? p.detail);
+    const auto = plan.place !== "agy-chat" && plan.choices.find((c) => c.ref === plan.auto);
+    const notes = p ? [] : handoverNotes(T2, plan, picked);
+    const to = plan.choices.find((c) => c.ref === (picked === "auto" ? plan.auto : picked) && c.ok);
+    const said = [true, false].map((warn) => {
+      const lines = notes.filter((n) => Boolean(n.warn) === warn).map((n) => el2("div", { text: n.text }));
+      return lines.length ? el2("div", { class: `hand-note${warn ? " warn" : ""}` }, ...lines) : null;
+    });
+    return [
+      head(),
+      about(),
+      say ? el2("div", {
+        class: "hand-note warn",
+        role: "status",
+        text: [say, p.resetsAt && T2.firstBack(label(p.ref), when(p.resetsAt))].filter(Boolean).join(o.gap)
+      }) : null,
+      plan.choices.length ? el2(
+        "div",
+        { class: "hand-list", role: "radiogroup", "aria-label": T2.title },
+        auto ? choice("auto", auto, true) : null,
+        ...subs.map((c, i) => choice(c.ref, c, !auto && i === 0)),
+        ...showApi ? api.map((c) => choice(c.ref, c, false)) : []
+      ) : null,
+      api.length && !showApi ? el2("button", {
+        class: "hand-more",
+        type: "button",
+        text: T2.apiFold(api.length),
+        onclick: () => {
+          showApi = true;
+          o.redraw();
+        }
+      }) : null,
+      footWith(
+        said,
+        p && !to ? problemAction(p) : el2("button", {
+          class: "btn btn-sm btn-primary",
+          type: "button",
+          disabled: !to || busy,
+          text: to ? (plan.place === "terminal" ? T2.go : T2.goChat)(to.label) : T2.title,
+          onclick: () => void send({ to: picked === "auto" ? "auto" : to.ref })
+        })
+      )
+    ];
+  }
+  function stateWords(x, asks) {
+    if (x.state === "cancelled") return T2.state.cancelled;
+    if (asks && x.state === "writing") return T2.state.asks;
+    const key = x.state === "requested" && x.waits === "next-turn" ? "nextTurn" : x.state;
+    return T2.state[key](x.state === "done" ? x.fromLabel ?? x.from : x.toLabel ?? x.to ?? "");
+  }
+  function line(x, inList, r) {
+    const words2 = stateWords(x, r?.status === "needs-you");
+    const done = !OPEN.has(x.state);
+    return el2(
+      "div",
+      {
+        class: `s-hand ${x.state}${inList ? " in-list" : ""}`,
+        key: `hand-${x.id}`,
+        role: x.state === "failed" || x.state === "refused" ? "alert" : "status",
+        onclick: (ev) => ev.stopPropagation()
+      },
+      OPEN.has(x.state) ? el2("i", { class: "hand-spin", "aria-hidden": "true" }) : null,
+      el2(
+        "span",
+        { class: "hand-say" },
+        inList && x.title ? el2("b", { text: x.title }) : null,
+        el2("span", { text: words2 }),
+        x.state === "done" && x.next === "message" ? el2("span", { text: T2.why["next-message"] }) : null,
+        x.state === "failed" || x.state === "refused" ? el2("span", {
+          title: x.detail,
+          text: T2.why[x.reason ?? (x.state === "refused" ? "refused" : "")] ?? x.detail
+        }) : null,
+        x.state === "failed" && x.next === "message" ? el2("span", { text: T2.why.again }) : null
+      ),
+      el2(
+        "span",
+        { class: "hand-acts" },
+        x.state === "requested" || x.state === "writing" ? button(T2.undo, () => void act("handoff.cancel", x)) : null,
+        x.state === "writing" ? button(T2.skip, () => void act("handoff.request", x)) : null,
+        x.state === "failed" && x.command ? button(T2.backCommand, () => o.copy(x.command), " btn-primary") : null,
+        done && x.state !== "done" ? button(T2.hide, () => {
+          hidden.add(x.id);
+          o.changed();
+        }) : null
+      )
+    );
+  }
+  return {
+    open,
+    closed,
+    view,
+    look: look2,
+    /** WHY: a hand-over can begin or go on without this sidebar, so each new list is a moment to look, at most one in 5 s. */
+    follow() {
+      const left = LATER_MS - (Date.now() - looked);
+      if (left <= 0) void look2();
+      else if (!timer) timer = setTimeout(() => void look2(), left);
+    },
+    focus: (pop) => pop.querySelector("input:checked, input[data-first], .btn-primary, .btn")?.focus(),
+    rowLine(r) {
+      const x = outcomeFor(outcomes, r, hidden);
+      return x ? line(x, false, r) : null;
+    },
+    key: () => outcomes.map((x) => `${x.id} ${x.sessionId} ${x.state} ${x.waits} ${hidden.has(x.id)} ${young(x)}`).join(),
+    /** WHY: an Antigravity Chat stays in its row while it moves, so a finished move needs no card of its own. */
+    notices(rows) {
+      const shown = new Set(rows.flatMap((r) => [r.sessionId, ...r.handedOverFrom ?? []]));
+      return outcomes.filter((x) => !hidden.has(x.id) && !shown.has(x.sessionId)).filter(
+        (x) => x.state === "failed" || x.state === "starting" && !x.ofChat || young(x) && !x.next && !x.ofChat
+      ).map((x) => line(x.state === "done" ? { ...x, state: "starting" } : x, true));
+    }
+  };
+}
+
 // shared.js
 function updatedAge(ms) {
   const m = Number.isFinite(ms) ? Math.floor(ms / 6e4) : 0;
@@ -21585,7 +22125,7 @@ var START_TEXT = {
 var START_FRESH_MS = 2e4;
 var START_STALE_MS = 5 * 6e4;
 var FIRST_WAIT_MS = 2e3;
-var LOOK_MS = 2e3;
+var LOOK_MS2 = 2e3;
 var LOOKS = 30;
 function startTabs(families, agyChat) {
   const ids = families.filter((f2) => agyChat || f2.opens !== "chat").map((f2) => f2.family);
@@ -21786,7 +22326,7 @@ function createStartView({
     clearTimeout(lookTimer);
     looks = asked.length ? looks + 1 : 0;
     checking = looks <= LOOKS ? asked : [];
-    if (checking.length) lookTimer = setTimeout(() => void read2(true), LOOK_MS);
+    if (checking.length) lookTimer = setTimeout(() => void read2(true), LOOK_MS2);
   }
   function read2(force = false, looking = false) {
     if (reading) return force ? reading.then(() => read2(true, looking)) : reading;
@@ -22619,6 +23159,7 @@ var STR = ZH ? {
 };
 var SIDE = SIDE_TEXT[ZH ? "zh" : "en"];
 var START = START_TEXT[ZH ? "zh" : "en"];
+var HAND = HANDOVER_TEXT[ZH ? "zh" : "en"];
 var FAMILY_NAMES = {
   claude: "Claude Code",
   codex: "Codex",
@@ -23938,6 +24479,27 @@ function buildShell() {
       if (state.openPopover === "agy") redrawStart(moved);
     }
   });
+  hand ??= createHandoverView({
+    el,
+    text: HAND,
+    gap: ZH ? "" : " ",
+    request: (name, params) => orca.plugin.request(name, params),
+    badge: (family) => familyBadge(family),
+    name: (family) => FAMILY_NAMES[family] ?? family,
+    until: formatResetDuration,
+    popup: toast,
+    copy: (text4) => void copyPlainText(text4, STR.copyCmd),
+    open: () => openPopoverAt("handover", null),
+    close: () => state.openPopover === "handover" && closePopover(false, true),
+    redraw: () => state.openPopover === "handover" && redrawHandover(),
+    changed: () => renderList(),
+    jump: (row) => void (row.openKind ? doOpenLive(row) : toast(STR.outsidePreview)),
+    restart: (row) => {
+      state.restartTarget = row;
+      openPopoverAt("restart", null);
+    },
+    addAccount: () => void orca.plugin.request("panel.openFull")
+  });
   side ??= createSideView({
     el,
     svgIcon,
@@ -24100,6 +24662,7 @@ function setLiveScope(scope) {
 var skills = null;
 var side = null;
 var start = null;
+var hand = null;
 var agyErrorShown = { text: "" };
 function showTab(tab) {
   state.tab = tab;
@@ -25639,6 +26202,7 @@ function buildLiveRow(s, words2, inProject) {
         }
       })
     ) : null,
+    hand?.rowLine(s) ?? null,
     chipLine(s)
   );
 }
@@ -26060,6 +26624,7 @@ function drawList(force, ease = false) {
     state.front?.row,
     state.snapshot.error,
     [...chipSent],
+    hand?.key(),
     isWide2(),
     h2 ? [h2.total, h2.state, h2.rows, h2.groups] : null,
     state.toolScan,
@@ -26070,7 +26635,8 @@ function drawList(force, ease = false) {
   state.lastDrawnListSig = sig;
   const how = { ease, hold: !force || late, held: late };
   const onPage = new Map([...els.listPane.children].map((n) => [n.getAttribute("data-key"), n]));
-  const nodes = [];
+  const lead = state.mode === "live" && !hasQuery ? hand?.notices(shownSessions) ?? [] : [];
+  const nodes = [...lead];
   state.liveHeads = [];
   state.liveIn.clear();
   if (state.mode === "live" && !hasQuery) {
@@ -26093,6 +26659,7 @@ function drawList(force, ease = false) {
       const failed = !hasAny && Boolean(state.snapshot.error);
       putList(
         [
+          ...lead,
           el(
             "div",
             { class: "state-box" },
@@ -26123,7 +26690,7 @@ function drawList(force, ease = false) {
       return;
     }
     if (state.liveBy === "project") {
-      putList(projectNodes(liveAll, words2), how);
+      putList([...lead, ...projectNodes(liveAll, words2)], how);
       return;
     }
     if (state.liveScope !== "all") {
@@ -27089,6 +27656,7 @@ function closePopover(immediate = false, restoreFocus = false) {
   state.menuRow = null;
   state.sendTarget = null;
   state.restartTarget = null;
+  hand?.closed();
   els.btnSince?.setAttribute("aria-expanded", "false");
   els.btnGroup?.setAttribute("aria-expanded", "false");
   els.btnLiveBy?.setAttribute("aria-expanded", "false");
@@ -27139,13 +27707,14 @@ function openPopoverAt(kind, anchor) {
   els.agyPill?.setAttribute("aria-expanded", String(kind === "agy"));
   const isSelectMenu = kind === "since" || kind === "group";
   const isAgy = kind === "agy";
+  const isHand = kind === "handover";
   els.popover.classList.toggle("pop-menu", isSelectMenu);
   els.popover.classList.toggle("pop-agy", isAgy);
   if (isSelectMenu) els.popover.setAttribute("role", "listbox");
-  else if (isAgy) els.popover.setAttribute("role", "dialog");
+  else if (isAgy || isHand) els.popover.setAttribute("role", "dialog");
   else els.popover.removeAttribute("role");
   const pRect = root.getBoundingClientRect();
-  const width = isSelectMenu ? 172 : isAgy ? 314 : kind === "menu" ? 206 : 270;
+  const width = isSelectMenu ? 172 : isAgy || isHand ? 314 : kind === "menu" ? 206 : 270;
   let top = 44;
   let origin = isSelectMenu ? "top left" : "top right";
   if (isSelectMenu && anchor && typeof anchor.getBoundingClientRect === "function") {
@@ -27412,6 +27981,19 @@ function startFreshness(at2, { busy, spin, tip, run }) {
       svgIcon("refresh", 12.5)
     )
   );
+}
+function redrawHandover() {
+  const box = els.popover;
+  const before = box.offsetHeight;
+  const at2 = document.activeElement?.closest?.(".hand-opt")?.getAttribute("data-to");
+  const inside = box.contains(document.activeElement) || document.activeElement === document.body;
+  renderPopover();
+  if (at2) box.querySelector(`.hand-opt[data-to="${CSS.escape(at2)}"] input`)?.focus({ preventScroll: true });
+  else if (inside) hand.focus(box);
+  const after = box.offsetHeight;
+  if (before === after || !box.animate || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches)
+    return;
+  box.animate([{ height: `${before}px` }, { height: `${after}px` }], { duration: 160, easing: "ease-out" });
 }
 function redrawStart(moved) {
   const box = els.popover;
@@ -28050,6 +28632,22 @@ function renderPopover() {
           );
         }
       }
+      const family = normalizeFamily(row.family, row.account);
+      const over = handoverItem(HAND, row, family, FAMILY_NAMES[family] ?? family);
+      if (over)
+        items.push(
+          el("div", { class: "pop-sep" }),
+          el(
+            "button",
+            {
+              class: "pop-opt pop-hand",
+              type: "button",
+              disabled: Boolean(over.off),
+              onclick: () => hand.open({ ...row, family })
+            },
+            el("span", {}, over.text, over.off ? el("small", { text: over.off }) : null)
+          )
+        );
       items.push(el("div", { class: "pop-sep" }));
       items.push(
         el("button", {
@@ -28141,6 +28739,10 @@ function renderPopover() {
       el("div", { class: "pop-row", style: { marginTop: "6px", justifyContent: "flex-end" } }, btn)
     );
     ta.focus();
+    return;
+  }
+  if (kind === "handover") {
+    els.popover.replaceChildren(...hand.view().filter(Boolean));
     return;
   }
   if (kind === "restart" && state.restartTarget) {
@@ -28294,7 +28896,8 @@ function wirePress() {
 function wireGlobalEvents() {
   wirePress();
   document.addEventListener("click", (ev) => {
-    if (state.openPopover && !ev.target.closest(".popover, .agy-pill, .ic-btn, .f-chip, .search-filter-btn")) {
+    if (state.openPopover && // WHY: a menu item that opens the next popover is off the page by now, and the path still says where it was.
+    !ev.composedPath().includes(els.popover) && !ev.target.closest(".popover, .agy-pill, .ic-btn, .f-chip, .search-filter-btn")) {
       closePopover();
     }
   });
@@ -28496,7 +29099,11 @@ async function init() {
     });
   }
   if (orca?.plugin?.on) {
-    orca.plugin.on("sessions.updated", (snap) => applySnapshot(snap));
+    orca.plugin.on("sessions.updated", (snap) => {
+      applySnapshot(snap);
+      hand?.follow();
+    });
+    void hand?.look();
     orca.plugin.on("agy.openPicker", () => openAgyPickerFromBar());
     orca.plugin.on("skills.open", () => openSkills(true));
     orca.plugin.on("skills.list", (list2) => skills.take(list2));

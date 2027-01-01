@@ -190,6 +190,7 @@ installed, a bad window name, or the app did not open; 10 --remove without --yes
        sideby sessions next [--json]
        sideby sessions open-run <account|session-id> [--json]
        sideby sessions restart <session-id|account|family>... | --all [--yes] [--dry-run] [--json]
+       sideby sessions handoff [<account|session-id>] [--to <account|auto>] [--now] [--cancel] [--request <id>] [--run <id>] [--dry-run] [--json]
        sideby sessions seen <session-id>... [--undo] | --all [--json]
 
 List the sessions every account runs now (Claude Code, Codex, Grok Build, pi): each row shows the Session Label
@@ -216,6 +217,13 @@ it again for the next one; it goes on also when you did not answer yet.
 
 open-run opens the run report (Run Board) of the task a session works for, when a local orchestrator such as the
 agent-dispatch skill says so, with the default program. It picks the session the way copy does.
+
+handoff gives a running session to another account: a session that works finishes its turn first, an idle one writes its
+brief, and then that account goes on in the same terminal or Orca Chat. In a terminal you choose what you left out with
+the arrow keys; for a script or an AI it prints who could take over and changes nothing. --now does not wait for the
+brief, --cancel takes a request back, --dry-run only checks. It needs a session sideby started with Auto Handoff on; an
+Orca Antigravity Chat needs \`sideby orca setup\` instead. An AI can only pick what your handoff rules allow. Exit 1
+when the session cannot be handed over.
 
 restart restarts idle Claude Code sessions in their Orca tabs, so they load a new plugin, hook, setting or sideby
 version: it types /exit, waits for the session to end, then types the same sideby run <account> -- … --resume <id>
@@ -882,7 +890,7 @@ Manage Antigravity CLI (agy) account routing and labels for Orca Chats, and open
   tag <chat-id>       Add or update the [agy00x] prefix in an Orca Chat title via \`orca chat rename\`.
   rebind <chat-id> <auto|account>
                       Open an Antigravity Chat with another account from its next start, when its own is off, gone
-                      or signed out. The new account starts a fresh conversation.
+                      or signed out. Orca gives the new account the Chat so far.
   chats --ids-stdin   Batch resolve Orca Chat bindings from stdin JSON \`{"ids":[...]}\` (up to 100 ids).
   open <account|family> --name <worktree>
                       Create an Orca worktree of this repository (or --repo) and start the account, or the family's
@@ -980,7 +988,10 @@ const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
     ],
   },
   'agy-shim': { flags: [] },
-  sessions: { flags: ['json', 'self', 'yes', 'dry-run', 'all', 'undo'], valued: ['as', 'lang', 'group'] },
+  sessions: {
+    flags: ['json', 'self', 'yes', 'dry-run', 'all', 'undo', 'now', 'cancel', 'own-session'],
+    valued: ['as', 'lang', 'group', 'to', 'request', 'run'],
+  },
   history: {
     flags: ['json', 'closed', 'scripts', 'tools', 'clear'],
     valued: [

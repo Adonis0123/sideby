@@ -15,12 +15,14 @@ import {
   ensureChainDir,
   FILES,
   HANDOFF_ENV,
+  type OutcomeFile,
+  outcomesDir,
   readJsonFile,
   requestHandoff,
   type WaitingFile,
   writeJsonFile,
 } from './handoff-chain.ts'
-import { readyDecision, runWithHandoff } from './handoff-run.ts'
+import { readyDecision, runWithHandoff, startFailedBy } from './handoff-run.ts'
 import { isHandoffBoilerplatePrompt } from './handoff-title.ts'
 
 const builtins = [claudePlugin, codexPlugin].map((plugin) => ({
@@ -528,6 +530,116 @@ if (process.argv[2] === '-p') {
           assert.ok(hooks[e], `${c} ${e}`)
       })
     }
+  })
+
+  const ASK = 'abc-12345678'
+  const ASKED = (now: boolean) =>
+    READY_ON_FIRST_RUN.replace("sessionId: 's1'", `sessionId: 's1', id: '${ASK}', now: ${now}`)
+  const outcome = (stateDir: string) => readJsonFile<OutcomeFile>(join(outcomesDir(stateDir), `${ASK}.json`))
+  const ask = (h: FakeHome) =>
+    h.write(
+      `.local/state/sideby/handoff/asks/${ASK}.json`,
+      JSON.stringify({ id: ASK, at: new Date().toISOString(), state: 'requested', from: 'claude:001' }),
+    )
+
+  it('leaves a session alone that got a turn or a question since the user asked, and forgets the request with it (ADR-0174)', async () => {
+    await withFakeHome(async (h) => {
+      await fakeHost(h, 'claude', { sleep: 20, onStart: ASKED(true) + endOnce(FILES.request, 'there') })
+      await ask(h)
+      const rt = await setup(h, { auto: true, sameFamily: true, countdownSeconds: 0 })
+      const io = { err: () => {}, stdin: terminal() }
+      await runWithHandoff(rt, 'cc001', [], io, { statusNow: async () => 'needs-you' })
+      assert.equal(
+        (await readHostLog(h, 'claude')).filter((r) => r.argv).length,
+        1,
+        'no other account started',
+      )
+      const o = await outcome(rt.paths.stateDir)
+      assert.deepEqual([o?.state, o?.reason], ['refused', 'session-ended'])
+    })
+  })
+
+  it('ends a session that only waits for a yes to the message sideby sent it (ADR-0174)', async () => {
+    await withFakeHome(async (h) => {
+      const held = ASKED(true).replace('now: true', 'now: true, held: true')
+      await fakeHost(h, 'claude', { sleep: 20, onStart: held })
+      await ask(h)
+      const rt = await setup(h, { auto: true, sameFamily: true, countdownSeconds: 0 })
+      const io = { err: () => {}, stdin: terminal() }
+      await runWithHandoff(rt, 'cc001', [], io, { statusNow: async () => 'needs-you' })
+      assert.equal((await readHostLog(h, 'claude')).filter((r) => r.argv).length, 2)
+      assert.equal((await outcome(rt.paths.stateDir))?.state, 'done')
+    })
+  })
+
+  it('always leaves a moment to stay when the pick came from inside the session (ADR-0174)', async () => {
+    await withFakeHome(async (h) => {
+      const own = ASKED(true).replace('now: true', "now: true, to: 'claude:002', byUser: true, byAi: true")
+      const once = own.replace("process.argv.includes('--')", "process.argv.includes('--resume')")
+      await fakeHost(h, 'claude', {
+        sleep: 20,
+        onStart: `${once}\nif (process.argv.includes('--resume')) process.exit(0)`,
+      })
+      await ask(h)
+      const rt = await setup(h, { auto: true, sameFamily: false, countdownSeconds: 0 })
+      const tty = terminal()
+      const err = (l: string) => {
+        if (/press Enter to stay/.test(l)) tty.write('\r')
+      }
+      await runWithHandoff(rt, 'cc001', [], { err, stdin: tty }, { statusNow: async () => 'idle' })
+      const starts = (await readHostLog(h, 'claude')).filter((r) => r.argv)
+      assert.deepEqual(
+        starts.map((r) => r.env.CLAUDE_CONFIG_DIR),
+        [h.path('.claude-001'), h.path('.claude-001')],
+      )
+      assert.equal((await outcome(rt.paths.stateDir))?.state, 'cancelled')
+    })
+  })
+
+  it('says what to do when the Brief could not be saved after the session ended (ADR-0174)', async () => {
+    await withFakeHome(async (h) => {
+      const blocks = `fs.mkdirSync(path.join(process.env.SIDEBY_HANDOFF_DIR, '1-claude-001.md', 'x'), { recursive: true })\n`
+      await fakeHost(h, 'claude', { sleep: 20, onStart: blocks + ASKED(true) })
+      await ask(h)
+      const rt = await setup(h, { auto: true, sameFamily: true, countdownSeconds: 0 })
+      const io = { err: () => {}, stdin: terminal() }
+      await assert.rejects(runWithHandoff(rt, 'cc001', [], io, { statusNow: async () => 'idle' }))
+      const o = await outcome(rt.paths.stateDir)
+      assert.equal(o?.state, 'failed')
+      assert.match(o?.command ?? '', /sideby run .*001.* -- --resume s1/)
+      assert.equal((await readHostLog(h, 'claude')).filter((r) => r.argv).length, 1)
+    })
+  })
+
+  it('takes a host that was told to end for one that did take over (ADR-0174)', () => {
+    const at = Date.now()
+    assert.deepEqual(
+      [1, 0, 129, 130, 143].map((code) => startFailedBy(code, at)),
+      [true, false, false, false, false],
+    )
+    assert.equal(startFailedBy(1, at - 20_000), false)
+  })
+
+  it('says that the next account could not be started, and how to go back to the right account and folder (ADR-0174)', async () => {
+    await withFakeHome(async (h) => {
+      await fakeHost(h, 'claude', { sleep: 20, onStart: ASKED(true) })
+      await ask(h)
+      const rt = await setup(h, { auto: true, sameFamily: true, countdownSeconds: 0 })
+      const real = rt.prepareLaunch
+      let starts = 0
+      rt.prepareLaunch = async (...args) => {
+        if (++starts > 1) throw new Error('no such program')
+        return real(...args)
+      }
+      const io = { err: () => {}, stdin: terminal() }
+      await assert.rejects(
+        runWithHandoff(rt, 'cc001', [], io, { statusNow: async () => 'idle' }),
+        /no such program/,
+      )
+      const o = await outcome(rt.paths.stateDir)
+      assert.deepEqual([o?.state, o?.reason, o?.to], ['failed', 'cannot-start', 'claude:002'])
+      assert.match(o!.command!, /^cd .+ && sideby run claude:001 -- --resume s1$/)
+    })
   })
 
   it('does nothing when Auto Handoff is off, stdin is not a terminal, the run is headless or sideby on PATH lacks the hook entry', async () => {

@@ -98,7 +98,9 @@ import {
 } from './core/handoff.ts'
 import { handoffFindings, tapState } from './core/handoff-doctor.ts'
 import {
+  type HandoffChoice,
   type HandoffDecision,
+  handoffChoices,
   type SelectCandidate,
   selectNext,
   type UsedAccount,
@@ -1002,6 +1004,10 @@ export interface Runtime {
       ahead?: boolean
       to?: string
       manual?: boolean
+      /** ADR-0174: the user picked `to` from a list that named the risk. */
+      byUser?: boolean
+      /** ADR-0174: an AI named `to` from outside the session: only an Account the Handoff Rules allow. */
+      byAi?: boolean
       /** ADR-0158: the origin's sign-in is gone: never wait, and its Same Login's other folders may take over. */
       loginLost?: boolean
       picks?: 'read' | 'record'
@@ -1013,6 +1019,11 @@ export interface Runtime {
       chat?: boolean
     },
   ): Promise<HandoffDecision>
+  /** ADR-0174: every Account the user may pick by hand for a session of `origin`, and why each other one may not. */
+  handoffChoices(
+    origin: Account,
+    opts?: { model?: string; fetch?: QuotaFetchMode; chat?: boolean },
+  ): Promise<HandoffChoice[]>
   /**
    * One pick spread by Room per Session (ADR-0083): counts the Live Sessions of every Account and reads the Pick
    * Records, and gives both to `rank`, which says which candidates it ranked. With `record`, `started` names the
@@ -1108,7 +1119,8 @@ export interface Runtime {
     changed: boolean
   }>
   orcaRebindPlan(chatRef: string, target: string): Promise<OrcaRebindPlan>
-  orcaRebindApply(chatRef: string, target: string): Promise<OrcaRebindPlan>
+  /** ADR-0174. `expected`: the Account the caller saw the Chat in, null for none; given any other one since, nothing changes. */
+  orcaRebindApply(chatRef: string, target: string, expected?: string | null): Promise<OrcaRebindPlan>
   orcaTagApply(chatRef: string): Promise<{
     sessionId: string
     accountRef: string
@@ -4924,8 +4936,12 @@ export async function createRuntime(
         changed: !(held.state === 'bound' && held.account.ref === account.ref),
       }
     },
-    async orcaRebindApply(chatRef, target) {
+    async orcaRebindApply(chatRef, target, expected) {
       const plan = await rt.orcaRebindPlan(chatRef, target)
+      if (expected !== undefined && (plan.previous ?? null) !== expected)
+        throw new UserError('this Chat was given another account meanwhile, so it stays there', {
+          code: 'changed',
+        })
       if (!plan.changed) return plan
       const account = (await accounts()).find((a) => a.ref === plan.account)
       if (!account)
@@ -5181,6 +5197,8 @@ export async function createRuntime(
           ...(opts.ahead ? { ahead: true } : {}),
           ...(opts.to !== undefined ? { to: opts.to } : {}),
           ...(opts.manual ? { manual: true } : {}),
+          ...(opts.byUser ? { byUser: true } : {}),
+          ...(opts.byAi ? { byAi: true } : {}),
           ...(opts.loginLost ? { loginLost: true } : {}),
           ...(picks ? { picks } : {}),
         })
@@ -5194,6 +5212,40 @@ export async function createRuntime(
         (d) => (d.kind === 'pick' ? d.ref : null),
         opts.recorded,
       )
+    },
+    async handoffChoices(origin, opts = {}) {
+      const fresh = await loadConfig(paths.configFile).catch(() => null)
+      if (fresh) {
+        config.disabled = fresh.disabled
+        config.handoff = fresh.handoff
+        config.agy = fresh.agy
+      }
+      const settings = handoffSettings(config)
+      const active = (await accounts()).filter(
+        (a) =>
+          a.ref === origin.ref ||
+          (!isAccountDisabled(a, config.disabled) &&
+            (!opts.chat || (a.family === origin.family && (a.kind !== 'api' || settings.api)))),
+      )
+      // WHY: an Antigravity Chat changes its Account in place (ADR-0174), so nothing there has to take a Brief over.
+      const inPlace = opts.chat && origin.family === 'agy'
+      const quotaGroup = inPlace
+        ? config.agy?.pickGroup?.trim() || families.get('agy')?.defaultQuotaGroup || 'Gemini Models'
+        : undefined
+      const candidates = (await buildHandoffCandidates(active, opts.fetch)).map((c) => ({
+        ...c,
+        ...(opts.model && c.family === origin.family ? { model: opts.model } : {}),
+        ...(inPlace ? { receive: true } : {}),
+      }))
+      const self = candidates.find((c) => c.ref === origin.ref)
+      if (!self) throw new UserError(`${origin.ref} is not an account sideby can find; run \`sideby list\``)
+      return handoffChoices({
+        origin: self,
+        candidates,
+        settings,
+        now: now(),
+        ...(quotaGroup ? { quotaGroup } : {}),
+      })
     },
     readContext,
   }

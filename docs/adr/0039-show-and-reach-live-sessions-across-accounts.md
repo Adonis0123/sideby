@@ -21,3 +21,7 @@ A user who runs many Accounts side by side cannot tell which terminal tab is whi
 ## Consequences
 
 The Panel, the CLI and the skill gain a Sessions view. The mod depends on an early-access Claude Code API and must be version-gated. Codex and pi sessions can only be guessed when the process does not hold its rollout file open. Message delivery to Codex and Grok comes in a later step.
+
+## Note: the mod acts too (2027-01-01)
+
+ADR-0174 adds `/handover` to the mod. It runs `sideby sessions handoff` for the session it stands in, only after the user picked an Account there.

@@ -14,6 +14,7 @@ const HEAD = 'WHY: ADR-0129: built by scripts/build-orca-bundle.ts from the sour
 /** WHY: their order decides which rule wins: a feature comes after the side chat's own styles, and last.css after all. */
 const STYLES = [
   'style.css',
+  'handover.css',
   'sidechat/css/base.css',
   'sidechat/css/tabs.css',
   'sidechat/css/thread.css',

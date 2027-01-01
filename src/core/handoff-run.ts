@@ -10,25 +10,33 @@ import { HOOK_FAMILIES } from '../handoff/hook.ts'
 import { firstPrompt, windowText } from '../handoff/messages.ts'
 import type { Runtime } from '../runtime.ts'
 import type { Account, Env, FamilyHandoff, HandoffHookEvent } from '../types.ts'
+import { toldSince, writesBrief } from './brief-turn.ts'
 import { aliasArgs } from './config.ts'
 import { UserError } from './errors.ts'
 import { lstatOrNull, realpathOrNull } from './fs-safe.ts'
 import type { PickRecord } from './handoff.ts'
 import { finishBrief } from './handoff-brief.ts'
 import {
+  askAgain,
   briefPath,
   type ChainFile,
   chainDir,
+  closeRun,
+  dropRequest,
   ensureChainDir,
   FILES,
   HANDOFF_ENV,
   type HandoffTrigger,
+  handOverWhenIdle,
   newId,
   type PlanFile,
   type ReadyFile,
+  type RunState,
   readJsonFile,
+  setOutcome,
   stillReady,
   stoppedBy,
+  takeAsked,
   type WaitingFile,
   writeJsonFile,
 } from './handoff-chain.ts'
@@ -42,6 +50,7 @@ import {
   safeAccountTranscript,
   safeSessionId,
 } from './handoff-title-lookup.ts'
+import { continueCommands } from './history.ts'
 import { beforeDashes, type PreparedLaunch, runHost, sidebyBinProblem, spawnHost } from './launch.ts'
 import { isInside } from './live-sessions-procs.ts'
 import { ORCA_NAME_MS } from './live-sessions-title.ts'
@@ -56,6 +65,14 @@ export interface HandoffIo {
 }
 
 export const EXIT_GRACE_MS = 10_000
+export const START_FAILED_MS = 15_000
+const OWN_COUNTDOWN_S = 5
+/**
+ * ADR-0174: a Host that ends with an error this soon after a handoff never took the task over. One that was told to end
+ * (128 + SIGHUP, SIGINT or SIGTERM) did: the user closed it, or handed it on.
+ */
+export const startFailedBy = (code: number, startedAt: number): boolean =>
+  ![0, 129, 130, 143].includes(code) && Date.now() - startedAt <= START_FAILED_MS
 export const PLAN_REFRESH_MS = 60_000
 const READY_POLL_MS = 1000
 const READY_WATCH_FALLBACK_MS = 5000
@@ -211,6 +228,8 @@ export function planWriter(
           ...(o.agentBrief ? {} : { agentBrief: false }),
           ...(account.kind === 'api' ? { apiAccount: true as const } : {}),
           acceptsTo: true as const,
+          acceptsAsk: true as const,
+          pid: process.pid,
           ...(o.model ? { model: o.model } : {}),
           ...(o.chat ? { chat: true as const } : {}),
           ...(windows ? { windows } : {}),
@@ -253,12 +272,19 @@ export async function saveBrief(
       ...(verifiedTranscript ? { transcriptPath: verifiedTranscript } : {}),
     })
     .catch(() => undefined)
+  const state = await readJsonFile<RunState>(join(o.dir, FILES.run(o.runId)))
+  // WHY: what lies at the run's path without being named can be about a request the user took back, or another task.
+  const from = ready.id ? ready.briefAskedAt : (state?.since ?? '1970-01-01')
+  const wrote = (await lstatOrNull(o.brief))?.mtimeMs ?? 0
+  const mine = from !== undefined && wrote >= Math.max(Date.parse(from), Date.parse(state?.since ?? '') || 0)
   const verifiedBrief = await safeChainBrief(o.dir, [o.brief, join(o.dir, `user-${o.runId}.md`)], ready.brief)
   const done = await finishBrief({
     target: o.brief,
     ready: { ...ready, ...(verifiedBrief ? { brief: verifiedBrief } : { brief: undefined }) },
     ...(assembled ? { assembled } : {}),
-    ...(o.lateTurns ? { lateTurns: true } : {}),
+    ...(mine ? {} : { ignoreTarget: true }),
+    // WHY: a session stopped at its limit has worked on since it wrote one.
+    ...(o.lateTurns || (!verifiedBrief && stoppedBy(ready.trigger)) ? { lateTurns: true } : {}),
     cwd: o.cwd,
   })
   return { done, verifiedId, verifiedTranscript }
@@ -380,12 +406,15 @@ export async function decide(
   model?: string,
   recorded?: (rec: PickRecord) => void,
   chat?: { fetch?: 'never' },
+  asked: Pick<ReadyFile, 'byUser' | 'byAi' | 'loginLost'> = {},
 ): Promise<HandoffDecision> {
   try {
     return await rt.handoffDecision(account, used, {
       ...(to !== undefined ? { to } : {}),
       ...(trigger === 'manual' ? { manual: true } : {}),
-      ...(trigger === 'login' ? { loginLost: true } : {}),
+      ...(asked.byUser ? { byUser: true } : {}),
+      ...(asked.byAi ? { byAi: true } : {}),
+      ...(trigger === 'login' || asked.loginLost ? { loginLost: true } : {}),
       ...(chat ? { chat: true, ...chat } : {}),
       ...(model ? { model } : {}),
       picks: recorded ? 'record' : 'read',
@@ -393,6 +422,38 @@ export async function decide(
     })
   } catch (err) {
     return { kind: 'none', reason: (err as Error).message }
+  }
+}
+
+export type StatusNow = (rt: Runtime, account: Account, id: string) => Promise<string>
+
+export const statusNow: StatusNow = async (rt, account, id) =>
+  (await import('./session-handoff.ts')).statusNow(rt, account, id)
+
+/**
+ * ADR-0174: whether a turn or a question of the user's own runs in a session that was ready when their pick reached it.
+ * A Host says a moment after its Stop hook that the turn is over, so one that still works is looked at again before it
+ * counts. One that does not say what it does is ended only after such a Stop, never for a request made while it seemed
+ * idle.
+ */
+export async function worksAgain(
+  ready: ReadyFile,
+  brief: string,
+  look: () => Promise<string>,
+): Promise<'no' | 'yes' | 'other-session'> {
+  if (!ready.sessionId) return 'no'
+  const cut = ready.cut && (await writesBrief(ready.transcriptPath, brief))
+  for (let left = 6; ; left--) {
+    const status = await look().catch(() => 'unknown')
+    if (status === 'gone') return 'other-session'
+    if (status === 'decision') return 'yes'
+    if (cut) return 'no'
+    if (status === 'unknown' && ready.halted && ready.recordSize !== undefined)
+      return (await toldSince(ready.transcriptPath, ready.recordSize)) ? 'yes' : 'no'
+    if (status === 'needs-you') return ready.held || ready.halted ? 'no' : 'yes'
+    if (status !== 'busy' && !(status === 'unknown' && ready.now && !ready.halted)) return 'no'
+    if (left <= 1) return 'yes'
+    await new Promise((r) => setTimeout(r, 700))
   }
 }
 
@@ -408,15 +469,16 @@ export async function runWithHandoff(
     ignoreNetwork?: boolean
     unattended?: boolean
     wake?: ChatRunOptions['wake']
+    statusNow?: StatusNow
   } = {},
 ): Promise<number | null> {
   const grace = opts.exitGraceMs ?? EXIT_GRACE_MS
   const settings = rt.handoffSettings()
-  if (!settings.auto) return null
   if (orcaClaudeChat(rt.env, userArgs)) {
     const { runChatWithHandoff } = await import('./handoff-chat.ts')
     return runChatWithHandoff(rt, ref, userArgs, io, opts)
   }
+  if (!settings.auto) return null
   if (!io.stdin.isTTY) return null
   const launchOpts = {
     ...(opts.aiTask ? { aiTask: true } : {}),
@@ -472,12 +534,39 @@ export async function runWithHandoff(
     picked = undefined
     if (rec) await rt.cancelPick(rec)
   }
+  /** ADR-0174: the request that led to the Host now starting, and how to go back to the session it came from. */
+  let asked: { id?: string; to: string; brief?: string; back?: string } | undefined
+  const goBack = (x: NonNullable<typeof asked>) =>
+    [x.brief && `the Brief is at ${x.brief}`, x.back && `go back to the earlier session with \`${x.back}\``]
+      .filter(Boolean)
+      .join('; ') || `start ${x.to} yourself`
   const started = (p: Parameters<typeof spawnHost>[0]) => {
     const host = spawnHost(p)
+    const came = asked
+    asked = undefined
+    const at = Date.now()
+    let saved: Promise<unknown> | undefined
     host.child.once('spawn', () => {
       picked = undefined
+      saved = setOutcome(dir, came?.id, { state: 'done', to: came?.to })
     })
-    return host
+    if (!came) return host
+    const exited = host.exited.then(async (code) => {
+      if (!startFailedBy(code, at)) return code
+      const detail = `${came.to} ended right after it started (exit ${code})`
+      io.err(`sideby: ${detail}; ${goBack(came)}`)
+      // WHY: both change one file, and the later news has to be the one that stays.
+      await saved
+      await setOutcome(dir, came.id, {
+        state: 'failed',
+        to: came.to,
+        reason: 'ended-early',
+        detail,
+        ...(came.back ? { command: came.back } : {}),
+      })
+      return code
+    })
+    return { ...host, exited }
   }
 
   try {
@@ -543,6 +632,11 @@ export async function runWithHandoff(
       const host = started({ ...launch, args, env, ...(hop.title ? { handoffTitle: hop.title } : {}) })
       void plan.write()
       const refresh = setInterval(() => void plan.write(), PLAN_REFRESH_MS)
+      const noLate = handOverWhenIdle(dir, runId, async () => {
+        const id = (await readJsonFile<ReadyFile>(join(dir, FILES.request)))?.sessionId
+        const status = id && (await (opts.statusNow ?? statusNow)(rt, account, id))
+        return status === 'idle' || status === 'gone' ? status : 'other'
+      })
       const exited = host.exited.then((code) => ({ kind: 'exit' as const, code }))
       // Nothing to move on to (or better to wait): leave the session alone, keep listening (the user may still ask to
       // move on while it waits, ADR-0018), and say why once it ends.
@@ -554,7 +648,10 @@ export async function runWithHandoff(
         const watcher = watchReady(dir, runId)
         const got = await Promise.race([
           exited,
-          watcher.ready.then((ready) => ({ kind: 'ready' as const, ready })),
+          watcher.ready.then(async (ready) => ({
+            kind: 'ready' as const,
+            ready: await takeAsked(dir, ready),
+          })),
         ])
         watcher.stop()
         if (got.kind === 'exit') {
@@ -563,12 +660,35 @@ export async function runWithHandoff(
         }
         // WHY: a refresh under way has marked its reset ask as made, so a pick beside it would read the older Quota.
         await plan.settled()
-        if (got.ready.trigger === 'login') await noteLoginLost(rt, account, got.ready.at)
-        const d = await decide(rt, account, hops.hops, got.ready.to, got.ready.trigger, hopModel, (r) => {
-          picked = r
-        })
+        if (got.ready.trigger === 'login' || got.ready.loginLost)
+          await noteLoginLost(rt, account, got.ready.at)
+        const d = await decide(
+          rt,
+          account,
+          hops.hops,
+          got.ready.to,
+          got.ready.trigger,
+          hopModel,
+          (r) => {
+            picked = r
+          },
+          undefined,
+          got.ready,
+        )
+        if (d.kind === 'pick' && got.ready.id) {
+          const { id, sessionId } = got.ready
+          const works = await worksAgain(got.ready, brief, () =>
+            (opts.statusNow ?? statusNow)(rt, account, sessionId!),
+          )
+          if (works !== 'no') {
+            await dropPicked()
+            if (works === 'yes') await askAgain(dir, got.ready)
+            else await dropRequest(dir, 'session-changed', (r) => r.id === id)
+            continue
+          }
+        }
         // WHY: a turn that worked, or another failure, came in while sideby picked: look again.
-        if (stoppedBy(got.ready.trigger) && !stillReady(dir, got.ready)) {
+        if (!stillReady(dir, got.ready)) {
           await dropPicked()
           continue
         }
@@ -576,9 +696,11 @@ export async function runWithHandoff(
           // The session is ready: end the Host, give it time to save, never kill it.
           // WHY: nothing is awaited since the look above, so a turn that works again is never cut off.
           host.child.kill('SIGTERM')
+          await setOutcome(dir, got.ready.id, { state: 'starting', to: d.ref })
           outcome = { ...got, decision: d }
           break
         }
+        await setOutcome(dir, got.ready.id, { state: 'refused', detail: explain(d) })
         // A session kept at its limit (or kept to wait) ends no turn until it continues, so a request would never be
         // picked up: `waiting.json` lets `handoff ready` hand over at once (ADR-0018). A `threshold` none is still in
         // its turns and gets none.
@@ -600,10 +722,13 @@ export async function runWithHandoff(
         kept = d
       }
       clearInterval(refresh)
+      noLate()
       await plan.stop()
       await rm(join(dir, FILES.waiting), { force: true })
 
       if (outcome.kind === 'exit') {
+        await closeRun(dir, runId)
+        await dropRequest(dir, 'session-ended', (r) => r.runId === runId)
         if (kept) io.err(`sideby: ${account.ref} did not hand over: ${explain(kept)}`)
         else await noteUnhandedHighQuota(rt, account, hops.hops, settings.threshold, io, hopModel)
         return outcome.code
@@ -616,6 +741,11 @@ export async function runWithHandoff(
       ])
       if (!ended) {
         await dropPicked()
+        await setOutcome(dir, outcome.ready.id, {
+          state: 'failed',
+          reason: 'did-not-exit',
+          detail: `${account.ref} did not exit, so nothing was handed over`,
+        })
         io.err(
           `sideby: ${account.ref} did not exit within ${grace / 1000}s, so nothing was handed over; exit it yourself, then start the next account with \`sideby run ${decision.ref}\``,
         )
@@ -624,6 +754,16 @@ export async function runWithHandoff(
 
       const ready = outcome.ready
       const cwd = process.cwd()
+      // WHY: two Accounts can hold the same session id, and the command is also run from another folder.
+      const backTo = (sessionId: string | undefined) =>
+        sessionId && safeSessionId(sessionId)
+          ? {
+              back: continueCommands(rt, { family: account.family, account: account.ref, sessionId, cwd })
+                .continueCommand,
+            }
+          : {}
+      // WHY: the Host is over, so from here on whatever fails has to tell the user how to go on.
+      asked = { ...(ready.id ? { id: ready.id } : {}), to: decision.ref, ...backTo(ready.sessionId) }
       const { done, verifiedId, verifiedTranscript } = await saveBrief(h, account, ready, {
         dir,
         brief,
@@ -677,18 +817,19 @@ export async function runWithHandoff(
         ...(ready.window ? { window: ready.window } : {}),
       })
       await writeJsonFile(join(dir, FILES.chain), hops)
+      await closeRun(dir, runId)
       await rm(join(dir, FILES.ready), { force: true })
       await rm(join(dir, FILES.request), { force: true })
 
       io.err(
         `sideby: ${account.ref} saved its session and is handing over because ${WHY[ready.trigger]}${ready.window ? ` (${windowText(ready.window)})` : ''}; next is ${decision.ref}${skippedText(decision)}. Brief: ${done.path}`,
       )
-      if (
-        settings.countdownSeconds > 0 &&
-        (await countdown(io, settings.countdownSeconds, decision.ref, account.ref))
-      ) {
+      // WHY: sideby cannot prove that the user clicked in `/handover`; here only their keyboard can say no (ADR-0174).
+      const seconds = Math.max(settings.countdownSeconds, ready.byUser && ready.byAi ? OWN_COUNTDOWN_S : 0)
+      if (seconds > 0 && (await countdown(io, seconds, decision.ref, account.ref))) {
         io.err(`sideby: staying in ${account.ref}`)
         await dropPicked()
+        await setOutcome(dir, ready.id, { state: 'cancelled' })
         if (!ready.sessionId) {
           io.err(
             `sideby: the session id is unknown, so start ${account.ref} yourself; the Brief is at ${done.path}`,
@@ -696,6 +837,13 @@ export async function runWithHandoff(
           return ended.code
         }
         const backArgs = [...h.continueArgs(hop.args), ...h.resumeArgs(ready.sessionId)]
+        asked = undefined
+        // WHY: here the user only took back what they had asked for; the session can be handed over again (ADR-0174).
+        if (ready.id) {
+          hop = { ref: account.ref, args: backArgs }
+          n++
+          continue
+        }
         const back = await rt.prepareLaunch(account.ref, backArgs, 'run', launchOpts)
         const backElig = await h.eligibility(withoutNetwork(back), account, back.env)
         return await runHost({ ...back, args: beforeDashes(back.args, backElig.args ?? []) })
@@ -706,12 +854,26 @@ export async function runWithHandoff(
         next = await rt.resolve(decision.ref)
       } catch (err) {
         await dropPicked()
+        await setOutcome(dir, ready.id, {
+          state: 'failed',
+          reason: 'cannot-start',
+          brief: done.path,
+          detail: `cannot start ${decision.ref}: ${(err as Error).message}`,
+        })
         io.err(
           `sideby: cannot start ${decision.ref}: ${(err as Error).message}; the Brief is at ${done.path}`,
         )
         return ended.code
       }
       io.err(`sideby: handing over from ${account.ref} to ${next.ref}`)
+      const backId = verifiedId ?? ready.sessionId
+      asked = {
+        ...(ready.id ? { id: ready.id } : {}),
+        to: next.ref,
+        brief: done.path,
+        ...backTo(backId),
+      }
+      await setOutcome(dir, ready.id, { state: 'starting', brief: done.path })
       const nextHandoff = rt.families.get(next.family)?.handoff
       const argTitle = hops.title
       const usesTitleArgs = Boolean(argTitle && nextHandoff?.titleArgs)
@@ -727,6 +889,20 @@ export async function runWithHandoff(
       }
       n++
     }
+  } catch (err) {
+    // WHY: the earlier Host has ended by now, so the user has to be told where the task is (ADR-0174).
+    if (asked) {
+      const detail = `${asked.to} could not be started: ${(err as Error).message}`
+      io.err(`sideby: ${detail}; ${goBack(asked)}`)
+      await setOutcome(dir, asked.id, {
+        state: 'failed',
+        to: asked.to,
+        reason: 'cannot-start',
+        detail,
+        ...(asked.back ? { command: asked.back } : {}),
+      })
+    }
+    throw err
   } finally {
     await dropPicked()
     // WHY: Claude Code reads it while a session runs, so it goes only once the chain's last Host is over.

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { rmSync } from 'node:fs'
 import { chmod, mkdir, readFile, rm, rmdir, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { describe, it } from 'node:test'
 import {
@@ -18,6 +18,7 @@ import { claudePlugin } from '../families/claude/index.ts'
 import { cacheStateDir, writeQuotaCache } from '../families/claude/quota-cache.ts'
 import { createRuntime } from '../runtime.ts'
 import type { Plugin } from '../types.ts'
+import { type OutcomeFile, outcomesDir, readJsonFile } from './handoff-chain.ts'
 import { routeOrcaChat, turnWatcher } from './handoff-chat.ts'
 import { orcaClaudeChat, readChatMark, writeChatMark } from './handoff-chat-mark.ts'
 import { planWriter, runWithHandoff } from './handoff-run.ts'
@@ -207,6 +208,33 @@ describe('Auto Handoff in an Orca Claude Chat', () => {
         'a Host that could not start',
       )
       await rmdir(join(h.bin, 'claude'))
+      // ADR-0174: one that starts and ends with an error at once never took the Chat over either.
+      const ask = 'abc-12345678'
+      const at = join(outcomesDir(rt.paths.stateDir), `${ask}.json`)
+      await h.write(
+        `.local/state/sideby/handoff/asks/${ask}.json`,
+        JSON.stringify({ id: ask, at: new Date().toISOString(), state: 'starting', from: 'claude:001' }),
+      )
+      await writeChatMark(rt.paths.stateDir, chat, { ...failed, pending: { ...failed.pending, ask } })
+      await fakeHost(h, 'claude', { onStart: 'process.exit(1)' })
+      await runWithHandoff(rt, 'claude:002', args, { err: () => {}, stdin: pipe() }, { wake })
+      const o = await readJsonFile<OutcomeFile>(at)
+      assert.deepEqual([o?.state, o?.reason, o?.next], ['failed', 'ended-early', 'message'])
+      assert.ok(!(await readChatMark(rt.paths.stateDir, chat))?.pending?.started)
+      const starting = { id: ask, at: new Date().toISOString(), state: 'starting', from: 'claude:001' }
+      for (const [onStart, state] of [
+        ['process.exit(1)', 'failed'],
+        ['process.exit(0)', 'done'],
+      ] as const) {
+        await h.write(`.local/state/sideby/handoff/asks/${ask}.json`, JSON.stringify(starting))
+        await fakeHost(h, 'claude', { onStart })
+        const off = await createRuntime({ env: rt.env, builtins })
+        const settings = off.handoffSettings()
+        off.handoffSettings = () => ({ ...settings, auto: false })
+        const code = await runWithHandoff(off, 'claude:002', args, { err: () => {}, stdin: pipe() }, { wake })
+        assert.equal(code, state === 'failed' ? 1 : 0)
+        assert.equal((await readJsonFile<OutcomeFile>(at))?.state, state)
+      }
       await fakeHost(h, 'claude', { onStart: LIMIT.split('process.stdout')[0]! })
       const env = { ...rt.env, DROP_SETTINGS: '1' }
       const again = await createRuntime({ env, builtins })
@@ -215,6 +243,31 @@ describe('Auto Handoff in an Orca Claude Chat', () => {
       const dir = (await readHostLog(h, 'claude')).at(-1)!.env.SIDEBY_HANDOFF_DIR!
       const seen = JSON.parse(await readFile(join(dir, 'seen.json'), 'utf8'))
       assert.equal('fastMode' in seen, false, 'what a Plugin took out stays out')
+    })
+  })
+
+  it('does not take a Chat for idle that has not said the first word of its answer', async () => {
+    await withFakeHome(async (h) => {
+      const ask = 'abc-12345679'
+      await h.write(
+        `.local/state/sideby/handoff/asks/${ask}.json`,
+        JSON.stringify({ id: ask, at: new Date().toISOString(), state: 'requested', from: 'claude:001' }),
+      )
+      const asked = `
+const body = { runId: process.env.SIDEBY_HANDOFF_RUN, id: '${ask}', at: new Date().toISOString(), trigger: 'manual', sessionId: '${ID}' }
+fs.writeFileSync(path.join(process.env.SIDEBY_HANDOFF_DIR, 'request.json'), JSON.stringify(body))
+setTimeout(() => process.exit(0), 3500)`
+      await fakeHost(h, 'claude', { sleep: 20, onStart: asked })
+      const rt = await setup(h, ['001', '002'])
+      let looks = 0
+      const statusNow = async () => {
+        looks++
+        return 'busy'
+      }
+      const args = [...STREAM, `--session-id=${ID}`]
+      await runWithHandoff(rt, 'claude:001', args, { err: () => {}, stdin: pipe() }, { statusNow })
+      assert.ok(looks > 0)
+      assert.ok((await readHostLog(h, 'claude')).every((r) => !r.signal))
     })
   })
 
@@ -339,18 +392,48 @@ setTimeout(() => process.stdout.write('{"is_error":true,"type":"result"}\\n'), 1
     })
   })
 
-  it('opened in an Account that is signed out, starts in the next one', async () => {
-    await withFakeHome(async (h) => {
-      await fakeHost(h, 'claude')
-      const rt = await setup(h, ['001', '002'])
-      await h.write('.claude-001/.claude.json', '{}')
-      await runWithHandoff(rt, 'claude:001', [...STREAM, `--session-id=${ID}`], {
-        err: () => {},
-        stdin: pipe(),
+  it('opened in an Account that is signed out, starts in the next one, and says so to who asked for it', async () => {
+    for (const pending of [false, true])
+      await withFakeHome(async (h) => {
+        await fakeHost(h, 'claude', { sleep: 1 })
+        const rt = await setup(h, ['001', '002'])
+        await h.write('.claude-001/.claude.json', '{}')
+        const out = join(outcomesDir(rt.paths.stateDir), 'a1b2c3d4-e5f60718.json')
+        if (pending) {
+          const body = {
+            id: 'a1b2c3d4-e5f60718',
+            at: new Date().toISOString(),
+            state: 'starting',
+            to: 'claude:001',
+          }
+          await h.write(relative(h.home, out), JSON.stringify({ ...body, from: 'claude:003', sessionId: ID }))
+          await writeChatMark(
+            rt.paths.stateDir,
+            { orcaSessionId: 'chat-1', sessionId: ID },
+            {
+              version: 1,
+              sessionId: ID,
+              account: 'claude:001',
+              chain: 'c1',
+              cwd: process.cwd(),
+              pending: {
+                from: 'claude:003',
+                brief: '/tmp/b.md',
+                trigger: 'manual',
+                ask: 'a1b2c3d4-e5f60718',
+              },
+            },
+          )
+        }
+        await runWithHandoff(rt, 'claude:001', [...STREAM, `--session-id=${ID}`], {
+          err: () => {},
+          stdin: pipe(),
+        })
+        const dirs = (await readHostLog(h, 'claude')).map((r) => r.env.CLAUDE_CONFIG_DIR)
+        assert.deepEqual(dirs, [h.path('.claude-002')])
+        const said = await readJsonFile<OutcomeFile>(out)
+        if (pending) assert.deepEqual([said?.state, said?.to], ['done', 'claude:002'])
       })
-      const dirs = (await readHostLog(h, 'claude')).map((r) => r.env.CLAUDE_CONFIG_DIR)
-      assert.deepEqual(dirs, [h.path('.claude-002')])
-    })
   })
 
   it('goes on in the next Account when the login ends during a turn', async () => {

@@ -7,14 +7,18 @@ import { readFile, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   BRIEF_DONE,
+  dropRequest,
   FILES,
   HANDOFF_ENV,
   type PlanFile,
+  putOutcome,
   type ReadyFile,
   type RunState,
   readJsonFile,
+  setBriefAside,
   stoppedBy,
   type WaitingFile,
+  withRequestLock,
   writeJsonFile,
 } from '../core/handoff-chain.ts'
 import { readStreamText } from '../core/leaf-util.ts'
@@ -27,6 +31,7 @@ import { grokHookReader } from '../families/grok/handoff-hook.ts'
 import type { Env, HandoffHookEvent, QuotaResult } from '../types.ts'
 import { crossedWindow, firstMark, fullestWindow, recordTurn } from './levels.ts'
 import {
+  askedMessage,
   endTurnMessage,
   idleThresholdMessage,
   notifySequence,
@@ -49,6 +54,9 @@ const READERS: Record<string, HookReader> = {
 export const HOOK_FAMILIES: readonly string[] = Object.keys(READERS)
 
 const EVENTS = new Set<string>(['SessionStart', 'PostToolUse', 'Stop', 'StopFailure', 'IdleWatch'])
+
+/** WHY: the Host waits for its hooks, so a lock somebody holds may not stop it for long. */
+const LOCK_WAIT_MS = 1_500
 
 export const WATCH_EVERY_MS = 15_000
 export const WATCH_FOR_MS = (4 * 60 + 55) * 60_000
@@ -102,28 +110,100 @@ export async function decide(opts: {
   const plan = await readJsonFile<PlanFile>(join(dir, FILES.plan))
   const usable = plan && plan.runId === runId ? plan : null
   const runFile = join(dir, FILES.run(runId))
-  const state = (await readJsonFile<RunState>(runFile)) ?? {}
   const sessionId = field(input, 'session_id', 'sessionId')
+  const readState = async () => (await readJsonFile<RunState>(runFile)) ?? {}
+  const state = await readState()
+  // WHY: a hook of the session before can come, or end, after `/clear` or `/resume` has put another in its place.
+  const isPast = (s: RunState) =>
+    event !== 'SessionStart' && Boolean(sessionId && s.past?.includes(sessionId))
+  if (isPast(state)) return {}
   const transcriptPath = field(input, 'transcript_path', 'transcriptPath')
   const session = {
     ...(sessionId ? { sessionId } : {}),
     ...(transcriptPath ? { transcriptPath } : {}),
   }
-  const save = (next: RunState) => writeJsonFile(runFile, { ...next, ...session })
+  // WHY: the record belongs to the session id beside it; after `/clear` or `/resume` the earlier one is another task's.
+  const save = async ({ transcriptPath: was, ...next }: RunState) => {
+    if (isPast(await readState())) return
+    await writeJsonFile(runFile, {
+      ...next,
+      ...(was && (!sessionId || next.sessionId === sessionId) ? { transcriptPath: was } : {}),
+      ...session,
+    })
+  }
+  const size = async () => (transcriptPath ? (await stat(transcriptPath).catch(() => null))?.size : undefined)
+  let st: RunState =
+    event === 'Stop' || event === 'StopFailure' ? { ...state, recordSize: await size() } : state
   const readyFile = join(dir, FILES.ready)
-  const ready = async (r: Omit<ReadyFile, 'runId' | 'at'>) => {
+  const putReady = async (r: Omit<ReadyFile, 'runId' | 'at'>) => {
     // WHY: a Chat's session can work again and run out again before sideby has looked at the first limit (ADR-0157). What
     // the user asked for stays, with its Account and Brief.
     const first = await readJsonFile<ReadyFile>(readyFile)
+    // WHY: a hook of a Host that ended can come late, and the run that took its place has files of its own by then.
+    const current = await readJsonFile<PlanFile>(join(dir, FILES.plan))
+    if ((current && (current.runId !== runId || current.over)) || isPast(await readState())) return
+    if (first?.runId === runId && first.id && (r.halted || stoppedBy(r.trigger))) {
+      const lost = Boolean(r.loginLost || r.trigger === 'login')
+      // WHY: the parent may be picking an Account with what it read before; by `at` it sees that it has to look again.
+      const more = !first.halted || (lost && !first.loginLost)
+      return await writeJsonFile(readyFile, {
+        ...first,
+        halted: true,
+        ...(st.recordSize !== undefined ? { recordSize: st.recordSize } : {}),
+        ...(lost ? { loginLost: true } : {}),
+        ...(more ? { at: now.toISOString() } : {}),
+      })
+    }
     // A sign-in that is gone is said even after a limit: the parent looks again before it ends the Host (ADR-0158).
     const later = usable?.chat || r.trigger === 'login'
-    if (first && !(later && stoppedBy(r.trigger) && stoppedBy(first.trigger))) return
-    await writeJsonFile(readyFile, { runId, at: now.toISOString(), ...session, ...r })
+    if (first?.runId === runId && !(later && stoppedBy(r.trigger) && stoppedBy(first.trigger))) return
+    await writeJsonFile(readyFile, { ...r, ...session, runId, at: now.toISOString() })
+  }
+  const ready = async (r: Omit<ReadyFile, 'runId' | 'at'>) => {
+    // WHY: a limit said only once has to be told, lock or no lock.
+    if (!(await withRequestLock(dir, () => putReady(r), LOCK_WAIT_MS))) await putReady(r)
+  }
+  /**
+   * ADR-0174: what the user asked for from outside, read under the lock so that it was not taken back meanwhile.
+   * `act` says what to answer; undefined when there is none. Without the lock it stays: `handOverWhenIdle` and
+   * `takeAsked` find it there.
+   */
+  const withAsked = async (act: (r: ReadyFile) => Promise<{ output?: unknown } | undefined>) => {
+    const file = join(dir, FILES.request)
+    if ((await readJsonFile<ReadyFile>(file))?.runId !== runId) return undefined
+    const done = await withRequestLock(
+      dir,
+      async () => {
+        const r = await readJsonFile<ReadyFile>(file)
+        if (r?.runId !== runId) return undefined
+        // WHY: this hook can be the late one of the session before, so it says nothing about a request for another.
+        // Where that other one is really gone, `SessionStart` or the parent's own look ends it.
+        if (r.id && r.sessionId && sessionId && r.sessionId !== sessionId) return undefined
+        return act(r)
+      },
+      LOCK_WAIT_MS,
+    )
+    return done ? done.value : event === 'Stop' ? {} : undefined
   }
 
   if (event === 'SessionStart') {
     const ref = env.SIDEBY_ACCOUNT
     if (!ref || !usable) return {}
+    // WHY: a list finds the session that took over by this id, also where no Quota is ever shown (ADR-0174).
+    const before = sessionId && state.sessionId !== sessionId ? state.sessionId : undefined
+    const past = (state.past ?? []).filter((id) => id !== sessionId)
+    // WHY: only these two put another session in the same Host; the one before is then over.
+    if (before && ['resume', 'clear'].includes(field(input, 'source') ?? '')) past.push(before)
+    await save({
+      ...state,
+      past: past.slice(-20),
+      ...(before ? { since: now.toISOString(), recordSize: undefined } : {}),
+    })
+    if (before) await setBriefAside(usable.brief)
+    if (sessionId)
+      await dropRequest(dir, 'session-changed', (r) =>
+        Boolean(r.id && r.sessionId && r.runId === runId && r.sessionId !== sessionId),
+      )
     const text = sessionStartMessage(ref, usable.brief, usable.chat === true)
     // WHY: not after `/clear` or a compaction: the task is under way by then.
     const source = field(input, 'source')
@@ -137,7 +217,6 @@ export async function decide(opts: {
   const pressure = windows ? Math.max(0, ...windows.map((w) => w.usedPercent)) : null
   const ref = env.SIDEBY_ACCOUNT ?? family
   const waiting = usable?.decision === 'wait' && usable.until ? usable.until : undefined
-  let st = state
   const keep = async (next: RunState) => {
     st = next
     await save(next)
@@ -152,13 +231,26 @@ export async function decide(opts: {
     // WHY: kept past `ready.json`, which goes when nobody can take over; a handoff asked for later needs the session.
     await save(st)
     // WHY: without a plan nothing says whether this Account has a sign-in at all.
-    if (usable && !usable.apiAccount && reader.loginLost?.(input, env)) {
-      await ready({ trigger: 'login' })
+    const lost = usable && !usable.apiAccount && reader.loginLost?.(input, env)
+    if (!lost && !reader.limitHit?.(input, pressure, threshold)) return {}
+    const window = windows && !lost ? fullestWindow(windows) : undefined
+    // WHY: the user has already said where this session goes, and no later turn would pick the request up (ADR-0174).
+    const asked = await withAsked(async (r) => {
+      if (!r.id) return undefined
+      await putReady({
+        ...r,
+        trigger: 'manual',
+        halted: true,
+        ...(lost ? { loginLost: true as const } : {}),
+        ...(window ? { window } : {}),
+        ...(st.recordSize !== undefined ? { recordSize: st.recordSize } : {}),
+      })
+      await rm(join(dir, FILES.request), { force: true })
       return {}
-    }
-    if (!reader.limitHit?.(input, pressure, threshold)) return {}
-    const window = windows ? fullestWindow(windows) : undefined
-    await ready({ trigger: 'limit', ...(window ? { window } : {}) })
+    })
+    if (asked) return asked
+    await ready({ trigger: lost ? 'login' : 'limit', ...(window ? { window } : {}) })
+    if (lost) return {}
     // WHY: the Host keeps only `terminalSequence` of a StopFailure hook's output.
     return waiting ? { output: { terminalSequence: notifySequence(waitNotice(ref, waiting)) } } : {}
   }
@@ -167,6 +259,7 @@ export async function decide(opts: {
     // WHY: Grok also fires Stop when the session ends; only a finished turn counts.
     const reason = field(input, 'reason')
     if (reason && reason !== 'end_turn') return {}
+    if (sessionId && state.sessionId === sessionId) await save(st)
     // A turn a Progress Reminder started while the session waits on background work (spec §3.42, ADR-0076): handled so
     // that handing over goes as it would without the reminder. A record that is missing or late says no: an ordinary turn.
     const reminder =
@@ -182,12 +275,23 @@ export async function decide(opts: {
     // WHY: a finished turn proves the sign-in works, also while the parent still picks (ADR-0158).
     const lost = await readJsonFile<ReadyFile>(readyFile)
     if (lost?.runId === runId && lost.trigger === 'login') await rm(readyFile, { force: true })
-    const request = await readJsonFile<ReadyFile>(join(dir, FILES.request))
-    if (request && request.runId === runId) {
-      await ready({ ...request, trigger: 'manual' })
+    const asked = await withAsked(async (request) => {
+      const brief = request.askBrief && usable && usable.agentBrief !== false ? usable.brief : undefined
+      const written = brief && (await briefFinished(brief, Date.parse(request.briefAskedAt ?? request.at)))
+      if (brief && !written && !request.briefAskedAt) {
+        await writeJsonFile(join(dir, FILES.request), { ...request, briefAskedAt: now.toISOString() })
+        await putOutcome(dir, request.id, { state: 'writing' })
+        return { output: blockOutput(askedMessage(brief)) }
+      }
+      await putReady({
+        ...request,
+        trigger: 'manual',
+        ...(written ? { brief, briefSource: 'agent' as const } : {}),
+      })
       await rm(join(dir, FILES.request), { force: true })
       return {}
-    }
+    })
+    if (asked) return asked
     if (!usable) return {}
     // The turn that just ended joins the window's recent turns before anything is judged (ADR-0032). A reminder's turn
     // does not: what the wait used counts toward the next real turn, as without reminders, so one wait is not cut into
@@ -201,7 +305,9 @@ export async function decide(opts: {
       return {}
     }
     if (st.thresholdSentAt) {
-      if (await briefFinished(usable.brief, Date.parse(st.thresholdSentAt)))
+      // WHY: the session may have been told before another took its place, and then wrote about its own task.
+      const told = Math.max(Date.parse(st.thresholdSentAt), Date.parse(st.since ?? '') || 0)
+      if (await briefFinished(usable.brief, told))
         await ready({ trigger: 'threshold', brief: usable.brief, briefSource: 'agent', ...window })
       else if (
         !st.stopBlocked &&

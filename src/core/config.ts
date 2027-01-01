@@ -392,7 +392,7 @@ export const ConfigSchema = Type.Object(
     claudeMod: Type.Optional(
       Type.Boolean({
         description:
-          "Load sideby's Claude Code mod (`--plugin-dir`, Claude Code 2.1.287 or later) when sideby starts a Claude Code account: a band with the Session Label, a toast when a Message arrives and a `/sessions` pane. On by default; false turns it off.",
+          "Load sideby's Claude Code mod (`--plugin-dir`, Claude Code 2.1.287 or later) when sideby starts a Claude Code account: a band with the Session Label, a toast when a Message arrives, a `/sessions` pane and `/handover`. On by default; false turns it off.",
       }),
     ),
     agyMod: Type.Optional(

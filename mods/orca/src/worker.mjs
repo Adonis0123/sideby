@@ -418,6 +418,8 @@ export function toPanelSession(raw, opts = {}) {
     ...(canTag ? { canTag: true } : {}),
     ...(tagKey ? { tagKey } : {}),
     ...(openKind ? { openKind } : {}),
+    // ADR-0174: the newest earlier hops, so that the row can say where its task came from.
+    ...(handedOver ? { handedOverFrom: raw.handedOverFrom.slice(-5) } : {}),
     ...attentionFields(raw, status),
   }
 }
@@ -1902,6 +1904,12 @@ const bridgeClearHistoryIndex = (signal) =>
   bridgeClient.call('history.index.clear', {}, { signal, timeoutMs: COMMAND_TIMEOUT_MS })
 const bridgeRestartSession = (params, signal) =>
   bridgeClient.call('sessions.restart', params, { signal, timeoutMs: 30_000 })
+/** ADR-0174. */
+const bridgeHandoff = (action, params, signal) =>
+  bridgeClient.call(`handoff.${action}`, params, {
+    signal,
+    timeoutMs: action === 'outcomes' ? 5_000 : 45_000,
+  })
 const bridgeSendSessionMessage = (params, signal) =>
   bridgeClient.call('sessions.send', params, { signal, timeoutMs: 20_000 })
 /** ADR-0130: `[{ sessionId, text, unread }]` for chats Orca put to sleep; none from a sideby that does not know it. */
@@ -2360,6 +2368,7 @@ let deps = {
   cancelToolScan: bridgeCancelToolScan,
   clearHistoryIndex: bridgeClearHistoryIndex,
   restartSession: bridgeRestartSession,
+  handoff: bridgeHandoff,
   sendSessionMessage: bridgeSendSessionMessage,
   markSeen: bridgeMarkSeen,
   chatReplies: bridgeChatReplies,
@@ -2500,6 +2509,7 @@ export function setWorkerDepsForTest(overrides) {
     cancelToolScan: overrides?.cancelToolScan ?? bridgeCancelToolScan,
     clearHistoryIndex: overrides?.clearHistoryIndex ?? bridgeClearHistoryIndex,
     restartSession: overrides?.restartSession ?? bridgeRestartSession,
+    handoff: overrides?.handoff ?? bridgeHandoff,
     sendSessionMessage: overrides?.sendSessionMessage ?? bridgeSendSessionMessage,
     markSeen: overrides?.markSeen ?? bridgeMarkSeen,
     readOrcaBots: overrides?.readOrcaBots ?? (overrides ? async () => [] : defaultReadOrcaBots),
@@ -2547,6 +2557,7 @@ export default function activate(orca) {
   let copyTargets = new Map()
   let tagTargets = new Map()
   let rebindTargets = new Map()
+  let agyChats = new Map()
   let openTargets = new Map()
   let revealTargets = new Map()
   const historyTargets = new Map()
@@ -3187,6 +3198,7 @@ export default function activate(orca) {
     const nextCopyTargets = new Map()
     const nextTagTargets = new Map()
     const nextRebindTargets = new Map()
+    const nextAgyChats = new Map()
     const nextOpenTargets = new Map()
     const nextRevealTargets = new Map()
     const nextOpenAccounts = new Map()
@@ -3426,6 +3438,8 @@ export default function activate(orca) {
         panelSession.bot = true
         panelSession.place = String(matchedAgent?.workspace ?? '').trim()
       }
+      if (oid) panelSession.chat = true
+      if (oid && s.family === 'agy') nextAgyChats.set(s.sessionId, oid)
       const sole = s.orcaTerminal && listed.filter((x) => x?.orcaTerminal === s.orcaTerminal).length === 1
       const moment =
         sole && s.account && s.cwd
@@ -3625,6 +3639,10 @@ export default function activate(orca) {
       )
       orderById.set(entry.panelSession.sessionId, sleepCreated)
       nextCopyTargets.set(entry.panelSession.sessionId, entry.copyTarget)
+      if (entry.panelSession.family === 'agy') {
+        entry.panelSession.chat = true
+        nextAgyChats.set(entry.panelSession.sessionId, bareId)
+      }
       // ADR-0166: only a Chat whose Account is off or gone cannot start; this is its way out.
       if (
         bindingState === 'bound-disabled' ||
@@ -3666,6 +3684,7 @@ export default function activate(orca) {
     copyTargets = nextCopyTargets
     tagTargets = nextTagTargets
     rebindTargets = nextRebindTargets
+    agyChats = nextAgyChats
     openTargets = nextOpenTargets
     revealTargets = nextRevealTargets
     openAccounts = nextOpenAccounts
@@ -5129,6 +5148,56 @@ export default function activate(orca) {
     if (input?.apply === true) void refresh(true, undefined, true)
     return { ok: true, ...(res.data ?? {}) }
   })
+
+  let outcomesSeen = ''
+  for (const action of ['plan', 'request', 'cancel', 'outcomes'])
+    orca.panels.handle(`handoff.${action}`, async (input) => {
+      const sessionId = typeof input?.sessionId === 'string' ? input.sessionId : ''
+      if (action !== 'outcomes' && !sessionId) return { ok: false, error: 'Missing session id.' }
+      // ADR-0174: an Antigravity Chat is named by Orca's id, which the panel never gets.
+      const chat = agyChats.get(sessionId)
+      const to = action === 'request' && typeof input?.to === 'string' ? input.to : ''
+      const seen = Object.fromEntries(
+        ['from', 'run', 'ask'].flatMap((k) =>
+          action !== 'plan' && typeof input?.[k] === 'string' && input[k] ? [[k, input[k]]] : [],
+        ),
+      )
+      const res = await deps.handoff(
+        action,
+        {
+          ...(chat ? { chat } : sessionId ? { sessionId } : {}),
+          ...(to ? { to } : {}),
+          ...(action === 'request' && input?.now === true ? { now: true } : {}),
+          ...seen,
+        },
+        controller.signal,
+      )
+      if (!res?.ok)
+        return /unknown bridge method/i.test(String(res?.error ?? '')) || res?.unsupported
+          ? { ok: false, old: true }
+          : { ok: false, error: res?.error || '', ...(res?.code ? { code: res.code } : {}) }
+      if (action === 'plan') return { ok: true, plan: { ...res.data, ...(chat ? { sessionId } : {}) } }
+      if (action === 'outcomes') {
+        const outcomes = Array.isArray(res.data?.outcomes) ? res.data.outcomes : []
+        // WHY: a session ends and another begins with every step, and the list's own refresh can be half a minute away.
+        const now = outcomes.map((x) => `${x.id} ${x.state}`).join()
+        const moved = now !== outcomesSeen
+        outcomesSeen = now
+        // WHY: a Chat that moved gets another row, and its line is put on the row by that list.
+        if (moved && outcomes.some((x) => x.chat))
+          await refresh(true, undefined, false, { forceChats: true }).catch(() => {})
+        else if (moved) void refresh(true)
+        const rows = new Map([...agyChats].map(([row, id]) => [id, row]))
+        return {
+          ok: true,
+          outcomes: outcomes.map(({ chat: of, ...x }) =>
+            of ? { ...x, sessionId: rows.get(of) ?? '', ofChat: true } : x,
+          ),
+        }
+      }
+      if (chat && action === 'request') void refresh(true, undefined, false, { forceChats: true })
+      return { ok: true, ...(res.data ?? {}), ...(chat ? { sessionId } : {}) }
+    })
 
   orca.panels.handle('sessions.send', async (input) => {
     const sessionId = typeof input?.sessionId === 'string' ? input.sessionId : ''

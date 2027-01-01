@@ -1042,6 +1042,44 @@ export function sessionRowShape(
   ]
 }
 
+export interface LogicHandoff {
+  id: string
+  at?: string
+  state: string
+  from: string
+  to?: string
+  sessionId?: string
+  next?: string
+}
+
+/** ADR-0174: the newest hand-over each row shows, by row id, and the ones whose Session has no row (any more). */
+export function handoffRows<O extends LogicHandoff, T extends LogicSession & { handedOverFrom?: string[] }>(
+  outcomes: readonly O[],
+  sessions: readonly T[],
+  hidden: readonly string[],
+  now: number,
+): { rows: Record<string, O>; notices: O[] } {
+  const rows: Record<string, O> = {}
+  const placed = new Set<O>()
+  for (const s of sessions) {
+    // WHY: an Antigravity Chat that moved keeps its session id, and is listed under its new Account.
+    const moved = (o: O) => o.state === 'done' && o.to === s.account
+    const own = outcomes.find((o) => o.sessionId === s.sessionId && (o.from === s.account || moved(o)))
+    const taken = outcomes.find((o) => moved(o) && s.handedOverFrom?.includes(o.sessionId ?? ''))
+    const shown = own && (own.state !== 'done' || moved(own)) ? own : taken
+    for (const o of [own, taken]) if (o) placed.add(o)
+    if (shown && !hidden.includes(shown.id)) rows[groupRowId(s)] = shown
+  }
+  const notices = outcomes.filter((o) => {
+    if (placed.has(o) || hidden.includes(o.id)) return false
+    if (o.sessionId && outcomes.find((x) => x.sessionId === o.sessionId) !== o) return false
+    if (o.state === 'failed' || (o.state === 'done' && o.next === 'message')) return true
+    // WHY: a terminal closed halfway leaves `starting` behind for good, and a new Host is listed only after a moment.
+    return (o.state === 'starting' || o.state === 'done') && now - Date.parse(o.at ?? '') < 90_000
+  })
+  return { rows, notices }
+}
+
 export function startedFromView(id: unknown): { key?: string; name: string; orca: boolean } | null {
   if (typeof id !== 'string') return null
   if (id === 'script') return { key: 'spage.fromScript', name: id, orca: false }

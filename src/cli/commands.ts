@@ -4749,17 +4749,19 @@ function sessionStatusText(s: { status: string; reason?: string; unread?: boolea
   return s.status === 'needs-you' ? c.yellow(why ? `${text}: ${why}` : text) : text
 }
 
-const SESSIONS_SUBS = new Set(['copy', 'open', 'next', 'open-run', 'restart', 'seen'])
+const SESSIONS_SUBS = new Set(['copy', 'open', 'next', 'open-run', 'restart', 'handoff', 'seen'])
 
 export async function cmdSessions(a: ParsedArgs, io: Io, runtime?: Runtime): Promise<number> {
   const [first, ...more] = a.positionals
-  const only = (flags: string[], sub: string) => {
+  const only = (flags: string[], ...subs: string[]) => {
     for (const f of flags)
-      if (a.flags.has(f) && first !== sub)
-        throw new UsageError(`--${f} works only with sideby sessions ${sub}`)
+      if (a.flags.has(f) && !subs.includes(first ?? ''))
+        throw new UsageError(`--${f} works only with sideby sessions ${subs.join(' or ')}`)
   }
   only(['undo'], 'seen')
-  only(['yes', 'dry-run'], 'restart')
+  only(['yes'], 'restart')
+  only(['dry-run'], 'restart', 'handoff')
+  only(['to', 'now', 'cancel'], 'handoff')
   const byProject = a.flags.has('group')
   if (byProject && (a.flags.get('group') !== 'project' || SESSIONS_SUBS.has(first ?? '')))
     throw new UsageError('--group takes project, and only when listing: sideby sessions --group project')
@@ -4768,10 +4770,14 @@ export async function cmdSessions(a: ParsedArgs, io: Io, runtime?: Runtime): Pro
   if (first === 'open') return sessionsOpen(a, more, io, runtime)
   if (first === 'next') return sessionsNext(a, more, io, runtime)
   if (first === 'restart') return sessionsRestart(a, more, io, runtime)
+  if (first === 'handoff') {
+    const { sessionsHandoff } = await import('./sessions-handoff.ts')
+    return sessionsHandoff(a, more, io, runtime ?? (await createRuntime()), sessionStatusText)
+  }
   if (first === 'seen') return sessionsSeen(a, more, io, runtime)
   if (more.length || a.rest.length)
     throw new UsageError(
-      'usage: sideby sessions [<account>|<family>] | sideby sessions copy <account|session-id> | sideby sessions open <account|session-id> | sideby sessions next | sideby sessions open-run <account|session-id> | sideby sessions restart <session-id|account|family>... | --all | sideby sessions seen <session-id>... [--undo] | --all',
+      'usage: sideby sessions [<account>|<family>] | sideby sessions copy <account|session-id> | sideby sessions open <account|session-id> | sideby sessions next | sideby sessions open-run <account|session-id> | sideby sessions restart <session-id|account|family>... | --all | sideby sessions handoff [<account|session-id>] [--to <account|auto>] | sideby sessions seen <session-id>... [--undo] | --all',
     )
   const rt = runtime ?? (await createRuntime())
   const { listAndRecordSessions, sessionLabel, startedFromName } = await import('../core/live-sessions.ts')
@@ -9415,7 +9421,7 @@ export async function cmdOrca(a: ParsedArgs, io: Io): Promise<number> {
       io.out(
         `Open this Chat with ${plan.accountLabel}${plan.previous ? ` instead of ${plan.previous}` : ''}.`,
       )
-      io.out(c.dim('The new account starts a fresh conversation; what you see in the Chat stays.'))
+      io.out(c.dim('Orca gives the new account what was said in this Chat so far.'))
       io.out(c.cyan(`Run \`sideby orca rebind ${arg1} ${target} --yes\` to apply.`))
     }
     return plan.changed && !yes ? EXIT_PREVIEW : 0

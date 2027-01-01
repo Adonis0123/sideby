@@ -49,6 +49,16 @@ export function stopMessage(brief: string): string {
   return `sideby: before you stop, update the handoff brief at ${brief} (${TEMPLATE}; ${RULES}), then end your turn. ${ANSWER_IN_USERS_LANGUAGE}`
 }
 
+/** ADR-0174: the user asked, outside the conversation, for this session to go on in another Account. */
+export function askedMessage(brief: string): string {
+  return `sideby: the user picked another account for this task in sideby, so this session ends after this turn. Write the handoff brief to ${brief} now (${TEMPLATE}; also name each background task still running: they stop with this session; ${RULES}), then end your turn. Do nothing else: start no new work. sideby will start the next account from that brief. ${ANSWER_IN_USERS_LANGUAGE}`
+}
+
+/** ADR-0174: as `askedMessage`, where sideby puts the Brief together; it only brings a turn about that ends. */
+export function askedToEndMessage(): string {
+  return `sideby: the user picked another account for this task in sideby, so this session ends after this turn. sideby tells the next account what you did. End your turn now: write no file, start no new work. ${ANSWER_IN_USERS_LANGUAGE}`
+}
+
 export function sessionStartMessage(ref: string, brief: string, chat = false): string {
   return `sideby: this session runs in ${ref} under sideby with Auto Handoff. If the user wants this task to go on in another account ("continue in cc008", "hand it back to cc008"), do not ask them to start that account: write a handoff brief to ${brief} (${TEMPLATE}; ${RULES}), run \`sideby handoff ready --to <account>\` (an account or short command), tell the user the account it prints, and end your turn. sideby then ends this session and starts that account in this ${chat ? 'chat' : 'terminal'}. ${ANSWER_IN_USERS_LANGUAGE}`
 }

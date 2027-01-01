@@ -51,6 +51,13 @@ export type OrcaSendOutcome =
   | { kind: 'unknown'; reason: string }
 
 /** WHY: strip an optional `orca_session_id:` prefix so stored IDs stay canonical bare IDs (ADR-0088). */
+const OWN_IDENTITY =
+  /^(ORCA_PROVIDER_TREE|ORCA_AGENT_SESSION_\w+|ORCA_STRUCTURED_SESSION|ORCA_TERMINAL_HANDLE|SIDEBY_\w+)$/
+
+/** WHY: with the caller's own identity left in, Orca takes a message for one the Chat sends to itself. */
+export const withoutOwnChat = (env: Env): NodeJS.ProcessEnv =>
+  Object.fromEntries(Object.entries(env).filter(([k]) => !OWN_IDENTITY.test(k)))
+
 export function normalizeOrcaSessionId(raw: string | undefined): string | undefined {
   if (typeof raw !== 'string') return undefined
   const trimmed = raw.trim()

@@ -674,6 +674,37 @@ a.btn:hover { text-decoration: none; }
 .sess-busy .sess-dot { box-sizing: border-box; width: 10px; height: 10px; background: transparent; border: 1.5px solid var(--border-strong); border-top-color: var(--muted); animation: spin 1.1s linear infinite; }
 .sess-unread .sess-dot { width: 9px; height: 9px; background: var(--accent); }
 .sess-fresh { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+/* ADR-0174: how far a hand-over got, under its row, or above the list when the row is gone. */
+.sess-over { grid-column: 2 / -1; display: grid; grid-template-rows: 1fr; min-width: 0; }
+.over-in { min-height: 0; min-width: 0; overflow: hidden; margin: 0 -4px -4px; padding: 0 4px 4px; }
+.over-body { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin-top: 8px; }
+.over-body.note { gap: 8px 12px; }
+.over-say { min-width: 0; overflow-wrap: anywhere; }
+.over-body.note .over-say { flex: 1 1 260px; }
+.over-title { color: var(--text); }
+.sess-over.is-new { animation: over-in var(--duration-base) var(--ease-out); }
+.sess-over.is-leaving { animation: over-out var(--duration-base) var(--ease-out) forwards; pointer-events: none; }
+@keyframes over-in { from { grid-template-rows: 0fr; opacity: 0; } }
+@keyframes over-out { to { grid-template-rows: 0fr; opacity: 0; } }
+.over-spin { flex: none; box-sizing: border-box; width: 12px; height: 12px; border-radius: 50%; border: 1.5px solid var(--border-strong); border-top-color: var(--accent); animation: spin 1.1s linear infinite; }
+.over-what { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.over-list { display: flex; flex-direction: column; gap: 2px; margin: 0 -8px; }
+.over-opt { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: 48px; padding: 4px 8px; border-radius: var(--radius-md); cursor: pointer; transition: background-color var(--duration-fast); }
+.over-opt input { margin: 0; accent-color: var(--primary); }
+.over-opt input:focus-visible { outline: none; box-shadow: none; }
+.over-opt:hover { background: var(--hover); }
+.over-opt:has(input:checked) { background: var(--selected); }
+.over-opt:has(input:focus-visible) { outline: var(--focus-outline); outline-offset: -2px; }
+.over-opt.is-off { cursor: not-allowed; opacity: .6; }
+.over-opt.is-off:hover, .over-opt:has(.sk):hover { background: none; }
+.over-opt .fam-title { font-size: 13px; }
+.over-room { width: 96px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+.over-room .bar { display: block; }
+.over-opt > .sk-title { grid-column: 3; width: 45%; }
+.over-more { align-self: flex-start; }
+.over-notes { position: sticky; bottom: -16px; display: flex; flex-direction: column; gap: 8px; margin-bottom: -16px; padding: 4px 0 16px; background: var(--surface); }
+.over-note { display: block; }
+.over-note p + p { margin-top: 4px; }
 .sess-next { max-width: min(100%, 420px); }
 .sess-next-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sess-next.is-needs { background: var(--warn-soft); border-color: var(--warn-bar); color: var(--warn); }
@@ -886,6 +917,9 @@ ${UI_CSS}
 .menu-sep { height: 1px; margin: 4px 8px; background: var(--border); }
 .menu-sub > .ic:last-child { margin-left: 8px; color: var(--faint); }
 .menu-sub > .menu-label + .ic:last-child { margin-left: auto; }
+.menu-item:has(.menu-two) { height: auto; min-height: 32px; padding-top: 6px; padding-bottom: 6px; }
+.menu-two { flex: 1; min-width: 0; white-space: normal; }
+.menu-two small { display: block; color: var(--muted); font-size: 11px; line-height: 1.4; }
 /* A menu that scrolls fades at the edge that has more: a strip that stays at that edge inside the scroll, so the menu
    keeps its border and shadow. */
 .menu.more-above::before, .menu.more-below::after { content: ""; position: sticky; display: block; height: 24px; margin: 0 -4px; pointer-events: none; z-index: 1; }
@@ -1089,6 +1123,7 @@ ${UI_CSS}
   .row-end .icon-btn { width: 36px; height: 36px; }
   .sess-row { grid-template-columns: auto minmax(0, 1fr); row-gap: 12px; }
   .sess-actions { grid-column: 2; }
+  .sess-row > .sess-over { margin-top: -12px; }
   .login-dirs { grid-template-columns: minmax(0, 1fr); }
   .login-dir { grid-template-columns: minmax(0, 1fr) auto auto; column-gap: 16px; row-gap: 8px; }
   .login-dir .usage, .login-dir .health { display: none; }
@@ -1864,9 +1899,9 @@ input.ua-time::placeholder { color: var(--faint); }
 .orca-plugin-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 @media (prefers-reduced-motion: reduce) { .find-flash { animation: none; } .pal-opt, .orca-card-slot, .orca-card, .orca-row { transition: none; } }
 @media (prefers-reduced-motion: reduce) {
-  .sk, .spin, .hidden-bar, .disabled-bar, .is-spinning svg, .toast, .toast.bump, .toast.toast-out, .view-in > *, .set-pane.view-in, .row.flash, .sess-row.flash, .sess-msg, .seg-badge, .card.flash, .pulse, .sess-busy .sess-dot, .menu, .menu.float-out, .dialog[open], .dialog[open]::backdrop, .enter, .fade-in, .hist-list.swap-in, .tip-body, .tip-float, .row-run.is-done .ic, .tab[aria-selected=true]::after { animation: none; }
+  .sk, .spin, .hidden-bar, .disabled-bar, .is-spinning svg, .toast, .toast.bump, .toast.toast-out, .view-in > *, .set-pane.view-in, .row.flash, .sess-row.flash, .sess-msg, .seg-badge, .card.flash, .pulse, .sess-busy .sess-dot, .over-spin, .sess-over.is-new, .sess-over.is-leaving, .menu, .menu.float-out, .dialog[open], .dialog[open]::backdrop, .enter, .fade-in, .hist-list.swap-in, .tip-body, .tip-float, .row-run.is-done .ic, .tab[aria-selected=true]::after { animation: none; }
   .skp-group::details-content { transition: none; }
-  .skp-group > summary .ic, .bar > span, .chev, .row, .sess-row, .sess-copy, .hist-row, .hist-cont, .hist-proj, .hist-catbody, .hist-opt, .hist-list, .icon-btn, .seg-btn, .menu-item, .set-tab, .link-btn, .tag-btn, .email-btn, .btn, .chip-btn, .set-link .ic, .dialog, .dialog[open], .dialog::backdrop, .tab, .tab::before, .tab .ic, .hp-status { transition: none; }
+  .skp-group > summary .ic, .bar > span, .chev, .row, .sess-row, .over-opt, .sess-copy, .hist-row, .hist-cont, .hist-proj, .hist-catbody, .hist-opt, .hist-list, .icon-btn, .seg-btn, .menu-item, .set-tab, .link-btn, .tag-btn, .email-btn, .btn, .chip-btn, .set-link .ic, .dialog, .dialog[open], .dialog::backdrop, .tab, .tab::before, .tab .ic, .hp-status { transition: none; }
   .sc-tab.enter, .sc-file.enter, .sc-now > *, .sc-jump, .sc-in, .sc-asks { animation: none; }
   .sc-tab, .sc-box, .sc-offer, .sc-drop, .sc-file-img, .sc-file-bar, .sc-did, button.sc-step-go, .sc-step-go .ic { transition: none; }
   .btn.sc-jump:active:not(:disabled) { transform: translateX(-50%); }

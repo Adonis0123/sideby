@@ -640,6 +640,18 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     example: 'sideby sessions restart cc002 --dry-run',
   },
   {
+    id: 'sessions.handoff',
+    group: 'sessions',
+    usage:
+      'sideby sessions handoff [<account|session-id>] [--to <account|auto>] [--now] [--cancel] [--request <id>] [--run <id>] [--dry-run]',
+    help: 'hand a running session over to another account; it writes a Brief and the account you pick goes on in the same terminal or Chat',
+    summary: {
+      en: 'Hand a running session over to an account you pick',
+      zh: '把正在运行的会话交给你选的账号接着做',
+    },
+    example: 'sideby sessions handoff cc002 --to codex:main',
+  },
+  {
     id: 'history',
     group: 'sessions',
     usage: 'sideby history [<words>...]',

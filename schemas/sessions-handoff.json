@@ -1,0 +1,253 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "sideby/sessions-handoff.json",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "sessionId",
+    "state"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "sessionId": {
+      "type": "string"
+    },
+    "state": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "planned"
+        },
+        {
+          "type": "string",
+          "const": "requested"
+        },
+        {
+          "type": "string",
+          "const": "cancelled"
+        },
+        {
+          "type": "string",
+          "const": "not-asked"
+        }
+      ],
+      "description": "planned: nothing was done, see choices and problem; requested: the session hands over, see when; cancelled: a request was taken back; not-asked: there was none to take back."
+    },
+    "from": {
+      "type": "string"
+    },
+    "to": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string",
+      "description": "The id of the request."
+    },
+    "when": {
+      "type": "string",
+      "description": "now: the session ends at once; turn-end: when the turn it works on ends; brief: once it has written its Brief; next-turn: after its next turn, since sideby cannot see whether one runs (tell the user to write anything there if it is idle); next-message: an Antigravity Chat that moved and goes on with what the user says next."
+    },
+    "brief": {
+      "type": "string",
+      "description": "session: it writes the Brief itself; sideby: put together from its records; none: Orca gives the new account the conversation (agy-chat)."
+    },
+    "title": {
+      "type": "string"
+    },
+    "family": {
+      "type": "string"
+    },
+    "fromLabel": {
+      "type": "string"
+    },
+    "place": {
+      "type": "string",
+      "description": "terminal; chat for an Orca Claude Chat, which stays the same Chat; agy-chat for an Orca Antigravity Chat, which changes its account in place."
+    },
+    "auto": {
+      "type": "string",
+      "description": "What the Handoff Rules would pick now."
+    },
+    "choices": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "ref",
+          "label",
+          "family",
+          "kind",
+          "ok",
+          "warnings"
+        ],
+        "properties": {
+          "ref": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "family": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why it cannot take over: same-login, expired, signed-out, full, not-installed."
+          },
+          "detail": {
+            "type": "string"
+          },
+          "usedPercent": {
+            "type": "number"
+          },
+          "resetsAt": {
+            "type": "string"
+          },
+          "organization": {
+            "type": "string"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "What to tell the user before they pick it: same-ai, other-organization, paid. An AI may pick such an account only where the Handoff Rules allow it."
+            }
+          }
+        }
+      }
+    },
+    "problem": {
+      "type": "object",
+      "required": [
+        "code",
+        "detail"
+      ],
+      "properties": {
+        "code": {
+          "type": "string",
+          "description": "auto-handoff-off, not-started-by-sideby, run-ended, older-sideby, cannot-hand-over, waiting-for-answer, no-account, all-full; for a Chat also working, chat-setup, orca-chooses, cannot-tell."
+        },
+        "detail": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string"
+        },
+        "resetsAt": {
+          "type": "string"
+        },
+        "ref": {
+          "type": "string"
+        }
+      }
+    },
+    "pending": {
+      "type": "object",
+      "required": [
+        "id",
+        "at",
+        "state",
+        "from"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true,
+      "description": "A request for this session that is still under way."
+    },
+    "asks": {
+      "type": "boolean",
+      "description": "True: it asks the user something while it writes its Brief, and waits for the answer."
+    },
+    "run": {
+      "type": "string",
+      "description": "The run this plan is about."
+    },
+    "_notice": {
+      "type": "object",
+      "properties": {
+        "update": {
+          "type": "object",
+          "required": [
+            "current",
+            "latest",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "current": {
+              "type": "string"
+            },
+            "latest": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "Run it after the user agrees: it shows the plan and exits 10; then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        },
+        "skill": {
+          "type": "object",
+          "required": [
+            "installed",
+            "current",
+            "command",
+            "message"
+          ],
+          "properties": {
+            "installed": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The skill's version; null when it has none."
+            },
+            "current": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string",
+              "description": "`sideby update`, which updates the skill with sideby: run it after the user agrees; it shows the plan and exits 10, then --yes."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "description": "Not the answer to the task: mention it briefly afterwards and offer to update."
+    }
+  },
+  "title": "sideby sessions handoff --json"
+}

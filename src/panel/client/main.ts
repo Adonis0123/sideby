@@ -1147,7 +1147,9 @@ function menuKids(el, items, from) {
               },
             },
             icon(it.icon),
-            h('span', { class: 'menu-label' }, it.label),
+            it.why
+              ? h('span', { class: 'menu-label menu-two' }, it.label, h('small', null, it.why))
+              : h('span', { class: 'menu-label' }, it.label),
             it.hint
               ? h(
                   'code',
@@ -10467,6 +10469,564 @@ function renderRestart() {
     dialogFrame(t('restart.title', { label: restartUi.s.label }), restartUi.s.family, body, foot),
   )
 }
+const sentenceGap = () => (lang === 'zh' ? '' : ' ')
+const HAND_HIDE_KEY = 'sideby.handoffHidden'
+const hd = { s: null, plan: null, err: null, to: '', api: false, busy: false, seq: 0 }
+const handRows = { shown: null, folding: false, busy: new Set(), hidden: savedHandHidden() }
+function savedHandHidden() {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(HAND_HIDE_KEY) || '[]')
+    return Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []
+  } catch {
+    return []
+  }
+}
+const handNow = () =>
+  handoffRows(sp.data?.handoffs || [], sp.data?.sessions || [], handRows.hidden, Date.now())
+const handSig = (o) => [
+  o.id,
+  o.state,
+  o.next || '',
+  o.waits || '',
+  o.toLabel || '',
+  o.reason || '',
+  o.detail || '',
+  handRows.busy.has(o.id),
+]
+function handShape() {
+  const { rows, notices } = handNow()
+  return [Object.keys(rows).map((k) => [k, handSig(rows[k])]), notices.map(handSig)]
+}
+const handHeights = (box) =>
+  new Map([...box.querySelectorAll('.sess-over')].map((x) => [x.dataset.over, x.offsetHeight]))
+function handShown(box, tall) {
+  const now = handHeights(box)
+  handRows.shown = new Set(now.keys())
+  if (!moving()) return
+  for (const x of box.querySelectorAll('.sess-over')) {
+    const was = tall.get(x.dataset.over)
+    const to = now.get(x.dataset.over)
+    if (was && was !== to)
+      x.animate([{ height: was + 'px' }, { height: to + 'px' }], { duration: 160, easing: EASE })
+  }
+}
+/** WHY: a line that goes away folds first, and the page is drawn after that, so no row jumps. */
+function handFolds(box) {
+  if (handRows.folding) return true
+  if (!moving()) return false
+  const { rows, notices } = handNow()
+  const ids = new Set([...Object.values(rows), ...notices].map((o) => o.id))
+  const gone = [...box.querySelectorAll('.sess-over')].filter((x) => !ids.has(x.dataset.over))
+  if (!gone.length) return false
+  handRows.folding = true
+  for (const x of gone) x.classList.add('is-leaving')
+  setTimeout(() => {
+    handRows.folding = false
+    for (const x of gone) x.remove()
+    renderSessionsPage()
+  }, 160)
+  return true
+}
+const handInChat = (s) => Boolean(s.chat) && ['claude', 'agy'].includes(s.family)
+function handItem(s) {
+  const o = handNow().rows[groupRowId(s)]
+  const open = o && ['requested', 'writing', 'starting'].includes(o.state) && o.sessionId === s.sessionId
+  const why = !s.handsOver ? t('over.menuNo', { ai: famTitleOf(s.family) }) : open ? t('over.menuBusy') : ''
+  return {
+    icon: 'swap',
+    label: t(handInChat(s) ? 'over.menuChat' : 'over.menu'),
+    why,
+    disabled: Boolean(why),
+    run: () => openHand(s),
+  }
+}
+async function handPost(s, action, more = undefined) {
+  return api('/api/sessions/handoff', { sessionId: s.sessionId, account: s.account, action, ...more })
+}
+/** WHY: sideby's own sentences are English; the ones a click can run into have words here. */
+const handError = (e) =>
+  e.code === 'changed'
+    ? t('over.changed')
+    : e.code === 'no-pick'
+      ? t('over.why.refused')
+      : ['working', 'waiting-for-answer', 'cannot-tell'].includes(e.code)
+        ? t('over.p.' + e.code)
+        : e.message
+async function handAct(o, s, action, more = undefined) {
+  if (handRows.busy.has(o.id)) return
+  handRows.busy.add(o.id)
+  renderSessionsPage()
+  try {
+    const r = await handPost(s, action, more)
+    if (action === 'cancel' && !r.cancelled) toast(t('over.tooLate'), { key: 'over', duration: 9000 })
+  } catch (e) {
+    toast(handError(e), { kind: 'fail', key: 'over' })
+  }
+  await handRead()
+  handRows.busy.delete(o.id)
+  renderSessionsPage()
+}
+/** WHY: a listing that began before the change would still show the state from before it. */
+async function handRead() {
+  await sp.loading
+  await loadSessions()
+}
+function handHide(o) {
+  handRows.hidden = [...handRows.hidden, o.id].slice(-50)
+  try {
+    sessionStorage.setItem(HAND_HIDE_KEY, JSON.stringify(handRows.hidden))
+  } catch {}
+  renderSessionsPage()
+}
+function handLine(o, s) {
+  const to = o.toLabel || o.to || ''
+  const busy = handRows.busy.has(o.id)
+  const btn = (key, label, run, cls = 'link-btn small') => {
+    const b = h(
+      'button',
+      { class: cls, type: 'button', 'data-key': 'over-' + key + '-' + o.id, disabled: busy },
+      label,
+    )
+    b.addEventListener('click', () => run(b))
+    return b
+  }
+  const open = ['requested', 'writing', 'starting'].includes(o.state) || (o.state === 'done' && !s && !o.next)
+  const why =
+    o.state === 'failed'
+      ? [
+          ['ended-early', 'cannot-start', 'did-not-exit', 'send-message'].includes(o.reason)
+            ? t('over.why.' + o.reason)
+            : o.detail,
+          o.next === 'message' ? t('over.why.again') : '',
+        ]
+          .filter(Boolean)
+          .join(sentenceGap())
+      : o.state === 'refused'
+        ? t('over.why.' + (['session-ended', 'session-changed'].includes(o.reason) ? o.reason : 'refused'))
+        : o.next === 'message'
+          ? t('over.why.next-message')
+          : ''
+  const name = o.state === 'done' && !open ? o.fromLabel || o.from : to
+  const key =
+    o.state === 'writing' && s?.status === 'needs-you'
+      ? 'asks'
+      : o.state === 'requested' && o.waits
+        ? o.waits
+        : open && o.state === 'done'
+          ? 'starting'
+          : o.state
+  const say = t('over.s.' + key, { name })
+  const tone =
+    o.state === 'failed'
+      ? ' note note-fail'
+      : o.state === 'refused'
+        ? ' note note-warn'
+        : o.state === 'cancelled'
+          ? ' note'
+          : ''
+  const body = [
+    open ? h('i', { class: 'over-spin', 'aria-hidden': 'true' }) : null,
+    h(
+      'span',
+      { class: 'over-say', title: o.detail || null },
+      say,
+      why ? [o.state === 'done' ? ' · ' : sentenceGap(), why] : null,
+    ),
+    s && ['requested', 'writing'].includes(o.state)
+      ? btn('cancel', t('btn.cancel'), () => handAct(o, s, 'cancel', { ask: o.id }))
+      : null,
+    s && o.state === 'writing'
+      ? btn('now', t('over.noWait'), () => handAct(o, s, 'request', { now: true, ask: o.id }))
+      : null,
+    o.state === 'failed' && o.command
+      ? btn(
+          'back',
+          t('over.goBack'),
+          (b) => sessCopy(b, o.command, () => toast(t('toast.copied', { text: o.command }))),
+          'btn btn-sm btn-primary',
+        )
+      : null,
+    tone || (!s && !open) ? btn('hide', t('over.hide'), () => handHide(o), 'btn btn-sm') : null,
+  ]
+  const fresh = handRows.shown && !handRows.shown.has(o.id) && moving()
+  return h(
+    'div',
+    { class: 'sess-over' + (s ? '' : ' is-notice') + (fresh ? ' is-new' : ''), 'data-over': o.id },
+    h(
+      'div',
+      { class: 'over-in' },
+      h(
+        'div',
+        {
+          class: 'over-body small' + tone + (s || tone ? '' : ' note'),
+          role: o.state === 'failed' || o.state === 'refused' ? 'alert' : 'status',
+        },
+        !s && o.title ? h('b', { class: 'over-title' }, o.title) : null,
+        body,
+      ),
+    ),
+  )
+}
+function openHand(s) {
+  Object.assign(hd, { s, to: '', api: false, busy: false })
+  setKids(ensureDialog(), [])
+  showDialog('hand')
+  void loadHand()
+}
+async function loadHand() {
+  const seq = ++hd.seq
+  hd.plan = null
+  hd.err = null
+  renderHand()
+  try {
+    const plan = await handPost(hd.s, 'plan')
+    if (seq !== hd.seq) return
+    hd.plan = plan
+    const first = plan.choices.find((c) => c.ok && c.kind !== 'api')
+    hd.to = plan.auto && plan.place !== 'agy-chat' ? 'auto' : plan.auto || first?.ref || ''
+    hd.api = !plan.auto && !first
+  } catch (e) {
+    if (seq !== hd.seq) return
+    hd.err = e
+  }
+  if (dlg.kind !== 'hand' || !dlg.el.open) return
+  renderHand()
+  const at = document.activeElement
+  if (!at || at === document.body || at === dlg.el || at.closest('.dlg-head'))
+    (
+      dlg.el.querySelector('.over-opt input:checked') || dlg.el.querySelector('.dlg-foot .btn-primary')
+    )?.focus({ preventScroll: true })
+}
+const handPicked = () =>
+  hd.plan?.choices.find((c) => c.ok && c.ref === (hd.to === 'auto' ? hd.plan.auto : hd.to))
+async function sendHand() {
+  const c = handPicked()
+  if (!c || hd.busy) return
+  const s = hd.s
+  let over = false
+  const leave = () => {
+    over = true
+    hd.busy = false
+    dlg.busy = false
+    if (dlg.kind === 'hand' && dlg.el.open) dlg.el.close()
+  }
+  hd.busy = true
+  renderHand()
+  // WHY: sideby can wait 20 s for the session to confirm its message, and the row shows the hand-over before that.
+  const early = setTimeout(async () => {
+    await handRead()
+    const o = handNow().rows[groupRowId(s)]
+    if (!over && o?.sessionId === s.sessionId && ['requested', 'writing', 'starting'].includes(o.state))
+      leave()
+  }, 1200)
+  const e = await handPost(s, 'request', {
+    to: hd.to === 'auto' ? 'auto' : c.ref,
+    ...(hd.plan.run ? { run: hd.plan.run } : {}),
+  }).then(
+    () => null,
+    (err) => err,
+  )
+  clearTimeout(early)
+  // WHY: this one is an outcome too, so its row says it.
+  const told = !e || e.code === 'did-not-exit'
+  if (told) await handRead()
+  if (over) {
+    if (!told) toast(handError(e), { kind: 'fail', key: 'over' })
+    return
+  }
+  if (told) return leave()
+  over = true
+  hd.busy = false
+  dlg.busy = false
+  if (dlg.kind !== 'hand') return
+  if (e.code === 'already-asked') return loadHand()
+  hd.err = { message: handError(e) }
+  hd.plan = null
+  renderHand()
+}
+function handOption(value, c) {
+  const auto = value === 'auto'
+  const id = 'over-' + value
+  const full = c.reason === 'full'
+  const back = full && c.resetsAt ? t('over.back', { when: resetWhen(c.resetsAt, Date.now(), lang) }) : ''
+  const sub = auto
+    ? t('over.autoNow', { name: c.label })
+    : full
+      ? back
+      : c.reason
+        ? t('over.reason.' + c.reason)
+        : [famTitleOf(c.family), c.warnings.includes('other-organization') ? t('over.otherOrg') : '']
+            .filter(Boolean)
+            .join(' · ')
+  const input = h('input', {
+    type: 'radio',
+    name: 'over-to',
+    value,
+    'data-key': id,
+    disabled: !c.ok || hd.busy,
+  })
+  input.checked = hd.to === value
+  input.addEventListener('change', () => {
+    hd.to = value
+    renderHand()
+  })
+  const used = full ? 100 : c.usedPercent
+  const left = prefs.quota === 'left'
+  const level = used >= FAIL ? 'fail' : used >= WARN ? 'warn' : 'ok'
+  return h(
+    'label',
+    { class: 'over-opt' + (c.ok ? '' : ' is-off'), 'data-key': 'opt-' + value },
+    input,
+    badge(c.family, 'sm'),
+    h(
+      'span',
+      { class: 'fam-text' },
+      h('span', { class: 'fam-title' }, auto ? t('over.auto') : c.label),
+      sub ? h('span', { class: 'fam-sub' }, sub) : null,
+    ),
+    c.kind === 'api'
+      ? h('span', { class: 'over-room muted small' }, c.ok ? t('over.paid') : null)
+      : used === undefined || (c.reason && !full)
+        ? null
+        : h(
+            'span',
+            { class: 'over-room small lvl-' + level },
+            h(
+              'span',
+              null,
+              full
+                ? t('over.used')
+                : t(left ? 'quota.pctLeft' : 'quota.pctUsed', { n: left ? 100 - used : used }),
+            ),
+            h('span', { class: 'bar' }, h('span', { css: { width: (left ? 100 - used : used) + '%' } })),
+          ),
+  )
+}
+function handNotes(plan, c) {
+  const warn = plan.place === 'agy-chat' && c ? [t('over.warn.conversation', { name: c.label })] : []
+  // ADR-0174: an automatic pick goes by the user's own rules, and still may cost money.
+  for (const w of c?.warnings ?? [])
+    if (hd.to !== 'auto' || w === 'paid')
+      warn.push(
+        w === 'other-organization'
+          ? t(c.organization ? 'over.warn.other-organization' : 'over.warn.other-organization-unnamed', {
+              org: c.organization,
+            })
+          : t('over.warn.' + w),
+      )
+  const say = [
+    plan.place === 'chat' ? t('over.sameChat') : null,
+    plan.place === 'agy-chat' ? t(plan.continues ? 'over.goesOn' : 'over.nextMessage') : null,
+    plan.when === 'turn-end' ? t('over.turnEnd') : null,
+  ].filter(Boolean)
+  const notes = [
+    warn.length
+      ? h(
+          'div',
+          { class: 'note note-warn small over-note', role: 'status' },
+          warn.map((x) => h('p', null, x)),
+        )
+      : null,
+    say.length
+      ? h(
+          'div',
+          { class: 'note small over-note' },
+          say.map((x) => h('p', null, x)),
+        )
+      : null,
+  ]
+  // WHY: kept in view under a long list, so nobody presses the button past a cost or a risk they never saw.
+  return notes.some(Boolean) ? [h('div', { class: 'over-notes', 'data-key': 'over-notes' }, notes)] : []
+}
+function handProblem(p) {
+  const s = hd.s
+  const btn = (label, run) => {
+    const b = h('button', { class: 'btn btn-primary', type: 'button', 'data-key': 'over-go' }, label)
+    b.addEventListener('click', () => run(b))
+    return b
+  }
+  const leave = (run) => () => {
+    dlg.el.close()
+    run()
+  }
+  const copies = (key) =>
+    btn(t(key), (b) => sessCopy(b, p.command, () => toast(t('toast.copied', { text: p.command }))))
+  if (p.code === 'waiting-for-answer' && s.orca)
+    return btn(
+      t('over.act.answer'),
+      leave(() => jumpToOrca(s)),
+    )
+  if (p.code === 'waiting-for-answer' && p.command) return copies('over.act.open')
+  if (['waiting-for-answer', 'all-full', 'working'].includes(p.code))
+    return btn(t('over.again'), () => loadHand())
+  if (p.code === 'no-account') return btn(t('over.act.account'), () => openCreate({ family: s.family }))
+  if (p.code === 'auto-handoff-off')
+    return btn(
+      t('over.act.auto'),
+      leave(() => setPage('handoff')),
+    )
+  if (p.code === 'older-sideby')
+    return s.orca && s.family === 'claude'
+      ? btn(t('spage.restart'), () => openRestart(s))
+      : copies('over.act.restart')
+  if (p.code === 'not-started-by-sideby' || p.code === 'run-ended') return copies('over.act.start')
+  if (p.code === 'chat-setup') return copies('over.act.setup')
+  return null
+}
+function handBody(plan) {
+  const p = plan.problem
+  if (plan.pending)
+    return h(
+      'p',
+      { class: 'note' },
+      t('over.menuBusy') + ' · ' + (plan.pending.toLabel || plan.pending.to || ''),
+    )
+  const out = []
+  if (p) {
+    const key = 'over.p.' + p.code + (p.code === 'no-account' && plan.place !== 'terminal' ? '-chat' : '')
+    const known = Object.hasOwn(MESSAGES.en, key)
+    const first = plan.choices.find((c) => c.ref === p.ref)
+    out.push(
+      h(
+        'p',
+        { class: 'note note-warn', role: 'status' },
+        known ? t(key) : p.detail,
+        p.resetsAt
+          ? sentenceGap() +
+              t('over.firstBack', {
+                name: first?.label || p.ref,
+                when: resetWhen(p.resetsAt, Date.now(), lang),
+              })
+          : null,
+      ),
+    )
+  } else if (plan.place === 'terminal') out.push(h('p', { class: 'muted small' }, t('over.how')))
+  const auto = plan.place !== 'agy-chat' && plan.choices.find((c) => c.ok && c.ref === plan.auto)
+  const api = plan.choices.filter((c) => c.kind === 'api')
+  const list = [auto ? handOption('auto', auto) : null].concat(
+    plan.choices.filter((c) => c.kind !== 'api' || hd.api).map((c) => handOption(c.ref, c)),
+  )
+  if (plan.choices.length)
+    out.push(
+      h(
+        'div',
+        {
+          class: 'over-list',
+          role: 'radiogroup',
+          'aria-label': t('over.list'),
+          'data-key': 'over-list',
+          'data-patch': '',
+        },
+        list,
+      ),
+    )
+  if (api.length && !hd.api)
+    out.push(
+      h(
+        'button',
+        {
+          class: 'link-btn small over-more',
+          type: 'button',
+          'data-key': 'over-api',
+          onclick: () => {
+            hd.api = true
+            renderHand()
+          },
+        },
+        tn('over.showApi', api.length),
+      ),
+    )
+  return p ? out : out.concat(handNotes(plan, handPicked()))
+}
+function renderHand() {
+  if (dlg.kind !== 'hand') return
+  const { s, plan, err } = hd
+  const c = handPicked()
+  const p = plan?.problem
+  const chat = plan && !p ? plan.place !== 'terminal' : handInChat(s)
+  const body = [
+    h(
+      'p',
+      { class: 'over-what', 'data-key': 'over-what' },
+      h('b', null, sessionLabelParts(s).title),
+      ' · ' + s.accountLabel,
+    ),
+  ]
+  if (err) body.push(errorNote(err, null))
+  else if (!plan)
+    body.push(
+      h('p', { class: 'muted small', role: 'status' }, t('over.loading')),
+      h(
+        'div',
+        { class: 'over-list', 'aria-busy': 'true' },
+        [0, 1, 2, 3].map(() =>
+          h(
+            'div',
+            { class: 'over-opt' },
+            h('span', { class: 'sk sk-badge' }),
+            h('span', { class: 'sk sk-title' }),
+          ),
+        ),
+      ),
+    )
+  else body.push(handBody(plan))
+  const close = h(
+    'button',
+    {
+      class: 'btn',
+      type: 'button',
+      'data-key': 'over-close',
+      disabled: hd.busy,
+      onclick: () => dlg.el.close(),
+    },
+    t(plan && !c ? 'btn.close' : 'btn.cancel'),
+  )
+  const go = err
+    ? h(
+        'button',
+        { class: 'btn btn-primary', type: 'button', 'data-key': 'over-again', onclick: loadHand },
+        t('over.again'),
+      )
+    : p
+      ? handProblem(p)
+      : plan?.pending
+        ? null
+        : h(
+            'button',
+            {
+              class: 'btn btn-primary',
+              type: 'button',
+              'data-key': 'over-send',
+              disabled: !c || hd.busy,
+              'aria-busy': hd.busy ? 'true' : null,
+              onclick: sendHand,
+            },
+            hd.busy ? spinner() : null,
+            c ? t(chat ? 'over.goChat' : 'over.go', { name: c.label }) : t('over.pick'),
+          )
+  dlg.busy = hd.busy
+  const was = dlg.el.querySelector('.over-dlg')?.offsetHeight
+  const [head, box, foot] = dialogFrame(t(chat ? 'over.titleChat' : 'over.title'), null, body, [close, go])
+  for (const [x, key] of [
+    [head, 'over-head'],
+    [box, 'over-box'],
+    [foot, 'over-foot'],
+  ]) {
+    x.setAttribute('data-key', key)
+    x.setAttribute('data-patch', '')
+  }
+  box.classList.add('over-dlg')
+  patch(dlg.el, [head, box, foot])
+  const now = dlg.el.querySelector('.over-dlg')
+  if (was && now && was !== now.offsetHeight && moving())
+    now.animate(
+      [
+        { height: was + 'px', overflow: 'hidden' },
+        { height: now.offsetHeight + 'px', overflow: 'hidden' },
+      ],
+      { duration: 160, easing: EASE },
+    )
+}
 function runChip(s) {
   const run = s.run
   if (!run?.title || BOOT.readOnly) return null
@@ -10578,6 +11138,8 @@ function sessionRow(s) {
             },
         BOOT.readOnly ? null : { icon: 'send', label: t('spage.send'), run: () => openSend(s) },
         '-',
+        BOOT.readOnly ? null : handItem(s),
+        BOOT.readOnly ? null : '-',
         {
           icon: 'copy',
           label: t('spage.copyId'),
@@ -10623,6 +11185,7 @@ function sessionRow(s) {
   const chip = messageChip(msg?.status, msg?.needsApproval)
   const cwd = shortCwd(s.cwd)
   const said = sessionSaid(s)
+  const over = handNow().rows[groupRowId(s)]
   return withMenu(
     h(
       'div',
@@ -10682,6 +11245,7 @@ function sessionRow(s) {
         ),
       ),
       h('div', { class: 'sess-actions' }, copyBtn, askBtn, sendBtn, more),
+      over ? handLine(over, s) : null,
     ),
     liveMenu,
   )
@@ -10917,6 +11481,7 @@ function renderSessionsPage() {
     groups.map((g) => [g.key, groupWords(g, lang), prefs.collapsed['live:' + g.key] === true]),
     sessNext()?.sessionId || '',
     inboundShape(),
+    handShape(),
   ])
   if (shape === sp.drawn) {
     sp.pending = false
@@ -10928,6 +11493,7 @@ function renderSessionsPage() {
     sp.pending = true
     return
   }
+  if (handFolds(box)) return
   sp.pending = false
   sp.drawn = shape
   const kids = [
@@ -11000,6 +11566,7 @@ function renderSessionsPage() {
           : null,
       ),
     )
+  for (const o of handNow().notices) kids.push(handLine(o, null))
   for (const g of groups) kids.push(liveGroup(g))
   if (d)
     for (const problem of d.problems)
@@ -11017,7 +11584,9 @@ function renderSessionsPage() {
         : null,
     ),
   )
+  const tall = handHeights(box)
   swapKids(box, kids)
+  handShown(box, tall)
   renderOrcaCard()
   revealSession()
 }

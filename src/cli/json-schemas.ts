@@ -2576,6 +2576,101 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
     },
     { title: 'sideby sessions --json' },
   ),
+  'sessions-handoff': Type.Object(
+    {
+      schemaVersion: Version,
+      sessionId: Str,
+      state: Type.Union(
+        [
+          Type.Literal('planned'),
+          Type.Literal('requested'),
+          Type.Literal('cancelled'),
+          Type.Literal('not-asked'),
+        ],
+        {
+          description:
+            'planned: nothing was done, see choices and problem; requested: the session hands over, see when; cancelled: a request was taken back; not-asked: there was none to take back.',
+        },
+      ),
+      from: Type.Optional(Str),
+      to: Type.Optional(Str),
+      id: Type.Optional(Type.String({ description: 'The id of the request.' })),
+      when: Type.Optional(
+        Type.String({
+          description:
+            'now: the session ends at once; turn-end: when the turn it works on ends; brief: once it has written its Brief; next-turn: after its next turn, since sideby cannot see whether one runs (tell the user to write anything there if it is idle); next-message: an Antigravity Chat that moved and goes on with what the user says next.',
+        }),
+      ),
+      brief: Type.Optional(
+        Type.String({
+          description:
+            'session: it writes the Brief itself; sideby: put together from its records; none: Orca gives the new account the conversation (agy-chat).',
+        }),
+      ),
+      title: Type.Optional(Str),
+      family: Type.Optional(Str),
+      fromLabel: Type.Optional(Str),
+      place: Type.Optional(
+        Type.String({
+          description:
+            'terminal; chat for an Orca Claude Chat, which stays the same Chat; agy-chat for an Orca Antigravity Chat, which changes its account in place.',
+        }),
+      ),
+      auto: Type.Optional(Type.String({ description: 'What the Handoff Rules would pick now.' })),
+      choices: Type.Optional(
+        Type.Array(
+          Type.Object({
+            ref: Str,
+            label: Str,
+            family: Str,
+            kind: Str,
+            ok: Type.Boolean(),
+            reason: Type.Optional(
+              Type.String({
+                description: 'Why it cannot take over: same-login, expired, signed-out, full, not-installed.',
+              }),
+            ),
+            detail: Type.Optional(Str),
+            usedPercent: Type.Optional(Type.Number()),
+            resetsAt: Type.Optional(Str),
+            organization: Type.Optional(Str),
+            warnings: Type.Array(
+              Type.String({
+                description:
+                  'What to tell the user before they pick it: same-ai, other-organization, paid. An AI may pick such an account only where the Handoff Rules allow it.',
+              }),
+            ),
+          }),
+        ),
+      ),
+      problem: Type.Optional(
+        Type.Object({
+          code: Type.String({
+            description:
+              'auto-handoff-off, not-started-by-sideby, run-ended, older-sideby, cannot-hand-over, waiting-for-answer, no-account, all-full; for a Chat also working, chat-setup, orca-chooses, cannot-tell.',
+          }),
+          detail: Str,
+          command: Type.Optional(Str),
+          resetsAt: Type.Optional(Str),
+          ref: Type.Optional(Str),
+        }),
+      ),
+      pending: Type.Optional(
+        Type.Object(
+          { id: Str, at: Str, state: Str, from: Str, to: Type.Optional(Str) },
+          { additionalProperties: true, description: 'A request for this session that is still under way.' },
+        ),
+      ),
+      asks: Type.Optional(
+        Type.Boolean({
+          description:
+            'True: it asks the user something while it writes its Brief, and waits for the answer.',
+        }),
+      ),
+      run: Type.Optional(Type.String({ description: 'The run this plan is about.' })),
+    },
+    { title: 'sideby sessions handoff --json' },
+  ),
   'sessions-restart': Type.Object(
     {
       schemaVersion: Version,

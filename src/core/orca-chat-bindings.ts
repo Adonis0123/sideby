@@ -1,7 +1,7 @@
 // WHY: ADR-0091 & ADR-0096 Orca Chat sticky account bindings. Sharded v2 storage under `<stateDir>/orca-chat/accounts-v2/`
 // avoids legacy 256 KB truncation on rollbacks while pinning `ORCA_AGENT_SESSION_ID` to its originating `agy` account.
 import { createHash } from 'node:crypto'
-import { readdir, stat } from 'node:fs/promises'
+import { readdir, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isAgyAcpLaunch } from '../families/agy/mod.ts'
 import type { Account, Env } from '../types.ts'
@@ -505,6 +505,84 @@ export async function rebindOrcaChat(
     }
   } catch (err) {
     return { ok: false, reason: (err as Error).message }
+  }
+}
+
+/** ADR-0174: the binding of a Chat as it was before a move, to put back exactly; both undefined when it had none. */
+export interface OrcaChatBindingWas {
+  shard?: OrcaChatBindingV2
+  legacy?: OrcaChatBinding
+}
+
+const ownDirs = async (stateDir: string) => {
+  const v2Dir = await ownedFolder(stateDir, [DIR, V2_DIR], { create: true, private: true })
+  const locksDir = v2Dir && (await ownedFolder(v2Dir, [LOCKS_DIR], { create: true, private: true }))
+  return v2Dir && locksDir ? { v2Dir, locksDir } : null
+}
+
+export async function orcaChatBindingWas(
+  stateDir: string,
+  orcaSessionId: string,
+): Promise<OrcaChatBindingWas> {
+  const id = normalizeOrcaSessionId(orcaSessionId)
+  const dirs = id && (await ownDirs(stateDir))
+  if (!id || !dirs) return {}
+  const shard = await readShardById(dirs.v2Dir, id)
+  const legacy = (await readLegacyStoreFile(join(stateDir, DIR, LEGACY_FILE)))[id]
+  return {
+    ...(shard.status === 'ok' ? { shard: shard.binding } : {}),
+    ...(legacy ? { legacy } : {}),
+  }
+}
+
+/**
+ * ADR-0174: undoes a move to \`moved\` that did not work out. \`changed\`: the user has chosen another Account since,
+ * and that one stays.
+ */
+export async function restoreOrcaChatBinding(
+  stateDir: string,
+  orcaSessionId: string,
+  moved: string,
+  was: OrcaChatBindingWas,
+): Promise<'restored' | 'changed' | 'failed'> {
+  const id = normalizeOrcaSessionId(orcaSessionId)
+  if (!id) return 'failed'
+  try {
+    const dirs = await ownDirs(stateDir)
+    const wait = { timeoutMs: WAIT_MS, pollMs: 25 }
+    const release =
+      dirs && (await takeFileLock(join(dirs.locksDir, `${hashChatId(id)}.lock`), { ...LOCK, wait }))
+    if (!dirs || !release) return 'failed'
+    try {
+      const held = await readShardById(dirs.v2Dir, id)
+      if (held.status === 'unreadable') return 'failed'
+      if (held.status === 'missing' || held.binding.account !== moved) return 'changed'
+      if (was.shard) await writeShard(dirs.v2Dir, was.shard)
+      else {
+        const h = hashChatId(id)
+        await rm(join(dirs.v2Dir, BY_ID_DIR, h.slice(0, 2), `${h}.json`), { force: true })
+      }
+      const dir = join(stateDir, DIR)
+      const legacyLock = await takeFileLock(join(dir, LEGACY_LOCK_FILE), { ...LOCK, wait })
+      if (!legacyLock) return 'failed'
+      try {
+        const file = join(dir, LEGACY_FILE)
+        if ((await lstatOrNull(file))?.isSymbolicLink() === true) return 'failed'
+        const { [id]: _moved, ...rest } = await readLegacyStoreFile(file)
+        const next: LegacyBindingStore = {
+          version: 1,
+          bindings: was.legacy ? { ...rest, [id]: was.legacy } : rest,
+        }
+        await writeFileAtomic(file, `${JSON.stringify(next, null, 2)}\n`, 0o600)
+      } finally {
+        await legacyLock().catch(() => {})
+      }
+      return 'restored'
+    } finally {
+      await release().catch(() => {})
+    }
+  } catch {
+    return 'failed'
   }
 }
 

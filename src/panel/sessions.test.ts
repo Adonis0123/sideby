@@ -4,7 +4,15 @@ import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { asBuiltin, demoFamily, demoPlugin, seedDemoMain } from '../../testing/demo.ts'
-import { withFakeHome } from '../../testing/index.ts'
+import { fakeHost, withFakeHome } from '../../testing/index.ts'
+import {
+  ensureChainDir,
+  FILES,
+  HANDOFF_ENV,
+  type ReadyFile,
+  readJsonFile,
+  writeJsonFile,
+} from '../core/handoff-chain.ts'
 import type { LiveSession, SessionCopyAs } from '../core/live-sessions.ts'
 import { createRuntime } from '../runtime.ts'
 import { createPanelHandler, LIVE_SESSIONS_SOURCE, type PanelSession } from './handler.ts'
@@ -150,6 +158,26 @@ describe('panel sessions endpoint', () => {
         )
         assert.ok(!JSON.stringify(r.body).includes('orca-chat-secret-99'))
 
+        assert.equal('handoffs' in r.body, false)
+        const asked = { id: 'a1-00000001', at: new Date().toISOString(), from: 'demo:work', sessionId: 'abc' }
+        await h.write(
+          '.local/state/sideby/handoff/asks/a1-00000001.json',
+          JSON.stringify({
+            ...asked,
+            state: 'failed',
+            chat: 'orca-chat',
+            brief: `${home}/b.md`,
+            detail: `see ${home}/b.md`,
+          }),
+        )
+        assert.deepEqual((await request(port, '/api/sessions', good)).body.handoffs, [
+          { ...asked, state: 'failed', fromLabel: 'demo:work', detail: 'see ~/b.md' },
+        ])
+        for (const action of ['request', 'cancel', undefined]) {
+          const body = { sessionId: 'abc', account: 'demo:work', to: 'demo:main', action }
+          assert.equal((await request(port, '/api/sessions/handoff', good, 'POST', body)).status, 403)
+        }
+
         assert.equal((await request(port, '/api/sessions', { origin: good.origin })).status, 403)
         const stale = await request(port, '/api/sessions', { ...good, 'x-sideby-token': 'nope' })
         assert.equal(stale.status, 403)
@@ -265,6 +293,85 @@ describe('panel sessions endpoint', () => {
         assert.equal(calls.length, 1)
       } finally {
         await close(rw.server)
+      }
+    })
+  })
+
+  it('hands a Session over as the user, only from its own row and only to an Account that can take it (ADR-0174)', async () => {
+    await withFakeHome(async (h) => {
+      await fakeHost(h, 'claude')
+      for (const n of ['001', '002']) await h.write(`.claude-${n}/settings.json`, '{}')
+      await h.write('.config/sideby/config.json', JSON.stringify({ handoff: { auto: true } }))
+      const id = '61230c3d-1111-4111-8111-111111111111'
+      await h.write(
+        '.claude-001/sessions/4101.json',
+        JSON.stringify({
+          pid: 4101,
+          sessionId: id,
+          cwd: '/work/a',
+          status: 'busy',
+          procStart: 'Tue Oct 20 02:14:43 2026',
+        }),
+      )
+      const dir = h.path('.local/state/sideby/handoffs/c1')
+      await ensureChainDir(dir)
+      await writeJsonFile(join(dir, FILES.plan), { runId: 'r1', brief: join(dir, 'b.md'), acceptsAsk: true })
+      const env: Record<string, string> = {
+        [HANDOFF_ENV.run]: 'r1',
+        [HANDOFF_ENV.dir]: dir,
+        CLAUDE_CONFIG_DIR: h.path('.claude-001'),
+      }
+      const procs = {
+        processes: async () => [
+          { pid: 4101, ppid: 1, startMs: Date.UTC(2026, 9, 20, 2, 14, 43), command: 'claude' },
+        ],
+        envVar: async (_pid: number, name: string) => env[name],
+        openFiles: async () => [],
+      }
+      const list = async () => ({
+        sessions: [session(h.home, { account: 'claude:001', family: 'claude', sessionId: id })],
+        problems: [],
+      })
+      const { server, port, handler } = await serve((p) =>
+        createPanelHandler({
+          runtime: () => createRuntime({ env: { ...h.env, HOME: h.home } }),
+          allowedHosts: [`127.0.0.1:${p}`],
+          ...{ [LIVE_SESSIONS_SOURCE]: { list, copyText: fakeCopy, orca: noOrca, handoff: { procs } } },
+        }),
+      )
+      try {
+        const good = { origin: `http://127.0.0.1:${port}`, 'x-sideby-token': handler.token }
+        const post = (body: object, headers: Record<string, string> = good) =>
+          request(port, '/api/sessions/handoff', headers, 'POST', {
+            sessionId: id,
+            account: 'claude:001',
+            ...body,
+          })
+        const kept = () => readJsonFile<ReadyFile>(join(dir, FILES.request))
+
+        const ask = { action: 'request', to: 'claude:002' }
+        assert.equal((await post(ask, { ...good, origin: 'http://evil.example' })).status, 403)
+        assert.equal((await post(ask, { ...good, 'x-sideby-token': 'nope' })).status, 403)
+        assert.equal((await post({ ...ask, account: 'claude:002' })).status, 404, 'a row that is gone')
+        assert.equal((await post({ action: 'request' })).status, 400)
+        assert.equal((await post({ ...ask, to: 'claude:001' })).body.code, 'no-pick')
+        assert.equal(await kept(), null)
+
+        const plan = (await post({ action: 'plan' })).body
+        assert.equal(plan.when, 'turn-end')
+        const same = (plan.choices as { ref: string; warnings: string[] }[]).find(
+          (c) => c.ref === 'claude:002',
+        )
+        assert.deepEqual(same?.warnings, ['same-ai'])
+
+        assert.equal((await post(ask)).status, 200)
+        assert.deepEqual([(await kept())?.to, (await kept())?.byUser], ['claude:002', true])
+        const pending = (await post({ action: 'plan' })).body.pending as { state: string; toLabel: string }
+        assert.deepEqual([pending.state, pending.toLabel], ['requested', 'claude:002'])
+        assert.equal((await post({ action: 'cancel' })).body.cancelled, true)
+        assert.equal(await kept(), null)
+      } finally {
+        await close(server)
       }
     })
   })

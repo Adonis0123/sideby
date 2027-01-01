@@ -51,6 +51,28 @@ describe('sideby sessions (spec §3.32)', () => {
     await h.write(`.claude-work/projects/-work-repo/${ID_A}.jsonl`, '{}\n')
   }
 
+  it('sessions handoff prints the plan for a script, and says why a session cannot be handed over (ADR-0174)', async () => {
+    await withFakeHome(async (h) => {
+      await claudeSessions(h, true)
+      await fakeMachine(h, [4101, 4102])
+      const before = await snapshot(h.home)
+      const plan = await sideby(h, ['sessions', 'handoff', ID_B, '--json'])
+      assert.equal(plan.code, 1, plan.err)
+      const out = checkSchema('sessions-handoff', plan.out)
+      assert.equal(out.state, 'planned')
+      assert.equal((out.problem as { code: string }).code, 'auto-handoff-off')
+      const asked = await sideby(h, ['sessions', 'handoff', ID_B, '--to', 'claude:main'])
+      assert.equal(asked.code, 1)
+      assert.match(asked.err, /turn on Auto Handoff first/)
+      assert.equal((await sideby(h, ['sessions', 'handoff', ID_B, '--cancel'])).code, 1)
+      assert.equal((await sideby(h, ['sessions', '--to', 'x'])).code, 2)
+      assert.deepEqual(
+        diffSnapshots(before, await snapshot(h.home)).filter((p) => p.includes('handoff')),
+        [],
+      )
+    })
+  })
+
   it('lists running sessions, needing you first (also for an open Pending Decision), with where each was started from and its Run (ADR-0041), in text and --json', async () => {
     await withFakeHome(async (h) => {
       await claudeSessions(h, true)

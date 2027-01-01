@@ -55,6 +55,7 @@ declare function historyWhen(a0: any, a1: any): any
 declare function historyWhenNext(a0: any, a1: any): any
 declare function handoffChangeOf(a0: any, a1: any): any
 declare function handoffHintAccount(a0: any, a1: any, a2: any, a3: any): any
+declare function handoffRows(a0: any, a1: any, a2: any, a3: any): any
 declare function handoffTaskFacts(a0: any, a1: any, a2: any, a3: any, a4?: any): any
 declare function networkDiagnoseTaskFacts(a0: any): any
 declare function networkTaskFacts(a0: any): any
