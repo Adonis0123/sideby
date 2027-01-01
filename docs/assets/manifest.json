@@ -23,7 +23,7 @@
         "scripts/shoot-panel.ts"
       ],
       "retake": "node scripts/shoot-panel.ts",
-      "checked": "db47fd9"
+      "checked": "17de4dcb"
     },
     {
       "id": "demo-gif",
@@ -42,7 +42,7 @@
         "src/panel/page-styles.ts"
       ],
       "retake": "node scripts/record-demo.ts",
-      "checked": "db47fd9"
+      "checked": "17de4dcb"
     },
     {
       "id": "menubar-screenshots",
@@ -64,7 +64,7 @@
         "scripts/shoot-menubar.ts"
       ],
       "retake": "node scripts/shoot-menubar.ts (macOS; the menu bar needs room for one more icon)",
-      "checked": "5a01a9b0"
+      "checked": "17de4dcb"
     },
     {
       "id": "banner",
@@ -86,6 +86,6 @@
   "copy": {
     "files": ["README.md", "README.zh-CN.md"],
     "commits": "^(\\S+ )?feat(\\(|:|!)",
-    "checked": "91bb3913"
+    "checked": "17de4dcb"
   }
 }
