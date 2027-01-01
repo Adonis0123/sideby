@@ -6360,6 +6360,8 @@ function fromMarkdown(value, encoding, options) {
 }
 function compiler(options) {
   const config = {
+    afterExit: [],
+    beforeEnter: [],
     transforms: [],
     canContainEols: ["emphasis", "fragment", "heading", "paragraph", "strong"],
     enter: {
@@ -6463,7 +6465,8 @@ function compiler(options) {
   function compile(events) {
     let tree = {
       type: "root",
-      children: []
+      children: [],
+      position: void 0
     };
     const context = {
       stack: [tree],
@@ -6476,24 +6479,40 @@ function compiler(options) {
       data
     };
     const listStack = [];
+    const prepared = [];
     let index2 = -1;
     while (++index2 < events.length) {
+      prepared.push(events[index2]);
       if (events[index2][1].type === "listOrdered" || events[index2][1].type === "listUnordered") {
         if (events[index2][0] === "enter") {
-          listStack.push(index2);
+          listStack.push(prepared.length - 1);
         } else {
           const tail = listStack.pop();
-          index2 = prepareList(events, tail, index2);
+          prepareList(prepared, tail);
         }
       }
     }
+    events = prepared;
     index2 = -1;
     while (++index2 < events.length) {
       const handler = config[events[index2][0]];
-      if (own2.call(handler, events[index2][1].type)) {
-        handler[events[index2][1].type].call(Object.assign({
+      if (events[index2][0] === "enter" && config.beforeEnter.length > 0) {
+        callListeners(config.beforeEnter, {
+          ...context,
           sliceSerialize: events[index2][2].sliceSerialize
-        }, context), events[index2][1]);
+        }, events[index2][1]);
+      }
+      if (own2.call(handler, events[index2][1].type)) {
+        handler[events[index2][1].type].call({
+          ...context,
+          sliceSerialize: events[index2][2].sliceSerialize
+        }, events[index2][1]);
+      }
+      if (events[index2][0] === "exit" && config.afterExit.length > 0) {
+        callListeners(config.afterExit, {
+          ...context,
+          sliceSerialize: events[index2][2].sliceSerialize
+        }, events[index2][1]);
       }
     }
     if (context.tokenStack.length > 0) {
@@ -6519,7 +6538,14 @@ function compiler(options) {
     }
     return tree;
   }
-  function prepareList(events, start, length) {
+  function callListeners(listeners, context, token) {
+    let index2 = -1;
+    while (++index2 < listeners.length) {
+      listeners[index2].call(context, token);
+    }
+  }
+  function prepareList(events, start) {
+    const end = events.length - 1;
     let index2 = start - 1;
     let containerBalance = -1;
     let listSpread = false;
@@ -6527,7 +6553,8 @@ function compiler(options) {
     let lineIndex;
     let firstBlankLineIndex;
     let atMarker;
-    while (++index2 <= length) {
+    const insertions = [];
+    while (++index2 <= end) {
       const event = events[index2];
       switch (event[1].type) {
         case "listUnordered":
@@ -6584,9 +6611,10 @@ function compiler(options) {
             listItem2._spread = true;
           }
           listItem2.end = Object.assign({}, lineIndex ? events[lineIndex][1].start : event[1].end);
-          events.splice(lineIndex || index2, 0, ["exit", listItem2, event[2]]);
-          index2++;
-          length++;
+          insertions.push({
+            at: lineIndex || index2,
+            event: ["exit", listItem2, event[2]]
+          });
         }
         if (event[1].type === "listItemPrefix") {
           const item = {
@@ -6597,16 +6625,25 @@ function compiler(options) {
             end: void 0
           };
           listItem2 = item;
-          events.splice(index2, 0, ["enter", item, event[2]]);
-          index2++;
-          length++;
+          insertions.push({
+            at: index2,
+            event: ["enter", item, event[2]]
+          });
           firstBlankLineIndex = void 0;
           atMarker = true;
         }
       }
     }
+    const listEvents = events.splice(start);
+    let insertion = 0;
+    index2 = -1;
+    while (++index2 < listEvents.length) {
+      while (insertion < insertions.length && insertions[insertion].at === start + index2) {
+        events.push(insertions[insertion++].event);
+      }
+      events.push(listEvents[index2]);
+    }
     events[start][1]._spread = listSpread;
-    return length;
   }
   function opener(create, and) {
     return open;
@@ -6648,7 +6685,8 @@ function compiler(options) {
         start: token.start,
         end: token.end
       }) + "): it’s not open");
-    } else if (open[0].type !== token.type) {
+    }
+    if (open[0].type !== token.type) {
       if (onExitError) {
         onExitError.call(this, token, open[0]);
       } else {
@@ -6884,7 +6922,8 @@ function compiler(options) {
   function blockQuote2() {
     return {
       type: "blockquote",
-      children: []
+      children: [],
+      position: void 0
     };
   }
   function codeFlow() {
@@ -6892,13 +6931,15 @@ function compiler(options) {
       type: "code",
       lang: null,
       meta: null,
-      value: ""
+      value: "",
+      position: void 0
     };
   }
   function codeText2() {
     return {
       type: "inlineCode",
-      value: ""
+      value: "",
+      position: void 0
     };
   }
   function definition2() {
@@ -6907,13 +6948,15 @@ function compiler(options) {
       identifier: "",
       label: null,
       title: null,
-      url: ""
+      url: "",
+      position: void 0
     };
   }
   function emphasis() {
     return {
       type: "emphasis",
-      children: []
+      children: [],
+      position: void 0
     };
   }
   function heading() {
@@ -6921,18 +6964,21 @@ function compiler(options) {
       type: "heading",
       // @ts-expect-error `depth` will be set later.
       depth: 0,
-      children: []
+      children: [],
+      position: void 0
     };
   }
   function hardBreak() {
     return {
-      type: "break"
+      type: "break",
+      position: void 0
     };
   }
   function html() {
     return {
       type: "html",
-      value: ""
+      value: "",
+      position: void 0
     };
   }
   function image() {
@@ -6940,7 +6986,8 @@ function compiler(options) {
       type: "image",
       title: null,
       url: "",
-      alt: null
+      alt: null,
+      position: void 0
     };
   }
   function link() {
@@ -6948,7 +6995,8 @@ function compiler(options) {
       type: "link",
       title: null,
       url: "",
-      children: []
+      children: [],
+      position: void 0
     };
   }
   function list2(token) {
@@ -6957,7 +7005,8 @@ function compiler(options) {
       ordered: token.type === "listOrdered",
       start: null,
       spread: token._spread,
-      children: []
+      children: [],
+      position: void 0
     };
   }
   function listItem(token) {
@@ -6965,30 +7014,35 @@ function compiler(options) {
       type: "listItem",
       spread: token._spread,
       checked: null,
-      children: []
+      children: [],
+      position: void 0
     };
   }
   function paragraph() {
     return {
       type: "paragraph",
-      children: []
+      children: [],
+      position: void 0
     };
   }
   function strong() {
     return {
       type: "strong",
-      children: []
+      children: [],
+      position: void 0
     };
   }
   function text4() {
     return {
       type: "text",
-      value: ""
+      value: "",
+      position: void 0
     };
   }
   function thematicBreak2() {
     return {
-      type: "thematicBreak"
+      type: "thematicBreak",
+      position: void 0
     };
   }
 }
@@ -7029,6 +7083,14 @@ function extension(combined, extension2) {
           }
           break;
         }
+        case "afterExit":
+        case "beforeEnter": {
+          const right = extension2[key];
+          if (right) {
+            combined[key].push(right);
+          }
+          break;
+        }
         case "enter":
         case "exit": {
           const right = extension2[key];
@@ -7050,12 +7112,11 @@ function defaultOnError(left, right) {
       start: right.start,
       end: right.end
     }) + ") is open");
-  } else {
-    throw new Error("Cannot close document, a token (`" + right.type + "`, " + stringifyPosition({
-      start: right.start,
-      end: right.end
-    }) + ") is still open");
   }
+  throw new Error("Cannot close document, a token (`" + right.type + "`, " + stringifyPosition({
+    start: right.start,
+    end: right.end
+  }) + ") is still open");
 }
 
 // node_modules/ccount/index.js
@@ -8624,26 +8685,6 @@ function regexCheck2(regex) {
   }
 }
 
-// node_modules/micromark-extension-cjk-friendly-util/dist/categoryUtil.js
-function isUnicodeWhitespace(category) {
-  return Boolean(category & constants.characterGroupWhitespace);
-}
-function isNonCjkPunctuation(category) {
-  return (category & constantsEx.cjkPunctuation) === constants.characterGroupPunctuation;
-}
-function isCjk(category) {
-  return Boolean(category & constantsEx.cjk);
-}
-function isCjkOrIvs(category) {
-  return Boolean(category & constantsEx.cjkOrIvs);
-}
-function isNonEmojiGeneralUseVS(category) {
-  return category === constantsEx.nonEmojiGeneralUseVS;
-}
-function isSpaceOrPunctuation(category) {
-  return Boolean(category & constantsEx.spaceOrPunctuation);
-}
-
 // node_modules/micromark-extension-cjk-friendly-util/dist/classifyCharacter.js
 var constantsEx;
 (function(_constantsEx) {
@@ -8666,7 +8707,6 @@ function classifyCharacter2(code2) {
         return constantsEx.ivs;
       case true:
         value |= constantsEx.cjk;
-        break;
     }
   }
   if (unicodePunctuation2(code2)) value |= constants.characterGroupPunctuation;
@@ -8680,6 +8720,26 @@ function classifyPrecedingCharacter(before, get2Previous, previous3) {
 }
 function stripIvs(twoBefore) {
   return twoBefore & ~constantsEx.ivs;
+}
+
+// node_modules/micromark-extension-cjk-friendly-util/dist/categoryUtil.js
+function isUnicodeWhitespace(category) {
+  return Boolean(category & constants.characterGroupWhitespace);
+}
+function isNonCjkPunctuation(category) {
+  return (category & constantsEx.cjkPunctuation) === constants.characterGroupPunctuation;
+}
+function isCjk(category) {
+  return Boolean(category & constantsEx.cjk);
+}
+function isCjkOrIvs(category) {
+  return Boolean(category & constantsEx.cjkOrIvs);
+}
+function isNonEmojiGeneralUseVS(category) {
+  return category === constantsEx.nonEmojiGeneralUseVS;
+}
+function isSpaceOrPunctuation(category) {
+  return Boolean(category & constantsEx.spaceOrPunctuation);
 }
 
 // node_modules/micromark-extension-cjk-friendly-util/dist/codeUtil.js
@@ -8722,6 +8782,9 @@ function tryGetCodeTwoBefore(previousCode, nowPoint, sliceSerialize) {
   return twoPreviousLast;
 }
 var TwoPreviousCode = class {
+  previousCode;
+  nowPoint;
+  sliceSerialize;
   cachedValue = void 0;
   /**
   * @see {@link tryGetCodeTwoBefore}
@@ -8779,8 +8842,12 @@ function resolveAllAttention2(events, context) {
   while (++index2 < events.length) if (events[index2][0] === "enter" && events[index2][1].type === "attentionSequence" && events[index2][1]._close) {
     open = index2;
     while (open--) if (events[open][0] === "exit" && events[open][1].type === "attentionSequence" && events[open][1]._open && context.sliceSerialize(events[open][1]).charCodeAt(0) === context.sliceSerialize(events[index2][1]).charCodeAt(0)) {
-      if ((events[open][1]._close || events[index2][1]._open) && (events[index2][1].end.offset - events[index2][1].start.offset) % 3 && !((events[open][1].end.offset - events[open][1].start.offset + events[index2][1].end.offset - events[index2][1].start.offset) % 3)) continue;
-      use = events[open][1].end.offset - events[open][1].start.offset > 1 && events[index2][1].end.offset - events[index2][1].start.offset > 1 ? 2 : 1;
+      const opener = events[open][1];
+      const closer = events[index2][1];
+      ok(opener._size !== void 0, "expected an opening run size");
+      ok(closer._size !== void 0, "expected a closing run size");
+      if ((opener._close || closer._open) && closer._size % 3 && (opener._size + closer._size) % 3 === 0) continue;
+      use = opener.end.offset - opener.start.offset > 1 && closer.end.offset - closer.start.offset > 1 ? 2 : 1;
       const start = { ...events[open][1].end };
       const end = { ...events[index2][1].start };
       movePoint2(start, -use);
@@ -8905,6 +8972,7 @@ function tokenizeAttention2(effects, ok$1) {
       return inside;
     }
     const token = effects.exit("attentionSequence");
+    token._size = token.end.offset - token.start.offset;
     const next = isCodeHighSurrogate(code2) ? tryGetGenuineNextCode(code2, now(), sliceSerialize) : code2;
     const after = classifyCharacter2(next);
     ok(attentionMarkers2, "expected `attentionMarkers` to be populated");
@@ -10229,741 +10297,38 @@ function spaceThenNonSpace(effects, ok3, nok) {
 }
 
 // node_modules/remend/dist/index.js
-var ee = Object.defineProperty;
-var te = Object.defineProperties;
-var re = Object.getOwnPropertyDescriptors;
-var un = Object.getOwnPropertySymbols;
-var ie = Object.prototype.hasOwnProperty;
-var oe = Object.prototype.propertyIsEnumerable;
-var dn = (n, e, t) => e in n ? ee(n, e, { enumerable: true, configurable: true, writable: true, value: t }) : n[e] = t;
-var E = (n, e) => {
-  for (var t in e || (e = {})) ie.call(e, t) && dn(n, t, e[t]);
-  if (un) for (var t of un(e)) oe.call(e, t) && dn(n, t, e[t]);
-  return n;
-};
-var A = (n, e) => te(n, re(e));
-var f = { PROSE: 0, FENCE_MARKER: 1, FENCE_INFO: 2, FENCE_BODY: 3, CODE_SPAN: 4, CODE_SPAN_OPEN: 5 };
-var se = /^(`{3,}|~{3,})(.*)$/;
-var le = (n) => n !== void 0 && n >= "0" && n <= "9";
-var ae = (n, e) => {
-  let t = e;
-  if (n[t] === "-" || n[t] === "*" || n[t] === "+") t += 1;
-  else {
-    for (; le(n[t]) && t - e < 9; ) t += 1;
-    if (t === e || n[t] !== "." && n[t] !== ")") return -1;
-    t += 1;
-  }
-  return n[t] === " " ? t + 1 : -1;
-};
-var $ = (n, e, t) => {
-  let r = 0, i = e, o = false, s = e;
-  for (; ; ) {
-    for (; s < t && n[s] === " "; ) s += 1;
-    if (n[s] === ">") {
-      r += 1, s += n[s + 1] === " " ? 2 : 1, i = s, o = false;
-      continue;
-    }
-    let l = s < t ? ae(n, s) : -1;
-    if (l === -1) return { contentStart: s, listIndent: o ? s - i : 0, quoteDepth: r };
-    s = l, o = true;
-  }
-};
-var ce = (n, e, t, r) => {
-  let i = e;
-  for (let o = 0; o < r; o += 1) {
-    for (; i < t && n[i] === " "; ) i += 1;
-    if (n[i] !== ">") return -1;
-    i += 1, n[i] === " " && (i += 1);
-  }
-  return i;
-};
-var ue = (n, e, t, r, i) => {
-  let o = e + r;
-  n.fill(f.FENCE_MARKER, o, o + i), n.fill(f.FENCE_INFO, o + i, Math.min(t + 1, n.length));
-};
-var de = (n, e, t, r) => {
-  let i = e;
-  for (; i < t && n[i] === " "; ) i += 1;
-  let o = 0;
-  for (; i < t && n[i] === r.char; ) i += 1, o += 1;
-  if (o < r.length) return false;
-  for (; i < t; ) {
-    if (n[i] !== " " && n[i] !== "	" && n[i] !== "\r") return false;
-    i += 1;
-  }
-  return true;
-};
-var fe = (n, e, t, r) => {
-  let i = r > t && n[r - 1] === "\r" ? r - 1 : r, o = $(n, t, i), s = n.slice(o.contentStart, i).match(se);
-  if (!s) return null;
-  let [, l, a] = s, c = l[0];
-  return c === "`" && a.includes("`") ? null : (ue(e, t, r, o.contentStart - t, l.length), { char: c, length: l.length, listIndent: o.listIndent, quoteDepth: o.quoteDepth });
-};
-var me = (n, e, t, r) => {
-  let i = ce(n, e, t, r.quoteDepth);
-  if (i === -1 || r.listIndent === 0) return i;
-  let o = i;
-  for (; o < t && n[o] === " "; ) o += 1;
-  return o === t || n[o] === "\r" && o + 1 === t || o - i >= r.listIndent ? i : -1;
-};
-var he = (n, e) => {
-  let t = n.length, r = null, i = 0;
-  for (; i < t; ) {
-    let o = n.indexOf(`
-`, i);
-    o === -1 && (o = t);
-    let s = r ? me(n, i, o, r) : -1;
-    r && s === -1 && (r = null), r ? de(n, s, o, r) ? (e.fill(f.FENCE_MARKER, i, o), r = null) : e.fill(f.FENCE_BODY, i, Math.min(o + 1, t)) : r = fe(n, e, i, o), i = o + 1;
-  }
-  return r;
-};
-var fn = (n, e) => {
-  let t = e + 1;
-  for (; t < n.length && n[t] === "`"; ) t += 1;
-  return t;
-};
-var ge = (n, e) => {
-  let t = e + 1;
-  for (; t < n.length && (n[t] === " " || n[t] === "	" || n[t] === "\r"); ) t += 1;
-  return t < n.length && n[t] === `
-`;
-};
-var pe = (n, e, t) => {
-  let r = t;
-  for (; ; ) {
-    let i = n.indexOf("`", r);
-    if (i === -1) return -1;
-    let o = i > r && e[i - 1] === f.PROSE && I(n, i);
-    if (e[i] === f.PROSE && !o) return i;
-    r = i + 1;
-  }
-};
-var be = (n, e) => {
-  let t = n.length, r = -1, i = 0, o = 0;
-  for (; o < t; ) {
-    if (r < 0) {
-      if (o = pe(n, e, o), o === -1) break;
-      let l = fn(n, o);
-      r = o, i = l - o, o = l;
-      continue;
-    }
-    if (e[o] !== f.PROSE) {
-      e.fill(f.CODE_SPAN_OPEN, r, o), r = -1, o += 1;
-      continue;
-    }
-    if (n[o] === `
-` && ge(n, o)) {
-      r = -1, o += 1;
-      continue;
-    }
-    if (n[o] !== "`") {
-      o += 1;
-      continue;
-    }
-    let s = fn(n, o);
-    s - o === i && (e.fill(f.CODE_SPAN, r, s), r = -1), o = s;
-  }
-  return r >= 0 ? (e.fill(f.CODE_SPAN_OPEN, r, t), { start: r, runLength: i }) : null;
-};
-var ke = (n) => {
-  let e = new Uint8Array(n.length), t = he(n, e), r = be(n, e);
-  return { text: n, regions: e, openFence: t, openSpan: r, mathMask: null, mathMaskWithoutDollar: null, linkUrlMask: null, htmlTagMask: null, autolinkMask: null };
-};
-var Y = null;
-var W = null;
-var h = (n) => {
-  if (W !== null && n === Y) return W;
-  let e = ke(n);
-  return Y = n, W = e, e;
-};
-var hn = () => {
-  Y = null, W = null;
-};
-var gn = (n, e) => e >= n.regions.length ? n.openFence !== null || n.openSpan !== null : e < 0 ? false : n.regions[e] !== f.PROSE;
-var L = (n, e) => {
-  if (e >= n.regions.length) return n.openFence !== null;
-  if (e < 0) return false;
-  let t = n.regions[e];
-  return t === f.FENCE_MARKER || t === f.FENCE_INFO || t === f.FENCE_BODY;
-};
-var w = (n, e) => n.regions[e] === f.CODE_SPAN;
+var oe = Object.defineProperty;
+var le = Object.defineProperties;
+var ae = Object.getOwnPropertyDescriptors;
+var fn = Object.getOwnPropertySymbols;
+var ce = Object.prototype.hasOwnProperty;
+var ue = Object.prototype.propertyIsEnumerable;
+var mn = (n, e, t) => e in n ? oe(n, e, { enumerable: true, configurable: true, writable: true, value: t }) : n[e] = t;
 var I = (n, e) => {
-  let t = 0;
-  for (let r = e - 1; r >= 0 && n[r] === "\\"; r -= 1) t += 1;
-  return t % 2 === 1;
-};
-var pn = (n, e) => {
-  let t = h(n), r = e + e, i = 0;
-  for (let o = n.indexOf(r); o !== -1; o = n.indexOf(r, o)) {
-    t.regions[o] === f.PROSE && true ? (i += 1, o += 2) : o += 1;
-  }
-  return i;
-};
-var K = new Uint8Array(0);
-var Ee = (n) => n === "inlineLatex" || n === "blockLatex";
-var Ae = (n, e) => e === "[" && n === "none" ? "blockLatex" : e === "]" && n === "blockLatex" ? "none" : e === "(" && n === "none" ? "inlineLatex" : e === ")" && n === "inlineLatex" ? "none" : null;
-var Ie = (n, e) => e ? n === "blockDollar" ? "none" : "blockDollar" : n === "blockDollar" ? n : n === "inlineDollar" ? "none" : "inlineDollar";
-var Me = (n) => n.includes("$") || n.includes("\\(") || n.includes("\\[");
-var Oe = (n, e, t, r) => {
-  let i = n[e + 1];
-  if (n[e] === "\\") {
-    if (i === "$") return { context: t, length: 2 };
-    let o = Ae(t, i);
-    return o === null ? null : { context: o, length: 2 };
-  }
-  if (n[e] === "$" && !Ee(t)) {
-    let o = i === "$";
-    return o || r ? { context: Ie(t, o), length: o ? 2 : 1 } : null;
-  }
-  return null;
-};
-var Se = (n, e) => {
-  let { text: t, regions: r } = n, i = t.length, o = new Uint8Array(i), s = "none", l = 0;
-  for (; l < i; ) {
-    o[l] = s === "none" ? 0 : 1;
-    let a = r[l] === f.PROSE ? Oe(t, l, s, e) : null;
-    if (a === null) {
-      l += 1;
-      continue;
-    }
-    s = a.context, a.length === 2 && (o[l + 1] = s === "none" ? 0 : 1), l += a.length;
-  }
-  return o;
-};
-var C = (n, e, t = true) => {
-  if (e < 0 || e >= n.text.length) return false;
-  let r = t ? "mathMask" : "mathMaskWithoutDollar", i = n[r];
-  return i === null && (i = Me(n.text) ? Se(n, t) : K, n[r] = i), i[e] === 1;
-};
-var Re = (n, e, t, r) => {
-  let { text: i, regions: o } = n, s = new Uint8Array(t - e), l = 0;
-  for (let c = t - 1; c >= e; c -= 1) i[c] === ")" && o[c] === f.PROSE && (l = 1), s[c - e] = l;
-  let a = false;
-  for (let c = e; c < t; c += 1) a && s[c - e] === 1 && (r[c] = 1), o[c] === f.PROSE && (i[c] === ")" ? a = false : i[c] === "(" && (a = c > 0 && i[c - 1] === "]"));
-};
-var Ce = (n) => {
-  let { text: e } = n, t = e.length, r = new Uint8Array(t), i = 0;
-  for (; i < t; ) {
-    let o = e.indexOf(`
-`, i);
-    o === -1 && (o = t), Re(n, i, o, r), i = o + 1;
-  }
-  return r;
-};
-var H = (n, e) => e < 0 || e >= n.text.length ? false : (n.linkUrlMask === null && (n.linkUrlMask = n.text.includes("](") ? Ce(n) : K), n.linkUrlMask[e] === 1);
-var Te = (n) => {
-  let { text: e, regions: t } = n, r = e.length, i = new Uint8Array(r), o = false;
-  for (let s = 0; s < r; s += 1) {
-    if (e[s] === `
-`) {
-      o = false;
-      continue;
-    }
-    if (i[s] = o ? 1 : 0, t[s] === f.PROSE) {
-      if (e[s] === ">") o = false;
-      else if (e[s] === "<") {
-        let l = e[s + 1];
-        o = l !== void 0 && (l >= "a" && l <= "z" || l >= "A" && l <= "Z" || l === "/");
-      }
-    }
-  }
-  return i;
-};
-var B = (n, e) => e < 0 || e >= n.text.length ? false : (n.htmlTagMask === null && (n.htmlTagMask = n.text.includes("<") ? Te(n) : K), n.htmlTagMask[e] === 1);
-var Pe = /https?:\/\/|www\./gi;
-var Le = /:\/\/|www\./i;
-var mn = /[\s<]|\][([]/g;
-var De = `!"')*,.:;?_~]`;
-var ye = ` 	
-\r(*_[]~`;
-var bn = /[\s\p{P}\p{S}]/u;
-var Q = (n) => n !== void 0 && (n >= "a" && n <= "z" || n >= "A" && n <= "Z");
-var _e = (n) => Q(n) || n >= "0" && n <= "9" || n === "-" || n === "." || n === "_" || !bn.test(n);
-var Ne = (n, e, t) => {
-  let r = n[e - 1], i = n[e + t.length];
-  if (i === void 0) return false;
-  if (t.length !== 4) return !Q(r) && i > " " && i !== "" && !bn.test(i);
-  if (r === void 0 || ye.includes(r)) return true;
-  let o = e;
-  for (; o > 0 && (n[o - 1] === ">" || n[o - 1] === " "); ) o -= 1;
-  return r === ">" && (o === 0 || n[o - 1] === `
-`);
-};
-var we = (n, e, t) => {
-  let r = t;
-  for (; r > e; ) {
-    if (n[r - 1] === ";") {
-      let i = r - 2;
-      for (; i >= e && Q(n[i]); ) i -= 1;
-      if (i < r - 2 && i >= e && n[i] === "&") {
-        r = i;
-        continue;
-      }
-    }
-    if (!De.includes(n[r - 1])) break;
-    r -= 1;
-  }
-  return r;
-};
-var He = (n, e, t) => {
-  var s, l;
-  let r = e;
-  for (; r < n.length && _e(n[r]); ) r += 1;
-  r > t.end && (mn.lastIndex = r, t.end = (l = (s = mn.exec(n)) == null ? void 0 : s.index) != null ? l : n.length, t.trimmedEnd = we(n, e, t.end));
-  let i = Math.max(e, t.trimmedEnd), o = 0;
-  for (let a = Math.min(r, i) - 1; a >= e; a -= 1) {
-    if (n[a] === "_") return { end: -1, skipTo: a + 1 };
-    if (n[a] === "." && ++o === 2) break;
-  }
-  return { end: i, skipTo: i };
-};
-var $e = (n) => {
-  let { text: e, regions: t } = n, r = new Uint8Array(e.length), i = Pe, o = { end: -1, trimmedEnd: -1 };
-  i.lastIndex = 0;
-  for (let s = i.exec(e); s !== null; ) {
-    let l = s.index, a = s[0];
-    if ((t[l] === f.PROSE || t[l] === f.CODE_SPAN_OPEN) && Ne(e, l, a) && !B(n, l) && !H(n, l)) {
-      let u = a.length === 4 ? l : l + a.length, { end: d, skipTo: g } = He(e, u, o);
-      d !== -1 && r.fill(1, l, d), i.lastIndex = Math.max(i.lastIndex, g);
-    }
-    s = i.exec(e);
-  }
-  return r;
-};
-var kn = (n, e) => e < 0 || e >= n.text.length ? false : (n.autolinkMask === null && (n.autolinkMask = Le.test(n.text) ? $e(n) : K), n.autolinkMask[e] === 1);
-var M = (n, e) => gn(h(n), e);
-var Be = /^(\s*(?:[-*+]|\d+[.)]) +)>(=?\s*[$]?\d)/gm;
-var En = (n) => !n || typeof n != "string" || !n.includes(">") ? n : n.replace(Be, (e, t, r, i) => M(n, i) ? e : `${t}\\>${r}`);
-var An = /^#{1,6}(?:[ \t]|$)/;
-var In = /^(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/;
-var Ue = /^(?:=+|-+)[ \t]*$/;
-var Fe = /^(?:[*+-]|\d{1,9}[.)])$/;
-var xe = /^-{1,2}\u200B$/;
-var Mn = (n) => n.listIndent > 0 || n.quoteDepth > 0 ? "contained" : "top";
-var We = (n, e, t, r) => Fe.test(n) && (e === "none" || e === "contained" && t.quoteDepth === 0 && t.contentStart === r);
-var y = (n) => {
-  let { text: e } = n, t = 0, r = 0, i = false, o = "none";
-  for (let s = 0; s <= e.length; ) {
-    let l = e.indexOf(`
-`, s);
-    l === -1 && (l = e.length);
-    let a = l + 1, c = $(e, s, l), u = e.slice(c.contentStart, l).trim();
-    if (l === e.length && u === "") break;
-    u === "" || L(n, c.contentStart) || In.test(e.slice(s, l).trim()) || In.test(u) || Ue.test(u) && !i || l < e.length && We(u, o, c, s) ? (t = a, i = false, o = "none") : i || c.listIndent > 0 || c.quoteDepth > r || xe.test(u) || An.test(u) || u.startsWith("|") ? (t = c.contentStart, i = An.test(u) || u.startsWith("|"), o = i ? "none" : Mn(c)) : o === "none" && (o = Mn(c)), r = c.quoteDepth, s = a;
-  }
-  return Math.min(t, e.length);
-};
-var G = /^[\s_~*`]*$/;
-var Ke = /\s/;
-var _ = (n) => Ke.test(n);
-var v = (n, e) => {
-  let t = h(n), r = 1;
-  for (let i = e - 1; i >= 0; i -= 1) if (!w(t, i)) {
-    if (n[i] === "]") r += 1;
-    else if (n[i] === "[" && (r -= 1, r === 0)) return i;
-  }
-  return -1;
-};
-var Z = (n, e) => C(h(n), e);
-var Cn = ["*", "_", "~"];
-var Tn = (n, e) => {
-  if (e <= 0) return "";
-  let t = n.charCodeAt(e - 1);
-  return t >= 56320 && t <= 57343 && e >= 2 ? n.slice(e - 2, e) : n[e - 1];
-};
-var Pn = (n, e) => {
-  var t;
-  return e < n.length ? String.fromCodePoint((t = n.codePointAt(e)) != null ? t : 0) : "";
-};
-var U = (n) => n === "" || _(n);
-var Xe = /[\p{P}\p{S}]/u;
-var D = (n) => n !== "" && Xe.test(n);
-var Ln = (n) => {
-  let { marker: e, nextChar: t, prevChar: r } = n, i = (a) => e !== "~" && Cn.includes(a), o = i(t) || !(U(t) || D(t) && !U(r) && !D(r)), s = i(r) || !(U(r) || D(r) && !U(t) && !D(t));
-  if (e === "_") {
-    n.canClose = s && (!o || D(t)), n.canOpen = o && (!s || D(r));
-    return;
-  }
-  let l = e === "~" && n.length > 2;
-  n.canClose = s && !l, n.canOpen = o && !l;
-};
-var Dn = (n, e, t, r, i, o) => {
-  let s = { canClose: false, canOpen: false, closesPartially: false, count: t, index: e, length: t, marker: n, nextChar: i, pairsClosed: 0, pairsOpened: 0, prevChar: r, scope: o };
-  return Ln(s), s;
-};
-var ze = (n, e) => {
-  let { text: t } = n, r = t.length;
-  for (; r > 0 && C(n, r - 1, e); ) r -= 1;
-  return r < t.length && t[r - 1] === "$" && t[r] !== "$" ? r : t.length;
-};
-var yn = (n, e, t, r) => (n.regions[e] === f.PROSE || n.regions[e] === f.CODE_SPAN_OPEN) && !(e < t && C(n, e, r)) && !H(n, e) && !B(n, e) && !kn(n, e);
-var je = (n, e, t, r) => {
-  let { text: i } = n, o = [], s = [], l = -1;
-  for (let a = e; a < i.length; a += 1) {
-    let c = i[a];
-    if (c !== "[" && c !== "]" || I(i, a) || !yn(n, a, t, r)) continue;
-    if (c === "[") {
-      s.push(a);
-      continue;
-    }
-    let u = s.pop();
-    u !== void 0 && u > l && i[a + 1] === "(" && H(n, a + 2) && (o.push({ end: a, start: u }), (i[u - 1] !== "!" || I(i, u - 1)) && (l = u));
-  }
-  return o;
-};
-var Ye = (n, e, t, r) => {
-  var o, s;
-  for (; t.at < n.length && n[t.at].start < e; ) r.push(n[t.at]), t.at += 1;
-  let i = r.length;
-  for (; i > 0 && r[i - 1].end <= e; ) i -= 1;
-  if (i < r.length) {
-    let l = 0;
-    for (let a = 0; a < i; a += 1) r[a].end > e && (r[l] = r[a], l += 1);
-    r.length = l;
-  }
-  return (s = (o = r.at(-1)) == null ? void 0 : o.start) != null ? s : -1;
-};
-var _n = (n, e, t) => {
-  let { text: r } = n, i = [], o = ze(n, t), s = je(n, e, o, t).sort((u, d) => u.start - d.start || d.end - u.end), l = { at: 0 }, a = [], c = (u, d) => r[u] === d && yn(n, u, o, t);
-  for (let u = e; u < r.length; u += 1) {
-    let d = r[u];
-    if (!(Cn.includes(d) && c(u, d))) continue;
-    let g = u + 1;
-    for (; g < r.length && c(g, d); ) g += 1;
-    let b = I(r, u), R = b ? u + 1 : u;
-    g > R && i.push(Dn(d, R, g - R, b ? d : Tn(r, u), Pn(r, g), Ye(s, R, l, a))), u = g - 1;
-  }
-  return i;
-};
-var Qe = (n, e) => (e.canOpen || n.canClose) && (n.count + e.count) % 3 === 0 && !(n.count % 3 === 0 && e.count % 3 === 0);
-var Ze = (n, e) => n.marker !== e.marker ? false : e.marker === "~" ? n.count === e.count : !Qe(n, e);
-var Ve = 14;
-var Je = (n) => n.marker === "~" ? 12 + n.count - 1 : (n.marker === "_" ? 6 : 0) + (n.canOpen ? 3 : 0) + n.count % 3;
-var V = (n) => Array.from({ length: Ve }, () => n);
-var nt = (n) => n === "~" ? [12, 14] : n === "_" ? [6, 12] : [0, 6];
-var et = (n, e, t) => {
-  let [r, i] = nt(e.marker);
-  for (let o = r; o < i; o += 1) n[o] > t && (n[o] = t);
-};
-var Nn = (n, e) => {
-  for (let t = 0; t < n.length; t += 1) n[t] > e && (n[t] = e);
-};
-var tt = (n, e, t, r, i) => {
-  for (; r.count > 0; ) {
-    let o = Je(r), s = n.length - 1, l = Math.max(e, t[o]);
-    for (; s >= l && !Ze(n[s], r); ) s -= 1;
-    if (s < l) {
-      t[o] = n.length;
-      return;
-    }
-    let a = n[s], c = 1;
-    r.marker === "~" ? c = r.count : a.count >= 2 && r.count >= 2 && (c = 2), a.count -= c, r.count -= c, a.pairsOpened += 1, r.pairsClosed += 1, r.closesPartially = a.count > 0, i.push({ closer: r, opener: a, used: c }), a.count > 0 ? (et(t, a, s), n.length = s + 1) : n.length = s, Nn(t, n.length);
-  }
-};
-var rt = (n, e, t) => {
-  var s, l, a, c;
-  let r = [], i = [], o = [V(0)];
-  for (let u of n) {
-    if (!e(u)) {
-      for (let d = 0; d < u.pairsClosed; d += 1) r.length = (s = i.pop()) != null ? s : 0, o.pop(), Nn((l = o.at(-1)) != null ? l : [], r.length);
-      for (let d = 0; d < u.pairsOpened; d += 1) i.push(r.length), o.push(V(r.length));
-      continue;
-    }
-    u.canClose && tt(r, (a = i.at(-1)) != null ? a : 0, (c = o.at(-1)) != null ? c : V(0), u, t), u.canOpen && u.count > 0 && r.push(u);
-  }
-  return r;
-};
-var q = (n) => n.marker === "~";
-var Sn = (n) => n.marker !== "~";
-var it = (n) => {
-  let e = n.find((t) => !q(t) || t.length <= 2);
-  return e && q(e) ? [q, Sn] : [Sn, q];
-};
-var wn = (n) => {
-  let e = /* @__PURE__ */ new Map();
-  for (let o of n) {
-    let s = e.get(o.scope);
-    s ? s.push(o) : e.set(o.scope, [o]);
-  }
-  let t = [], r = it(n), i = [];
-  for (let [o, s] of e) {
-    let l = r.flatMap((a) => rt(s, a, t));
-    o === -1 && (i = l);
-  }
-  return { literal: n.reduce((o, s) => o + s.count, 0), open: i.sort((o, s) => s.index - o.index), pairs: t, runs: n };
-};
-var X = (n, e) => {
-  let t = h(n);
-  return wn(_n(t, y(t), e));
-};
-var Hn = (n, e, t) => {
-  let r = h(n), i = y(r);
-  return { inlineMath: t, insertAt: e, runs: _n(r, i, t), slow: i > e || e > 0 && (B(r, e - 1) || C(r, e - 1, t) || L(r, e - 1)), text: n };
-};
-var ot = (n, e) => n.text.slice(0, n.insertAt) + e + n.text.slice(n.insertAt);
-var z = (n, e) => {
-  if (n.slow) return X(ot(n, e), n.inlineMath);
-  let { insertAt: t, text: r } = n, i = n.runs.map((c) => A(E({}, c), { closesPartially: false, count: c.length, pairsClosed: 0, pairsOpened: 0 })), o = Pn(r, t), s = (c) => c < e.length ? e[c] : o, l = 0, a = i.at(-1);
-  if (a && a.scope === -1 && a.index + a.length === t) {
-    for (; e[l] === a.marker; ) l += 1;
-    a.length += l, a.count = a.length, a.nextChar = s(l), Ln(a);
-  }
-  for (; l < e.length; ) {
-    let c = l + 1;
-    for (; e[c] === e[l]; ) c += 1;
-    i.push(Dn(e[l], t + l, c - l, l === 0 ? Tn(r, t) : e[l - 1], s(c), -1)), l = c;
-  }
-  return wn(i);
-};
-var Rn = (n) => n.opener.marker === "~" ? "~" : n.opener.marker + n.used;
-var st = (n) => {
-  var i, o;
-  let e = [...n].sort((s, l) => s.opener.index - l.opener.index || l.closer.index - s.closer.index), t = /* @__PURE__ */ new Map(), r = [];
-  for (let s of e) {
-    for (; ((o = (i = r.at(-1)) == null ? void 0 : i.closer.index) != null ? o : Number.POSITIVE_INFINITY) < s.closer.index; ) r.pop();
-    let l = r.at(-1);
-    t.set(s, l && l.opener.index === s.opener.index ? t.get(l) : l), ((l == null ? void 0 : l.opener.index) !== s.opener.index || l.closer !== s.closer) && r.push(s);
-  }
-  return t;
-};
-var lt = (n) => D(n.opener.prevChar) && !U(n.opener.nextChar) && !D(n.opener.nextChar);
-var at = (n, e) => {
-  let t = (i) => i.closer.index + i.closer.length > e, r = st(n.pairs);
-  return n.pairs.some((i) => {
-    let o = r.get(i);
-    return o !== void 0 && Rn(o) === Rn(i) && (t(i) || t(o) && !lt(i));
-  });
-};
-var ct = /[^\s*_~]/;
-var ut = (n) => {
-  let e = n.text.lastIndexOf(`
-`, n.insertAt - 1) + 1, { contentStart: t } = $(n.text, e, n.insertAt);
-  return !ct.test(n.text.slice(t, n.insertAt));
-};
-var $n = (n, e, t, r, i) => {
-  if (ut(t)) return;
-  let o = z(t, r);
-  if (o.literal > e - r.length) return;
-  let s = new Map(n.runs.map((a) => [a.index, a.count]));
-  return o.runs.every((a) => {
-    var c;
-    return i.has(a.index) || a.index + a.length > t.insertAt ? a.count === 0 : a.count === ((c = s.get(a.index)) != null ? c : 0);
-  }) && !at(o, t.insertAt) ? o.literal : void 0;
-};
-var N = (n) => {
-  let e = h(n);
-  if (e.openFence) return n;
-  let t = e.openSpan;
-  if (!t || t.start < y(e)) return n;
-  let r = n.length;
-  for (; r > 0 && _(n[r - 1]); ) r -= 1;
-  let i = n.slice(t.start + t.runLength, r);
-  if (!i || G.test(i)) return n;
-  let o = 0, s = r - 1;
-  for (; s >= 0 && n[s] === "`"; ) o += 1, s -= 1;
-  if (o >= t.runLength) return n;
-  let l = r - o, a = n.lastIndexOf(`
-`, l - 1) + 1, u = o > 0 && t.runLength >= 3 && n.slice(a, l).trim() === "" ? ` ${"`".repeat(t.runLength)}` : "`".repeat(t.runLength - o);
-  return n.slice(0, r) + u + n.slice(r);
-};
-var dt = (n) => n.marker === "~" ? "strikethrough" : n.count >= 3 ? "boldItalic" : n.count === 2 && n.marker === "*" ? "bold" : "italic";
-var ft = (n) => {
-  let e = n.length;
-  for (; e > 0 && _(n[e - 1]); ) e -= 1;
-  return n[e - 1] === "\\" && !I(n, e - 1) ? e - 1 : e;
-};
-var mt = (n, e, t) => t === "" ? n : n.slice(0, e) + t + n.slice(e);
-var Bn = (n, e, t) => {
-  let r = e - 1;
-  for (; r >= 0 && G.test(n[r]); ) r -= 1;
-  let i = /* @__PURE__ */ new Map();
-  for (let s = 1; s < t.runs.length; s += 1) i.set(t.runs[s].index, t.runs[s - 1]);
-  let o = /* @__PURE__ */ new Map();
-  for (let s of t.pairs) o.has(s.closer.index) || o.set(s.closer.index, s.opener);
-  return { firstClosedBy: o, lastContent: r, previousRun: i };
-};
-var ht = /^[A-Za-z0-9]$/;
-var gt = /^[\p{L}\p{N}]/u;
-var J = (n) => ht.test(n);
-var pt = (n, e, t) => {
-  var o, s;
-  if (!(e.marker === "*" && J((o = n[e.index - 1]) != null ? o : "") && gt.test(n.slice(e.index + e.length, e.index + e.length + 2)))) return false;
-  let r = t.previousRun.get(e.index);
-  if (!((r == null ? void 0 : r.marker) === "*" && [...n.slice(r.index + r.length, e.index)].every(J))) return true;
-  let i = t.firstClosedBy.get(r.index);
-  return i !== void 0 && J((s = n[i.index - 1]) != null ? s : "");
-};
-var bt = /^[,;]/;
-var kt = (n, e) => {
-  var t, r;
-  return _((t = n[e.index - 1]) != null ? t : " ") && bt.test((r = n[e.index + e.length]) != null ? r : "");
-};
-var Et = (n, e) => n[e.index - 1] === e.marker && I(n, e.index - 1);
-var Un = /\S/g;
-var At = (n, e) => {
-  let t = n.indexOf(`
-`, e.index + e.length);
-  return t === -1 ? false : (Un.lastIndex = t, Un.test(n));
-};
-var It = (n, e, t) => e.index + e.length > t.lastContent || e.marker === "~" && e.count === 1 || e.marker === "_" && e.length >= 4 || pt(n, e, t) || kt(n, e) || Et(n, e);
-var Mt = 4;
-var Wn = 16;
-var Ot = 25e4;
-var Kn = (n, e) => (n.remaining -= e.base.runs.length + 1, n.remaining >= 0);
-var St = (n, e, t, r, i) => {
-  let o = new Set(r), s;
-  for (let l of i) {
-    if (!Kn(e, n)) return;
-    let a = $n(n.match, n.literal, n.base, t.closers + l, o);
-    a !== void 0 && (!s || a < s.literal) && (s = { closers: t.closers + l, literal: a, targets: r });
-  }
-  return s;
-};
-var Rt = (n, e) => {
-  let [t] = n, r = t.marker.repeat(t.count - e), i = true;
-  for (let o of n.slice(1)) r += o.marker.repeat(o.count), i && (i = o.marker === t.marker);
-  if (!(r.length > Wn)) return i ? Array.from({ length: r.length + e + 2 }, (o, s) => t.marker.repeat(s + 1)) : Array.from({ length: e + 1 }, (o, s) => t.marker.repeat(s) + r);
-};
-var Ct = (n) => {
-  var r;
-  let e = /* @__PURE__ */ new Map();
-  for (let i of n) {
-    let o = i.marker + i.count;
-    e.set(o, [...(r = e.get(o)) != null ? r : [], i]);
-  }
-  if (e.size > 1 && e.size < n.length) return;
-  let t = /* @__PURE__ */ new Set();
-  for (let i of e.values()) {
-    if (i.length > 1 && (i[0].count === 1 || i[0].marker === "~")) return;
-    i.length % 2 === 1 && t.add(i.reduce((o, s) => s.index > o.index ? s : o));
-  }
-  return n.filter((i) => t.has(i));
-};
-var Fn = (n, e, t, r) => {
-  var R;
-  let { flags: i, gates: o, text: s, trailing: l } = n, a = [];
-  for (let m of t) if (!(m.length > Wn || !i[dt(m)]) && !It(s, m, o) && (a.push(m), a.length > Mt)) return e;
-  let c = (R = Ct(a)) == null ? void 0 : R.filter((m) => !At(s, m));
-  if (c === void 0) return e;
-  let u = (m, p) => {
-    let [O] = p, k = [...m.targets, ...p.map((ne) => ne.index)], Jn = m.closers === "" && (l == null ? void 0 : l.marker) === O.marker ? Math.min(l.count, O.count - 1) : 0, cn = Rt(p, Jn);
-    if (!cn) return false;
-    let x = St(n, r, m, k, cn);
-    if (!(x === void 0 && r.remaining < 0)) return x && Object.assign(m, x), x !== void 0;
-  }, d = (m) => {
-    let p = A(E({}, e), { targets: [...e.targets] });
-    for (let O = 0; O < m.length; O += 1) {
-      if (O < m.length - 1) {
-        let k = u(p, m.slice(O));
-        if (k === void 0) return;
-        if (k) break;
-      }
-      if (u(p, [m[O]]) === void 0) return;
-    }
-    return p;
-  }, g = [[]];
-  for (let m of c) g.push(...g.map((p) => [...p, m]));
-  g.reverse();
-  let b = e;
-  for (let m of g) if (m.length > 0) {
-    let p = d(m);
-    if (!p) return;
-    p.literal < b.literal && (b = p);
-  }
-  return b;
-};
-var xn = (n, e, t, r = []) => {
-  let i = Fn(n, { closers: "", literal: n.literal, targets: r }, e, t);
-  for (; i && i.closers !== ""; ) {
-    if (!Kn(t, n)) return;
-    let o = z(n.base, i.closers).open.filter((l) => l.index < n.insertAt), s = Fn(n, i, o, t);
-    if (!s || s.closers === i.closers) {
-      i = s;
-      break;
-    }
-    i = s;
-  }
-  return i;
-};
-var nn = (n, e) => {
-  let t = ft(n), r = X(n, e.inlineMath), i = r.runs.at(-1), o = i && i.index + i.length === t ? i : void 0, s = { base: Hn(n, t, e.inlineMath), flags: e, gates: Bn(n, t, r), insertAt: t, literal: r.literal, match: r, text: n, trailing: o }, l = { remaining: Ot }, a = xn(s, r.open, l);
-  if (o && o.count < o.length) {
-    let c = X(n.slice(0, o.index), e.inlineMath), u = A(E({}, o), { count: o.length }), d = o.count > 0 || o.closesPartially, g = A(E({}, c), { runs: [...c.runs, u] }), b = xn(A(E({}, s), { gates: Bn(n, t, g), literal: c.literal + u.count, match: g, trailing: u }), c.open, l, d ? [] : [o.index]);
-    if (!b) return n;
-    let R = new Set(b.targets), m = z(s.base, b.closers), p = new Map(r.runs.map((k) => [k.index, k.count])), O = m.runs.every((k) => k.index >= o.index || R.has(k.index) || k.count === p.get(k.index));
-    a && b.literal < a.literal && O && (a = b);
-  }
-  return a ? mt(n, t, a.closers) : n;
-};
-var j = (n, e) => {
-  if (!(e.inlineCode && h(n).openSpan)) return nn(n, e);
-  let t = N(n);
-  if (t !== n) {
-    let i = nn(t, e);
-    return i === t ? n : i;
-  }
-  let r = nn(n, e);
-  return N(r) === r ? r : n;
-};
-var Tt = /<[a-zA-Z/][^>]*$/;
-var Pt = /[a-zA-Z/]/;
-var Lt = (n) => n.includes("$") || n.includes("\\(") || n.includes("\\[");
-var Dt = (n, e) => {
-  let t = n[e + 1];
-  return t !== void 0 && Pt.test(t);
-};
-var Gn = (n) => {
-  let e = n.match(Tt);
-  if (!e || e.index === void 0) return n;
-  let t = Lt(n);
-  for (let r = e.index; r < n.length; r += 1) if (!(n[r] !== "<" || !Dt(n, r)) && !M(n, r) && !(t && Z(n, r))) return n.substring(0, r).trimEnd();
+  for (var t in e || (e = {})) ce.call(e, t) && mn(n, t, e[t]);
+  if (fn) for (var t of fn(e)) ue.call(e, t) && mn(n, t, e[t]);
   return n;
 };
-var yt = (n) => pn(n, "$");
-var _t = (n) => {
-  let e = h(n), t = 0;
-  for (let r = 0; r < n.length; r += 1) {
-    if (n[r] === "\\") {
-      r += 1;
-      continue;
-    }
-    e.regions[r] === f.PROSE && n[r] === "$" && (r + 1 < n.length && n[r + 1] === "$" ? r += 1 : t += 1);
-  }
-  return t;
-};
-var Nt = (n) => {
-  if (n.endsWith("$") && !n.endsWith("$$")) return `${n}$`;
-  let e = n.indexOf("$$");
-  return e !== -1 && n.indexOf(`
-`, e) !== -1 && !n.endsWith(`
-`) ? `${n}
-$$` : `${n}$$`;
-};
-var en = (n) => yt(n) % 2 === 0 ? n : Nt(n);
-var tn = (n) => _t(n) % 2 === 1 ? `${n}$` : n;
-var T = "streamdown:incomplete-image";
-var wt = 2048;
-var F = -1;
-var on = -2;
-var Xn = (n) => n === " " || n === "	" || n === `
+var E = (n, e) => le(n, ae(e));
+var hn = (n) => n === " " || n === "	" || n === `
 ` || n === "\r";
-var rn = (n, e, t) => {
+var V = (n, e, t) => {
   let r = e;
-  for (; r < t && Xn(n[r]); ) r += 1;
+  for (; r < t && hn(n[r]); ) r += 1;
   return r;
 };
-var Ht = (n, e, t) => {
+var de = (n, e, t) => {
   let r = e + 1;
   for (; r < t && n[r] !== ">"; ) {
     if (n[r] === `
-` || n[r] === "<") return on;
+` || n[r] === "<") return -2;
     r += n[r] === "\\" ? 2 : 1;
   }
-  return r < t ? r + 1 : F;
+  return r < t ? r + 1 : -1;
 };
-var $t = (n, e, t) => {
+var fe = (n, e, t) => {
   let r = 0, i = e;
-  for (; i < t && !Xn(n[i]); ) {
+  for (; i < t && !hn(n[i]); ) {
     if (n[i] === "\\") {
       i += 2;
       continue;
@@ -10977,228 +10342,1022 @@ var $t = (n, e, t) => {
   }
   return { end: i, closes: false };
 };
-var Bt = { '"': '"', "'": "'", "(": ")" };
-var Ut = (n, e, t) => {
-  let r = Bt[n[e]];
-  if (!r) return on;
+var me = { '"': '"', "'": "'", "(": ")" };
+var he = (n, e, t) => {
+  let r = me[n[e]];
+  if (!r) return -2;
   let i = e + 1;
   for (; i < t && n[i] !== r; ) i += n[i] === "\\" ? 2 : 1;
-  return i < t ? i + 1 : F;
+  return i < t ? i + 1 : -1;
 };
-var sn = (n, e) => {
-  let t = Math.min(n.length, e + 1 + wt), r = (s) => s === F && t === n.length ? -1 : n.indexOf(")", e + 1), i = rn(n, e + 1, t);
-  if (n[i] === "<") {
-    let s = Ht(n, i, t);
-    if (s < 0) return r(s);
-    i = s;
+var ge = (n, e, t) => {
+  let r = V(n, e + 1, t);
+  if (n[r] === "<") {
+    let s = de(n, r, t);
+    if (s < 0) return s;
+    r = s;
   } else {
-    let s = $t(n, i, t);
+    let s = fe(n, r, t);
     if (s.closes) return s.end;
-    i = s.end;
+    r = s.end;
   }
-  if (i = rn(n, i, t), i >= t) return r(F);
-  if (n[i] === ")") return i;
-  let o = Ut(n, i, t);
-  return o < 0 ? r(o) : (i = rn(n, o, t), i >= t ? r(F) : n[i] === ")" ? i : r(on));
+  if (r = V(n, r, t), r >= t) return -1;
+  if (n[r] === ")") return r;
+  let i = he(n, r, t);
+  return i < 0 ? i : (r = V(n, i, t), r >= t ? -1 : n[r] === ")" ? r : -2);
 };
-var Ft = (n, e, t, r) => {
-  if (sn(n, e + 1) !== -1) return null;
-  let i = v(n, e);
-  if (i < r || M(n, i)) return null;
-  let o = i > 0 && n[i - 1] === "!", s = o ? i - 1 : i, l = n.substring(0, s), a = n.substring(i + 1, e);
-  return o ? `${l}![${a}](${T})` : t === "text-only" ? `${l}${a}` : `${l}[${a}](streamdown:incomplete-link)`;
+var Q = (n, e, t) => {
+  let r = Math.min(n.length, e + 1 + 2048), i = ge(n, e, r);
+  return i >= 0 ? i : i === -1 && r === n.length ? -1 : t();
 };
-var xt = (n, e) => {
+var K = (n, e) => Q(n, e, () => n.indexOf(")", e + 1));
+var h = { PROSE: 0, FENCE_MARKER: 1, FENCE_INFO: 2, FENCE_BODY: 3, CODE_SPAN: 4, CODE_SPAN_OPEN: 5 };
+var pe = /^(`{3,}|~{3,})(.*)$/;
+var be = (n) => n !== void 0 && n >= "0" && n <= "9";
+var ke = (n, e) => {
+  let t = e;
+  if (n[t] === "-" || n[t] === "*" || n[t] === "+") t += 1;
+  else {
+    for (; be(n[t]) && t - e < 9; ) t += 1;
+    if (t === e || n[t] !== "." && n[t] !== ")") return -1;
+    t += 1;
+  }
+  return n[t] === " " ? t + 1 : -1;
+};
+var B = (n, e, t) => {
+  let r = 0, i = e, s = false, o = e;
+  for (; ; ) {
+    for (; o < t && n[o] === " "; ) o += 1;
+    if (n[o] === ">") {
+      r += 1, o += n[o + 1] === " " ? 2 : 1, i = o, s = false;
+      continue;
+    }
+    let l = o < t ? ke(n, o) : -1;
+    if (l === -1) return { contentStart: o, listIndent: s ? o - i : 0, quoteDepth: r };
+    o = l, s = true;
+  }
+};
+var Ae = (n, e, t, r) => {
+  let i = e;
+  for (let s = 0; s < r; s += 1) {
+    for (; i < t && n[i] === " "; ) i += 1;
+    if (n[i] !== ">") return -1;
+    i += 1, n[i] === " " && (i += 1);
+  }
+  return i;
+};
+var Ie = (n, e, t, r, i) => {
+  let s = e + r;
+  n.fill(h.FENCE_MARKER, s, s + i), n.fill(h.FENCE_INFO, s + i, Math.min(t + 1, n.length));
+};
+var Ee = (n, e, t, r) => {
+  let i = e;
+  for (; i < t && n[i] === " "; ) i += 1;
+  let s = 0;
+  for (; i < t && n[i] === r.char; ) i += 1, s += 1;
+  if (s < r.length) return false;
+  for (; i < t; ) {
+    if (n[i] !== " " && n[i] !== "	" && n[i] !== "\r") return false;
+    i += 1;
+  }
+  return true;
+};
+var Me = (n, e, t, r) => {
+  let i = r > t && n[r - 1] === "\r" ? r - 1 : r, s = B(n, t, i), o = n.slice(s.contentStart, i).match(pe);
+  if (!o) return null;
+  let [, l, a] = o, c = l[0];
+  return c === "`" && a.includes("`") ? null : (Ie(e, t, r, s.contentStart - t, l.length), { char: c, length: l.length, listIndent: s.listIndent, quoteDepth: s.quoteDepth });
+};
+var Oe = (n, e, t, r) => {
+  let i = Ae(n, e, t, r.quoteDepth);
+  if (i === -1 || r.listIndent === 0) return i;
+  let s = i;
+  for (; s < t && n[s] === " "; ) s += 1;
+  return s === t || n[s] === "\r" && s + 1 === t || s - i >= r.listIndent ? i : -1;
+};
+var Re = (n, e) => {
+  let t = n.length, r = null, i = 0;
+  for (; i < t; ) {
+    let s = n.indexOf(`
+`, i);
+    s === -1 && (s = t);
+    let o = r ? Oe(n, i, s, r) : -1;
+    r && o === -1 && (r = null), r ? Ee(n, o, s, r) ? (e.fill(h.FENCE_MARKER, i, s), r = null) : e.fill(h.FENCE_BODY, i, Math.min(s + 1, t)) : r = Me(n, e, i, s), i = s + 1;
+  }
+  return r;
+};
+var gn = (n, e) => {
+  let t = e + 1;
+  for (; t < n.length && n[t] === "`"; ) t += 1;
+  return t;
+};
+var Te = (n, e) => {
+  let t = e + 1;
+  for (; t < n.length && (n[t] === " " || n[t] === "	" || n[t] === "\r"); ) t += 1;
+  return t < n.length && n[t] === `
+`;
+};
+var Ce = (n, e, t) => {
+  let r = t;
+  for (; ; ) {
+    let i = n.indexOf("`", r);
+    if (i === -1) return -1;
+    let s = i > r && e[i - 1] === h.PROSE && M(n, i);
+    if (e[i] === h.PROSE && !s) return i;
+    r = i + 1;
+  }
+};
+var Se = (n, e) => {
+  let t = n.length, r = -1, i = 0, s = 0;
+  for (; s < t; ) {
+    if (r < 0) {
+      if (s = Ce(n, e, s), s === -1) break;
+      let l = gn(n, s);
+      r = s, i = l - s, s = l;
+      continue;
+    }
+    if (e[s] !== h.PROSE) {
+      e.fill(h.CODE_SPAN_OPEN, r, s), r = -1, s += 1;
+      continue;
+    }
+    if (n[s] === `
+` && Te(n, s)) {
+      r = -1, s += 1;
+      continue;
+    }
+    if (n[s] !== "`") {
+      s += 1;
+      continue;
+    }
+    let o = gn(n, s);
+    o - s === i && (e.fill(h.CODE_SPAN, r, o), r = -1), s = o;
+  }
+  return r >= 0 ? (e.fill(h.CODE_SPAN_OPEN, r, t), { start: r, runLength: i }) : null;
+};
+var Pe = (n) => {
+  let e = new Uint8Array(n.length), t = Re(n, e), r = Se(n, e);
+  return { text: n, regions: e, openFence: t, openSpan: r, mathMask: null, mathMaskWithoutDollar: null, linkUrlMask: null, htmlTagMask: null, autolinkMask: null, autolinkMaskCjk: null };
+};
+var Z = null;
+var W = null;
+var g = (n) => {
+  if (W !== null && n === Z) return W;
+  let e = Pe(n);
+  return Z = n, W = e, e;
+};
+var pn = () => {
+  Z = null, W = null;
+};
+var bn = (n, e) => e >= n.regions.length ? n.openFence !== null || n.openSpan !== null : e < 0 ? false : n.regions[e] !== h.PROSE;
+var L = (n, e) => {
+  if (e >= n.regions.length) return n.openFence !== null;
+  if (e < 0) return false;
+  let t = n.regions[e];
+  return t === h.FENCE_MARKER || t === h.FENCE_INFO || t === h.FENCE_BODY;
+};
+var w = (n, e) => n.regions[e] === h.CODE_SPAN;
+var M = (n, e) => {
+  let t = 0;
+  for (let r = e - 1; r >= 0 && n[r] === "\\"; r -= 1) t += 1;
+  return t % 2 === 1;
+};
+var kn = (n, e) => {
+  let t = g(n), r = e + e, i = 0;
+  for (let s = n.indexOf(r); s !== -1; s = n.indexOf(r, s)) {
+    t.regions[s] === h.PROSE && true ? (i += 1, s += 2) : s += 1;
+  }
+  return i;
+};
+var x = new Uint8Array(0);
+var Le = (n) => n === "inlineLatex" || n === "blockLatex";
+var De = (n, e) => e === "[" && n === "none" ? "blockLatex" : e === "]" && n === "blockLatex" ? "none" : e === "(" && n === "none" ? "inlineLatex" : e === ")" && n === "inlineLatex" ? "none" : null;
+var ye = (n, e) => e ? n === "blockDollar" ? "none" : "blockDollar" : n === "blockDollar" ? n : n === "inlineDollar" ? "none" : "inlineDollar";
+var _e = (n) => n.includes("$") || n.includes("\\(") || n.includes("\\[");
+var Ne = (n, e, t, r) => {
+  let i = n[e + 1];
+  if (n[e] === "\\") {
+    if (i === "$") return { context: t, length: 2 };
+    let s = De(t, i);
+    return s === null ? null : { context: s, length: 2 };
+  }
+  if (n[e] === "$" && !Le(t)) {
+    let s = i === "$";
+    return s || r ? { context: ye(t, s), length: s ? 2 : 1 } : null;
+  }
+  return null;
+};
+var we = (n, e) => {
+  let { text: t, regions: r } = n, i = t.length, s = new Uint8Array(i), o = "none", l = 0;
+  for (; l < i; ) {
+    s[l] = o === "none" ? 0 : 1;
+    let a = r[l] === h.PROSE ? Ne(t, l, o, e) : null;
+    if (a === null) {
+      l += 1;
+      continue;
+    }
+    o = a.context, a.length === 2 && (s[l + 1] = o === "none" ? 0 : 1), l += a.length;
+  }
+  return s;
+};
+var O = (n, e, t = true) => {
+  if (e < 0 || e >= n.text.length) return false;
+  let r = t ? "mathMask" : "mathMaskWithoutDollar", i = n[r];
+  return i === null && (i = _e(n.text) ? we(n, t) : x, n[r] = i), i[e] === 1;
+};
+var He = (n, e, t, r) => {
+  let { text: i, regions: s } = n, o = new Int32Array(t - e + 1);
+  o[t - e] = -1;
+  for (let a = t - 1; a >= e; a -= 1) o[a - e] = i[a] === ")" ? a : o[a - e + 1];
+  let l = e;
+  for (; l < t; ) {
+    if (!(i[l] === "(" && l > 0 && i[l - 1] === "]" && s[l] === h.PROSE)) {
+      l += 1;
+      continue;
+    }
+    let c = l, u = Q(i, c, () => o[c + 1 - e]);
+    if (u === -1 || u >= t) {
+      l += 1;
+      continue;
+    }
+    r.fill(1, c + 1, u + 1), l = u + 1;
+  }
+};
+var $e = (n) => {
+  let { text: e } = n, t = e.length, r = new Uint8Array(t), i = 0;
+  for (; i < t; ) {
+    let s = e.indexOf(`
+`, i);
+    s === -1 && (s = t), He(n, i, s, r), i = s + 1;
+  }
+  return r;
+};
+var H = (n, e) => e < 0 || e >= n.text.length ? false : (n.linkUrlMask === null && (n.linkUrlMask = n.text.includes("](") ? $e(n) : x), n.linkUrlMask[e] === 1);
+var Be = (n) => {
+  let { text: e, regions: t } = n, r = e.length, i = new Uint8Array(r), s = false;
+  for (let o = 0; o < r; o += 1) {
+    if (e[o] === `
+`) {
+      s = false;
+      continue;
+    }
+    if (i[o] = s ? 1 : 0, t[o] === h.PROSE) {
+      if (e[o] === ">") s = false;
+      else if (e[o] === "<") {
+        let l = e[o + 1];
+        s = l !== void 0 && (l >= "a" && l <= "z" || l >= "A" && l <= "Z" || l === "/");
+      }
+    }
+  }
+  return i;
+};
+var $ = (n, e) => e < 0 || e >= n.text.length ? false : (n.htmlTagMask === null && (n.htmlTagMask = n.text.includes("<") ? Be(n) : x), n.htmlTagMask[e] === 1);
+var Ue = /https?:\/\/|www\./gi;
+var Fe = /:\/\/|www\./i;
+var Ke = /[\s<]|\][([]/g;
+var We = /[\s<。．，、？！：；（）【】「」『』〈〉《》]|\][([]/g;
+var xe = `!"')*,.:;?_~]`;
+var Ge = ` 	
+\r(*_[]~`;
+var An = /[\s\p{P}\p{S}]/u;
+var J = (n) => n !== void 0 && (n >= "a" && n <= "z" || n >= "A" && n <= "Z");
+var je = (n) => J(n) || n >= "0" && n <= "9" || n === "-" || n === "." || n === "_" || !An.test(n);
+var ve = (n, e, t) => {
+  let r = n[e - 1], i = n[e + t.length];
+  if (i === void 0) return false;
+  if (t.length !== 4) return !J(r) && i > " " && i !== "" && !An.test(i);
+  if (r === void 0 || Ge.includes(r)) return true;
+  let s = e;
+  for (; s > 0 && (n[s - 1] === ">" || n[s - 1] === " "); ) s -= 1;
+  return r === ">" && (s === 0 || n[s - 1] === `
+`);
+};
+var qe = (n, e, t) => {
+  let r = t;
+  for (; r > e; ) {
+    if (n[r - 1] === ";") {
+      let i = r - 2;
+      for (; i >= e && J(n[i]); ) i -= 1;
+      if (i < r - 2 && i >= e && n[i] === "&") {
+        r = i;
+        continue;
+      }
+    }
+    if (!xe.includes(n[r - 1])) break;
+    r -= 1;
+  }
+  return r;
+};
+var ze = (n, e, t, r) => {
+  var l, a;
+  let i = e;
+  for (; i < n.length && je(n[i]); ) i += 1;
+  i > t.end && (r.lastIndex = i, t.end = (a = (l = r.exec(n)) == null ? void 0 : l.index) != null ? a : n.length, t.trimmedEnd = qe(n, e, t.end));
+  let s = Math.max(e, t.trimmedEnd), o = 0;
+  for (let c = Math.min(i, s) - 1; c >= e; c -= 1) {
+    if (n[c] === "_") return { end: -1, skipTo: c + 1 };
+    if (n[c] === "." && ++o === 2) break;
+  }
+  return { end: s, skipTo: s };
+};
+var Xe = (n, e) => {
+  let { text: t, regions: r } = n, i = new Uint8Array(t.length), s = Ue, o = e ? We : Ke, l = { end: -1, trimmedEnd: -1 };
+  s.lastIndex = 0;
+  for (let a = s.exec(t); a !== null; ) {
+    let c = a.index, u = a[0];
+    if ((r[c] === h.PROSE || r[c] === h.CODE_SPAN_OPEN) && ve(t, c, u) && !$(n, c) && !H(n, c)) {
+      let f = u.length === 4 ? c : c + u.length, { end: p, skipTo: C } = ze(t, f, l, o);
+      p !== -1 && i.fill(1, c, p), s.lastIndex = Math.max(s.lastIndex, C);
+    }
+    a = s.exec(t);
+  }
+  return i;
+};
+var In = (n, e, t = false) => {
+  if (e < 0 || e >= n.text.length) return false;
+  let r = t ? "autolinkMaskCjk" : "autolinkMask", i = n[r];
+  return i === null && (i = Fe.test(n.text) ? Xe(n, t) : x, n[r] = i), i[e] === 1;
+};
+var k = (n, e) => bn(g(n), e);
+var Ye = /^(\s*(?:[-*+]|\d+[.)]) +)>(=?\s*[$]?\d)/gm;
+var En = (n) => !n || typeof n != "string" || !n.includes(">") ? n : n.replace(Ye, (e, t, r, i) => k(n, i) ? e : `${t}\\>${r}`);
+var Mn = /^#{1,6}(?:[ \t]|$)/;
+var On = /^(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/;
+var Ve = /^(?:=+|-+)[ \t]*$/;
+var Qe = /^(?:[*+-]|\d{1,9}[.)])$/;
+var Ze = /^-{1,2}\u200B$/;
+var Rn = (n) => n.listIndent > 0 || n.quoteDepth > 0 ? "contained" : "top";
+var Je = (n, e, t, r) => Qe.test(n) && (e === "none" || e === "contained" && t.quoteDepth === 0 && t.contentStart === r);
+var y = (n) => {
+  let { text: e } = n, t = 0, r = 0, i = false, s = "none";
+  for (let o = 0; o <= e.length; ) {
+    let l = e.indexOf(`
+`, o);
+    l === -1 && (l = e.length);
+    let a = l + 1, c = B(e, o, l), u = e.slice(c.contentStart, l).trim();
+    if (l === e.length && u === "") break;
+    u === "" || L(n, c.contentStart) || On.test(e.slice(o, l).trim()) || On.test(u) || Ve.test(u) && !i || l < e.length && Je(u, s, c, o) ? (t = a, i = false, s = "none") : i || c.listIndent > 0 || c.quoteDepth > r || Ze.test(u) || Mn.test(u) || u.startsWith("|") ? (t = c.contentStart, i = Mn.test(u) || u.startsWith("|"), s = i ? "none" : Rn(c)) : s === "none" && (s = Rn(c)), r = c.quoteDepth, o = a;
+  }
+  return Math.min(t, e.length);
+};
+var G = /^[\s_~*`]*$/;
+var nt = /\s/;
+var _ = (n) => nt.test(n);
+var j = (n, e) => {
+  let t = g(n), r = 1;
+  for (let i = e - 1; i >= 0; i -= 1) if (!w(t, i)) {
+    if (n[i] === "]") r += 1;
+    else if (n[i] === "[" && (r -= 1, r === 0)) return i;
+  }
+  return -1;
+};
+var nn = (n, e) => O(g(n), e);
+var Cn = (n, e) => $(g(n), e);
+var Sn = (n, e, t) => {
+  let r = 0;
+  for (let a = e - 1; a >= 0; a -= 1) if (n[a] === `
+`) {
+    r = a + 1;
+    break;
+  }
+  let i = n.length;
+  for (let a = e; a < n.length; a += 1) if (n[a] === `
+`) {
+    i = a;
+    break;
+  }
+  let s = n.substring(r, i), o = 0, l = false;
+  for (let a of s) if (a === t) o += 1;
+  else if (a !== " " && a !== "	") {
+    l = true;
+    break;
+  }
+  return o >= 3 && !l;
+};
+var Dn = ["*", "_", "~"];
+var yn = (n, e) => {
+  if (e <= 0) return "";
+  let t = n.charCodeAt(e - 1);
+  return t >= 56320 && t <= 57343 && e >= 2 ? n.slice(e - 2, e) : n[e - 1];
+};
+var _n = (n, e) => {
+  var t;
+  return e < n.length ? String.fromCodePoint((t = n.codePointAt(e)) != null ? t : 0) : "";
+};
+var U = (n) => n === "" || _(n);
+var it = /[\p{P}\p{S}]/u;
+var D = (n) => n !== "" && it.test(n);
+var Nn = (n) => {
+  let { marker: e, nextChar: t, prevChar: r } = n, i = (a) => e !== "~" && Dn.includes(a), s = i(t) || !(U(t) || D(t) && !U(r) && !D(r)), o = i(r) || !(U(r) || D(r) && !U(t) && !D(t));
+  if (e === "_") {
+    n.canClose = o && (!s || D(t)), n.canOpen = s && (!o || D(r));
+    return;
+  }
+  let l = e === "~" && n.length > 2;
+  n.canClose = o && !l, n.canOpen = s && !l;
+};
+var wn = (n, e, t, r, i, s) => {
+  let o = { canClose: false, canOpen: false, closesPartially: false, count: t, index: e, length: t, marker: n, nextChar: i, pairsClosed: 0, pairsOpened: 0, prevChar: r, scope: s };
+  return Nn(o), o;
+};
+var st = (n, e) => {
+  let { text: t } = n, r = t.length;
+  for (; r > 0 && O(n, r - 1, e); ) r -= 1;
+  return r < t.length && t[r - 1] === "$" && t[r] !== "$" ? r : t.length;
+};
+var Hn = (n, e, t, r, i) => (n.regions[e] === h.PROSE || n.regions[e] === h.CODE_SPAN_OPEN) && !(e < t && O(n, e, r)) && !H(n, e) && !$(n, e) && !In(n, e, i);
+var ot = (n, e, t, r, i) => {
+  let { text: s } = n, o = [], l = [], a = -1;
+  for (let c = e; c < s.length; c += 1) {
+    let u = s[c];
+    if (u !== "[" && u !== "]" || M(s, c) || !Hn(n, c, t, r, i)) continue;
+    if (u === "[") {
+      l.push(c);
+      continue;
+    }
+    let d = l.pop();
+    d !== void 0 && d > a && s[c + 1] === "(" && H(n, c + 2) && (o.push({ end: c, start: d }), (s[d - 1] !== "!" || M(s, d - 1)) && (a = d));
+  }
+  return o;
+};
+var lt = (n, e, t, r) => {
+  var s, o;
+  for (; t.at < n.length && n[t.at].start < e; ) r.push(n[t.at]), t.at += 1;
+  let i = r.length;
+  for (; i > 0 && r[i - 1].end <= e; ) i -= 1;
+  if (i < r.length) {
+    let l = 0;
+    for (let a = 0; a < i; a += 1) r[a].end > e && (r[l] = r[a], l += 1);
+    r.length = l;
+  }
+  return (o = (s = r.at(-1)) == null ? void 0 : s.start) != null ? o : -1;
+};
+var $n = (n, e, t, r) => {
+  let { text: i } = n, s = [], o = st(n, t), l = ot(n, e, o, t, r).sort((d, f) => d.start - f.start || f.end - d.end), a = { at: 0 }, c = [], u = (d, f) => i[d] === f && Hn(n, d, o, t, r);
+  for (let d = e; d < i.length; d += 1) {
+    let f = i[d];
+    if (!(Dn.includes(f) && u(d, f))) continue;
+    let p = d + 1;
+    for (; p < i.length && u(p, f); ) p += 1;
+    let C = M(i, d), m = C ? d + 1 : d;
+    p > m && s.push(wn(f, m, p - m, C ? f : yn(i, d), _n(i, p), lt(l, m, a, c))), d = p - 1;
+  }
+  return s;
+};
+var at = (n, e) => (e.canOpen || n.canClose) && (n.count + e.count) % 3 === 0 && !(n.count % 3 === 0 && e.count % 3 === 0);
+var ct = (n, e) => n.marker !== e.marker ? false : e.marker === "~" ? n.count === e.count : !at(n, e);
+var ut = 14;
+var dt = (n) => n.marker === "~" ? 12 + n.count - 1 : (n.marker === "_" ? 6 : 0) + (n.canOpen ? 3 : 0) + n.count % 3;
+var en = (n) => Array.from({ length: ut }, () => n);
+var ft = (n) => n === "~" ? [12, 14] : n === "_" ? [6, 12] : [0, 6];
+var mt = (n, e, t) => {
+  let [r, i] = ft(e.marker);
+  for (let s = r; s < i; s += 1) n[s] > t && (n[s] = t);
+};
+var Bn = (n, e) => {
+  for (let t = 0; t < n.length; t += 1) n[t] > e && (n[t] = e);
+};
+var ht = (n, e, t, r, i) => {
+  for (; r.count > 0; ) {
+    let s = dt(r), o = n.length - 1, l = Math.max(e, t[s]);
+    for (; o >= l && !ct(n[o], r); ) o -= 1;
+    if (o < l) {
+      t[s] = n.length;
+      return;
+    }
+    let a = n[o], c = 1;
+    r.marker === "~" ? c = r.count : a.count >= 2 && r.count >= 2 && (c = 2), a.count -= c, r.count -= c, a.pairsOpened += 1, r.pairsClosed += 1, r.closesPartially = a.count > 0, i.push({ closer: r, opener: a, used: c }), a.count > 0 ? (mt(t, a, o), n.length = o + 1) : n.length = o, Bn(t, n.length);
+  }
+};
+var gt = (n, e, t) => {
+  var o, l, a, c;
+  let r = [], i = [], s = [en(0)];
+  for (let u of n) {
+    if (!e(u)) {
+      for (let d = 0; d < u.pairsClosed; d += 1) r.length = (o = i.pop()) != null ? o : 0, s.pop(), Bn((l = s.at(-1)) != null ? l : [], r.length);
+      for (let d = 0; d < u.pairsOpened; d += 1) i.push(r.length), s.push(en(r.length));
+      continue;
+    }
+    u.canClose && ht(r, (a = i.at(-1)) != null ? a : 0, (c = s.at(-1)) != null ? c : en(0), u, t), u.canOpen && u.count > 0 && r.push(u);
+  }
+  return r;
+};
+var v = (n) => n.marker === "~";
+var Pn = (n) => n.marker !== "~";
+var pt = (n) => {
+  let e = n.find((t) => !v(t) || t.length <= 2);
+  return e && v(e) ? [v, Pn] : [Pn, v];
+};
+var Un = (n) => {
+  let e = /* @__PURE__ */ new Map();
+  for (let s of n) {
+    let o = e.get(s.scope);
+    o ? o.push(s) : e.set(s.scope, [s]);
+  }
+  let t = [], r = pt(n), i = [];
+  for (let [s, o] of e) {
+    let l = r.flatMap((a) => gt(o, a, t));
+    s === -1 && (i = l);
+  }
+  return { literal: n.reduce((s, o) => s + o.count, 0), open: i.sort((s, o) => o.index - s.index), pairs: t, runs: n };
+};
+var q = (n, e, t = false) => {
+  let r = g(n);
+  return Un($n(r, y(r), e, t));
+};
+var Fn = (n, e, t, r = false) => {
+  let i = g(n), s = y(i);
+  return { cjkAutolinkBoundary: r, inlineMath: t, insertAt: e, runs: $n(i, s, t, r), slow: s > e || e > 0 && ($(i, e - 1) || O(i, e - 1, t) || L(i, e - 1)), text: n };
+};
+var bt = (n, e) => n.text.slice(0, n.insertAt) + e + n.text.slice(n.insertAt);
+var z = (n, e) => {
+  if (n.slow) return q(bt(n, e), n.inlineMath, n.cjkAutolinkBoundary);
+  let { insertAt: t, text: r } = n, i = n.runs.map((c) => E(I({}, c), { closesPartially: false, count: c.length, pairsClosed: 0, pairsOpened: 0 })), s = _n(r, t), o = (c) => c < e.length ? e[c] : s, l = 0, a = i.at(-1);
+  if (a && a.scope === -1 && a.index + a.length === t) {
+    for (; e[l] === a.marker; ) l += 1;
+    a.length += l, a.count = a.length, a.nextChar = o(l), Nn(a);
+  }
+  for (; l < e.length; ) {
+    let c = l + 1;
+    for (; e[c] === e[l]; ) c += 1;
+    i.push(wn(e[l], t + l, c - l, l === 0 ? yn(r, t) : e[l - 1], o(c), -1)), l = c;
+  }
+  return Un(i);
+};
+var Ln = (n) => n.opener.marker === "~" ? "~" : n.opener.marker + n.used;
+var kt = (n) => {
+  var i, s;
+  let e = [...n].sort((o, l) => o.opener.index - l.opener.index || l.closer.index - o.closer.index), t = /* @__PURE__ */ new Map(), r = [];
+  for (let o of e) {
+    for (; ((s = (i = r.at(-1)) == null ? void 0 : i.closer.index) != null ? s : Number.POSITIVE_INFINITY) < o.closer.index; ) r.pop();
+    let l = r.at(-1);
+    t.set(o, l && l.opener.index === o.opener.index ? t.get(l) : l), ((l == null ? void 0 : l.opener.index) !== o.opener.index || l.closer !== o.closer) && r.push(o);
+  }
+  return t;
+};
+var At = (n) => D(n.opener.prevChar) && !U(n.opener.nextChar) && !D(n.opener.nextChar);
+var It = (n, e) => {
+  let t = (i) => i.closer.index + i.closer.length > e, r = kt(n.pairs);
+  return n.pairs.some((i) => {
+    let s = r.get(i);
+    return s !== void 0 && Ln(s) === Ln(i) && (t(i) || t(s) && !At(i));
+  });
+};
+var Et = /[^\s*_~]/;
+var Mt = (n) => {
+  let e = n.text.lastIndexOf(`
+`, n.insertAt - 1) + 1, { contentStart: t } = B(n.text, e, n.insertAt);
+  return !Et.test(n.text.slice(t, n.insertAt));
+};
+var Kn = (n, e, t, r, i) => {
+  if (Mt(t)) return;
+  let s = z(t, r);
+  if (s.literal > e - r.length) return;
+  let o = new Map(n.runs.map((a) => [a.index, a.count]));
+  return s.runs.every((a) => {
+    var c;
+    return i.has(a.index) || a.index + a.length > t.insertAt ? a.count === 0 : a.count === ((c = o.get(a.index)) != null ? c : 0);
+  }) && !It(s, t.insertAt) ? s.literal : void 0;
+};
+var N = (n) => {
+  let e = g(n);
+  if (e.openFence) return n;
+  let t = e.openSpan;
+  if (!t || t.start < y(e)) return n;
+  let r = n.length;
+  for (; r > 0 && _(n[r - 1]); ) r -= 1;
+  let i = n.slice(t.start + t.runLength, r);
+  if (!i || G.test(i)) return n;
+  let s = 0, o = r - 1;
+  for (; o >= 0 && n[o] === "`"; ) s += 1, o -= 1;
+  if (s >= t.runLength) return n;
+  let l = r - s, a = n.lastIndexOf(`
+`, l - 1) + 1, u = s > 0 && t.runLength >= 3 && n.slice(a, l).trim() === "" ? ` ${"`".repeat(t.runLength)}` : "`".repeat(t.runLength - s);
+  return n.slice(0, r) + u + n.slice(r);
+};
+var sn = (n) => n.marker === "~" ? "strikethrough" : n.count >= 3 ? "boldItalic" : n.count === 2 && n.marker === "*" ? "bold" : "italic";
+var Ot = (n) => {
+  let e = n.length;
+  for (; e > 0 && _(n[e - 1]); ) e -= 1;
+  return n[e - 1] === "\\" && !M(n, e - 1) ? e - 1 : e;
+};
+var Rt = (n, e, t) => t === "" ? n : n.slice(0, e) + t + n.slice(e);
+var Wn = (n, e, t) => {
+  let r = e - 1;
+  for (; r >= 0 && G.test(n[r]); ) r -= 1;
+  let i = /* @__PURE__ */ new Map();
+  for (let o = 1; o < t.runs.length; o += 1) i.set(t.runs[o].index, t.runs[o - 1]);
+  let s = /* @__PURE__ */ new Map();
+  for (let o of t.pairs) s.has(o.closer.index) || s.set(o.closer.index, o.opener);
+  return { firstClosedBy: s, lastContent: r, previousRun: i };
+};
+var Tt = /^[A-Za-z0-9]$/;
+var Ct = /^[\p{L}\p{N}]/u;
+var tn = (n) => Tt.test(n);
+var St = (n, e, t) => {
+  var s, o;
+  if (!(e.marker === "*" && tn((s = n[e.index - 1]) != null ? s : "") && Ct.test(n.slice(e.index + e.length, e.index + e.length + 2)))) return false;
+  let r = t.previousRun.get(e.index);
+  if (!((r == null ? void 0 : r.marker) === "*" && [...n.slice(r.index + r.length, e.index)].every(tn))) return true;
+  let i = t.firstClosedBy.get(r.index);
+  return i !== void 0 && tn((o = n[i.index - 1]) != null ? o : "");
+};
+var Pt = /^[,;]/;
+var Lt = (n, e) => {
+  var t, r;
+  return _((t = n[e.index - 1]) != null ? t : " ") && Pt.test((r = n[e.index + e.length]) != null ? r : "");
+};
+var Dt = (n, e) => n[e.index - 1] === e.marker && M(n, e.index - 1);
+var xn = /\S/g;
+var yt = (n, e) => {
+  let t = n.indexOf(`
+`, e.index + e.length);
+  return t === -1 ? false : (xn.lastIndex = t, xn.test(n));
+};
+var _t = (n, e, t) => e.index + e.length > t.lastContent || e.marker === "~" && e.count === 1 || e.marker === "_" && e.length >= 4 || St(n, e, t) || Lt(n, e) || Dt(n, e);
+var Nt = 4;
+var vn = 16;
+var wt = 25e4;
+var qn = (n, e) => (n.remaining -= e.base.runs.length + 1, n.remaining >= 0);
+var Ht = (n, e, t, r, i) => {
+  let s = new Set(r), o;
+  for (let l of i) {
+    if (!qn(e, n)) return;
+    let a = Kn(n.match, n.literal, n.base, t.closers + l, s);
+    a !== void 0 && (!o || a < o.literal) && (o = { closers: t.closers + l, literal: a, targets: r });
+  }
+  return o;
+};
+var $t = (n, e) => {
+  let [t] = n, r = t.marker.repeat(t.count - e), i = true;
+  for (let s of n.slice(1)) r += s.marker.repeat(s.count), i && (i = s.marker === t.marker);
+  if (!(r.length > vn)) return i ? Array.from({ length: r.length + e + 2 }, (s, o) => t.marker.repeat(o + 1)) : Array.from({ length: e + 1 }, (s, o) => t.marker.repeat(o) + r);
+};
+var Bt = (n) => {
+  var r;
+  let e = /* @__PURE__ */ new Map();
+  for (let i of n) {
+    let s = i.marker + i.count;
+    e.set(s, [...(r = e.get(s)) != null ? r : [], i]);
+  }
+  if (e.size > 1 && e.size < n.length) return;
+  let t = /* @__PURE__ */ new Set();
+  for (let i of e.values()) {
+    if (i.length > 1 && (i[0].count === 1 || i[0].marker === "~")) return;
+    i.length % 2 === 1 && t.add(i.reduce((s, o) => o.index > s.index ? o : s));
+  }
+  return n.filter((i) => t.has(i));
+};
+var Gn = (n, e, t, r) => {
+  var C;
+  let { flags: i, gates: s, text: o, trailing: l } = n, a = [];
+  for (let m of t) if (!(m.length > vn || !i[sn(m)]) && !_t(o, m, s) && (a.push(m), a.length > Nt)) return e;
+  let c = (C = Bt(a)) == null ? void 0 : C.filter((m) => !yt(o, m));
+  if (c === void 0) return e;
+  let u = (m, b) => {
+    let [R] = b, A = [...m.targets, ...b.map((se) => se.index)], ie = m.closers === "" && (l == null ? void 0 : l.marker) === R.marker ? Math.min(l.count, R.count - 1) : 0, dn = $t(b, ie);
+    if (!dn) return false;
+    let F = Ht(n, r, m, A, dn);
+    if (!(F === void 0 && r.remaining < 0)) return F && Object.assign(m, F), F !== void 0;
+  }, d = (m) => {
+    let b = E(I({}, e), { targets: [...e.targets] });
+    for (let R = 0; R < m.length; R += 1) {
+      if (R < m.length - 1) {
+        let A = u(b, m.slice(R));
+        if (A === void 0) return;
+        if (A) break;
+      }
+      if (u(b, [m[R]]) === void 0) return;
+    }
+    return b;
+  }, f = [[]];
+  for (let m of c) f.push(...f.map((b) => [...b, m]));
+  f.reverse();
+  let p = e;
+  for (let m of f) if (m.length > 0) {
+    let b = d(m);
+    if (!b) return;
+    b.literal < p.literal && (p = b);
+  }
+  return p;
+};
+var jn = (n, e, t, r = []) => {
+  let i = Gn(n, { closers: "", literal: n.literal, targets: r }, e, t);
+  for (; i && i.closers !== ""; ) {
+    if (!qn(t, n)) return;
+    let s = z(n.base, i.closers).open.filter((l) => l.index < n.insertAt), o = Gn(n, i, s, t);
+    if (!o || o.closers === i.closers) {
+      i = o;
+      break;
+    }
+    i = o;
+  }
+  return i;
+};
+var rn = (n, e) => {
+  let t = Ot(n), r = q(n, e.inlineMath, e.cjkAutolinkBoundary), i = r.runs.at(-1), s = i && i.index + i.length === t ? i : void 0, o = { base: Fn(n, t, e.inlineMath, e.cjkAutolinkBoundary), flags: e, gates: Wn(n, t, r), insertAt: t, literal: r.literal, match: r, text: n, trailing: s }, l = { remaining: wt }, a = jn(o, r.open, l);
+  if (s && s.count < s.length) {
+    let c = q(n.slice(0, s.index), e.inlineMath, e.cjkAutolinkBoundary), u = E(I({}, s), { count: s.length }), d = s.count > 0 || s.closesPartially, f = E(I({}, c), { runs: [...c.runs, u] }), p = jn(E(I({}, o), { gates: Wn(n, t, f), literal: c.literal + u.count, match: f, trailing: u }), c.open, l, d ? [] : [s.index]);
+    if (!p) return n;
+    let C = new Set(p.targets), m = z(o.base, p.closers), b = new Map(r.runs.map((A) => [A.index, A.count])), R = m.runs.every((A) => A.index >= s.index || C.has(A.index) || A.count === b.get(A.index));
+    a && p.literal < a.literal && R && (a = p);
+  }
+  return a ? Rt(n, t, a.closers) : n;
+};
+var X = (n, e) => {
+  if (!(e.inlineCode && g(n).openSpan)) return rn(n, e);
+  let t = N(n);
+  if (t !== n) {
+    let i = rn(t, e);
+    return i === t ? n : i;
+  }
+  let r = rn(n, e);
+  return N(r) === r ? r : n;
+};
+var Ut = /<[a-zA-Z/][^>]*$/;
+var Ft = /[a-zA-Z/]/;
+var Kt = (n) => n.includes("$") || n.includes("\\(") || n.includes("\\[");
+var Wt = (n, e) => {
+  let t = n[e + 1];
+  return t !== void 0 && Ft.test(t);
+};
+var zn = (n) => {
+  let e = n.match(Ut);
+  if (!e || e.index === void 0) return n;
+  let t = Kt(n);
+  for (let r = e.index; r < n.length; r += 1) if (!(n[r] !== "<" || !Wt(n, r)) && !k(n, r) && !(t && nn(n, r))) return n.substring(0, r).trimEnd();
+  return n;
+};
+var xt = (n) => kn(n, "$");
+var Gt = (n) => {
+  let e = g(n), t = 0;
+  for (let r = 0; r < n.length; r += 1) {
+    if (n[r] === "\\") {
+      r += 1;
+      continue;
+    }
+    e.regions[r] === h.PROSE && n[r] === "$" && (r + 1 < n.length && n[r + 1] === "$" ? r += 1 : t += 1);
+  }
+  return t;
+};
+var jt = (n) => {
+  if (n.endsWith("$") && !n.endsWith("$$")) return `${n}$`;
+  let e = n.indexOf("$$");
+  return e !== -1 && n.indexOf(`
+`, e) !== -1 && !n.endsWith(`
+`) ? `${n}
+$$` : `${n}$$`;
+};
+var on = (n) => xt(n) % 2 === 0 ? n : jt(n);
+var ln = (n) => Gt(n) % 2 === 1 ? `${n}$` : n;
+var S = "streamdown:incomplete-image";
+var vt = (n, e, t, r) => {
+  if (K(n, e + 1) !== -1) return null;
+  let i = j(n, e);
+  if (i < r || k(n, i)) return null;
+  let s = i > 0 && n[i - 1] === "!", o = s ? i - 1 : i, l = n.substring(0, o), a = n.substring(i + 1, e);
+  return s ? `${l}![${a}](${S})` : t === "text-only" ? `${l}${a}` : `${l}[${a}](streamdown:incomplete-link)`;
+};
+var qt = (n, e) => {
   let t = new Int32Array(n.length).fill(-1), r = [];
   for (let i = 0; i < n.length; i += 1) w(e, i) || (n[i] === "[" ? r.push(i) : n[i] === "]" && r.length > 0 && (t[r.pop()] = i));
   return { closeOf: t, lastClose: n.lastIndexOf("]"), lastParen: n.lastIndexOf(")") };
 };
-var vn = (n, e, t, r) => {
-  for (let i = t; i < e; i++) if (n[i] === "[" && !M(n, i)) {
+var Xn = (n, e, t, r) => {
+  for (let i = t; i < e; i++) if (n[i] === "[" && !k(n, i)) {
     if (i > 0 && n[i - 1] === "!") continue;
-    let o = r.closeOf[i];
-    if (o === -1) return i;
-    if (o + 1 < n.length && n[o + 1] === "(" && r.lastParen >= o + 2) {
-      let s = sn(n, o + 1);
-      s !== -1 && (i = s);
+    let s = r.closeOf[i];
+    if (s === -1) return i;
+    if (s + 1 < n.length && n[s + 1] === "(" && r.lastParen >= s + 2) {
+      let o = K(n, s + 1);
+      o !== -1 && (i = o);
     }
   }
   return e;
 };
-var Wt = (n, e, t, r, i) => {
-  let o = e > 0 && n[e - 1] === "!", s = o ? e - 1 : e;
+var zt = (n, e, t, r, i) => {
+  let s = e > 0 && n[e - 1] === "!", o = s ? e - 1 : e;
   if (i.lastClose <= e) {
-    let a = n.substring(0, s);
-    if (o) {
+    let a = n.substring(0, o);
+    if (s) {
       let c = n.substring(e + 1);
-      return `${a}![${c}](${T})`;
+      return `${a}![${c}](${S})`;
     }
     if (t === "text-only") {
-      let c = vn(n, e, r, i);
+      let c = Xn(n, e, r, i);
       return n.substring(0, c) + n.substring(c + 1);
     }
     return `${n}](streamdown:incomplete-link)`;
   }
   if (i.closeOf[e] === -1) {
-    let a = n.substring(0, s);
-    if (o) {
+    let a = n.substring(0, o);
+    if (s) {
       let c = n.substring(e + 1);
-      return `${a}![${c}](${T})`;
+      return `${a}![${c}](${S})`;
     }
     if (t === "text-only") {
-      let c = vn(n, e, r, i);
+      let c = Xn(n, e, r, i);
       return n.substring(0, c) + n.substring(c + 1);
     }
     return `${n}](streamdown:incomplete-link)`;
   }
   return null;
 };
-var Kt = (n, e, t) => {
+var Xt = (n, e, t) => {
   let r = t.closeOf[e];
-  return r !== -1 && n[r + 1] === "(" && t.lastParen >= r + 2 && sn(n, r + 1) !== -1;
+  return r !== -1 && n[r + 1] === "(" && t.lastParen >= r + 2 && K(n, r + 1) !== -1;
 };
-var Gt = (n, e) => {
-  let t = h(n), r = y(t), i = n.lastIndexOf("](");
-  if (i >= r && !M(n, i)) {
-    let l = Ft(n, i, e, r);
+var Yt = (n, e) => {
+  let t = g(n), r = y(t), i = n.lastIndexOf("](");
+  if (i >= r && !k(n, i)) {
+    let l = vt(n, i, e, r);
     if (l !== null) return l;
   }
-  let o = xt(n, t), s = false;
+  let s = qt(n, t), o = false;
   for (let l = n.lastIndexOf("["); l >= r; l = l === 0 ? -1 : n.lastIndexOf("[", l - 1)) {
     let a = !(l > 0 && n[l - 1] === "!" || L(t, l) || w(t, l));
-    if (a && s) continue;
-    let c = a && Kt(n, l, o);
-    if (s || (s = c), !(c || M(n, l))) {
-      let u = Wt(n, l, e, r, o);
+    if (a && o) continue;
+    let c = a && Xt(n, l, s);
+    if (o || (o = c), !(c || k(n, l))) {
+      let u = zt(n, l, e, r, s);
       if (u !== null) return u;
     }
   }
   return n;
 };
-var vt = 32;
-var qn = (n, e) => {
+var Vt = 32;
+var Yn = (n, e) => {
   let t = n;
-  for (let r = 0; r < vt; r += 1) {
-    let i = Gt(t, e);
+  for (let r = 0; r < Vt; r += 1) {
+    let i = Yt(t, e);
     if (i === t) return i;
     t = i;
   }
   return t;
 };
-var qt = (n) => n.endsWith("](streamdown:incomplete-link)") || n.endsWith(`](${T})`);
-var ln = (n, e = "protocol", t = false) => {
-  let r = qn(n, e);
-  if (r !== n || !t || qt(n)) return r;
-  let i = h(n).openSpan;
+var Qt = (n) => n.endsWith("](streamdown:incomplete-link)") || n.endsWith(`](${S})`);
+var an = (n, e = "protocol", t = false) => {
+  let r = Yn(n, e);
+  if (r !== n || !t || Qt(n)) return r;
+  let i = g(n).openSpan;
   if (!i || n.lastIndexOf("[", i.start) === -1) return n;
-  let o = n.trimEnd(), s = N(o);
-  if (s === o) return n;
-  let l = qn(s, e);
-  return l === s ? n : l + n.slice(o.length);
+  let s = n.trimEnd(), o = N(s);
+  if (o === s) return n;
+  let l = Yn(o, e);
+  return l === o ? n : l + n.slice(s.length);
 };
-var Xt = /^-{1,2}$/;
-var zt = /^[\s]*-{1,2}[\s]+$/;
-var jt = /^={1,2}$/;
-var Yt = /^[\s]*={1,2}[\s]+$/;
-var zn = /^ {0,3}(?:[-+*]|(\d{1,9})[.)])(?: +|\t)/;
-var jn = /^ {0,3}>/;
-var Qt = /^[ \t]*/;
-var Zt = (n) => {
+var Zt = /(?:^|\s)(\*{1,2}|_{1,2}|~~)$/;
+var Jt = /^(?: {4}|\t)/;
+var nr = (n, e) => {
+  let t = 0;
+  for (let r = n.lastIndexOf(`
+`, e - 1) + 1; r < e; r += 1) {
+    let i = n[r];
+    i === "\\" ? r += 1 : t ? (i === "(" && (t += 1), i === ")" && (t -= 1)) : i === "]" && n[r + 1] === "(" && (t = 1, r += 1);
+  }
+  return t > 0;
+};
+var cn = (n, e) => {
+  let t = Zt.exec(n);
+  if (!t || t.index + t[0].length !== n.length) return n;
+  let r = t[1][0];
+  if ((e == null ? void 0 : e[sn({ marker: r, count: t[1].length })]) === false) return n;
+  let i = n.length - t[1].length, s = n.slice(n.lastIndexOf(`
+`, i - 1) + 1);
+  return Jt.test(s) || Sn(n, i, r) || k(n, i) || O(g(n), i, (e == null ? void 0 : e.inlineKatex) === true) || Cn(n, i) || nr(n, i) ? n : n.slice(0, i);
+};
+var er = /^-{1,2}$/;
+var tr = /^[\s]*-{1,2}[\s]+$/;
+var rr = /^[ \t]*-[ \t]+$/;
+var ir = /^={1,2}$/;
+var sr = /^[\s]*={1,2}[\s]+$/;
+var Qn = /^ {0,3}(?:[-+*]|(\d{1,9})[.)])(?: +|\t)/;
+var Zn = /^ {0,3}>/;
+var or = /^[ \t]*/;
+var lr = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)/;
+var ar = /^ {0,3}(?:#{1,6}(?:[ \t]|$)|`{3}|~{3}|<)/;
+var cr = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
+var ur = (n) => {
   var t, r;
   let e = 0;
-  for (let i of (r = (t = Qt.exec(n)) == null ? void 0 : t[0]) != null ? r : "") e += i === "	" ? 4 - e % 4 : 1;
+  for (let i of (r = (t = or.exec(n)) == null ? void 0 : t[0]) != null ? r : "") e += i === "	" ? 4 - e % 4 : 1;
   return e;
 };
-var Vt = (n) => {
+var dr = (n) => {
   for (let e = n.length - 1; e >= 0; e--) {
-    let t = n[e], r = zn.exec(t);
-    if ((r == null ? void 0 : r[1]) === void 0) return t.trim().length === 0 || !!r || jn.test(t);
+    let t = n[e], r = Qn.exec(t);
+    if ((r == null ? void 0 : r[1]) === void 0) return t.trim().length === 0 || !!r || Zn.test(t);
     if (r[1] === "1") return true;
   }
   return true;
 };
-var Jt = (n, e, t) => {
-  let r = zn.exec(n);
-  return r ? r[1] !== void 0 && !Vt(t) ? false : Zt(e) < r[0].length : jn.test(n);
+var fr = (n, e, t) => {
+  let r = Qn.exec(n);
+  return r ? r[1] !== void 0 && !dr(t) ? false : ur(e) < r[0].length : Zn.test(n);
 };
-var Yn = (n) => {
+var un = (n, e = Number.POSITIVE_INFINITY) => {
+  let t = 0, r = 0;
+  for (; t < e; ) {
+    let i = r;
+    for (; n[i] === " " && i - r < 3; ) i += 1;
+    if (n[i] !== ">") break;
+    t += 1, r = n[i + 1] === " " ? i + 2 : i + 1;
+  }
+  return { depth: t, rest: n.slice(r) };
+};
+var Vn = (n) => n.trim().length === 0 || ar.test(n) || cr.test(n);
+var mr = (n, e) => {
+  for (let t = n.length - 1; t >= 0; t--) {
+    let r = un(n[t]);
+    if (r.depth === e) return t < n.length - 1 && Vn(r.rest) ? -1 : t;
+    if (r.depth > e || Vn(r.rest) || lr.test(r.rest)) return -1;
+  }
+  return -1;
+};
+var Jn = (n) => {
   if (!n || typeof n != "string") return n;
   let e = n.lastIndexOf(`
 `);
   if (e === -1) return n;
-  let t = n.substring(e + 1), r = n.substring(0, e), i = t.trim();
-  if (Xt.test(i) && !t.match(zt)) {
-    let o = r.split(`
-`), s = o.at(-1);
-    if (s && s.trim().length > 0 && !Jt(s, t, o)) return `${n}​`;
-  }
-  if (jt.test(i) && !t.match(Yt)) {
-    let s = r.split(`
-`).at(-1);
-    if (s && s.trim().length > 0) return `${n}​`;
-  }
-  return n;
+  let t = un(n.substring(e + 1)), r = t.rest, i = r.trim(), s = er.test(i) && (!r.match(tr) || rr.test(r)), o = ir.test(i) && !r.match(sr);
+  if (!(s || o) || g(n).openFence) return n;
+  let l = n.substring(0, e).split(`
+`), a = mr(l, t.depth);
+  if (a === -1) return n;
+  let c = l.slice(0, a + 1), u = t.depth === 0 ? c : c.map((f) => {
+    let p = un(f, t.depth);
+    return p.depth < t.depth ? "" : p.rest;
+  }), d = u.at(-1);
+  return d && d.trim().length > 0 && !fr(d, r, u) ? `${n}​` : n;
 };
-var nr = String.raw`([\p{L}\p{N}_])~(?!~)(?=[\p{L}\p{N}_])`;
-var er = String.raw`<[a-z][\w-]*\s[^<>\n]*>`;
-var Qn = String.raw`[^\s"'<>\x60()\[\]]`;
-var Zn = String.raw`(?:${Qn}|\(${Qn}*\))*`;
-var tr = String.raw`(?:^|[^a-z])https?:\/\/${Zn}`;
-var rr = String.raw`(?:^|[\t\n\r (*_\[\]~])www\.${Zn}`;
-var ir = new RegExp(`(${er}|${tr}|${rr})|${nr}`, "giu");
-var Vn = (n) => !n || typeof n != "string" || !n.includes("~") ? n : n.replace(ir, (e, t, r, i) => {
+var hr = String.raw`([\p{L}\p{N}_])~(?!~)(?=[\p{L}\p{N}_])`;
+var gr = String.raw`<[a-z][\w-]*\s[^<>\n]*>`;
+var ne = String.raw`[^\s"'<>\x60()\[\]]`;
+var ee = String.raw`(?:${ne}|\(${ne}*\))*`;
+var pr = String.raw`(?:^|[^a-z])https?:\/\/${ee}`;
+var br = String.raw`(?:^|[\t\n\r (*_\[\]~])www\.${ee}`;
+var kr = new RegExp(`(${gr}|${pr}|${br})|${hr}`, "giu");
+var te = (n) => !n || typeof n != "string" || !n.includes("~") ? n : n.replace(kr, (e, t, r, i) => {
   if (t) return e;
-  let o = i + r.length;
-  return M(n, o) ? e : `${r}\\~`;
+  let s = i + r.length;
+  return k(n, s) ? e : `${r}\\~`;
 });
+var Ar = /^(?:[ \t]*>)*[ \t]*(?:[-+*]|\d+[.)])[ \t]+$/;
+var re = (n, e) => {
+  if (!n.endsWith(" ") || n.endsWith("  ")) return n;
+  let t = n.slice(n.lastIndexOf(`
+`) + 1);
+  if (Ar.test(t)) return n;
+  let r = n.slice(0, -1);
+  return e != null && e.pendingInlineMarkers && cn(r, e) !== r ? n : r;
+};
 var P = (n) => n !== false;
-var an = (n) => n === true;
-var S = { SINGLE_TILDE: 0, COMPARISON_OPERATORS: 5, HTML_TAGS: 10, SETEXT_HEADINGS: 15, LINKS: 20, EMPHASIS: 30, INLINE_CODE: 50, KATEX: 70, INLINE_KATEX: 75, DEFAULT: 100 };
-var or = [{ handler: { name: "singleTilde", handle: Vn, priority: S.SINGLE_TILDE }, optionKey: "singleTilde" }, { handler: { name: "comparisonOperators", handle: En, priority: S.COMPARISON_OPERATORS }, optionKey: "comparisonOperators" }, { handler: { name: "htmlTags", handle: Gn, priority: S.HTML_TAGS }, optionKey: "htmlTags" }, { handler: { name: "setextHeadings", handle: Yn, priority: S.SETEXT_HEADINGS }, optionKey: "setextHeadings" }, { handler: { name: "links", handle: ln, priority: S.LINKS }, optionKey: "links", earlyReturn: (n) => n.endsWith("](streamdown:incomplete-link)") || n.endsWith(`](${T})`) }, { handler: { name: "emphasis", handle: (n) => n, priority: S.EMPHASIS }, optionKey: "italic" }, { handler: { name: "inlineCode", handle: N, priority: S.INLINE_CODE }, optionKey: "inlineCode" }, { handler: { name: "katex", handle: en, priority: S.KATEX }, optionKey: "katex" }, { handler: { name: "inlineKatex", handle: tn, priority: S.INLINE_KATEX }, optionKey: "inlineKatex" }];
-var sr = (n, e, t) => {
-  let r = h(n);
-  if (r.openSpan || C(r, n.length - 1, e.inlineMath) || P(t == null ? void 0 : t.katex) && en(n) !== n || an(t == null ? void 0 : t.inlineKatex) && tn(n) !== n) return n;
-  let i = n.endsWith(`](${T})`) ? T : "streamdown:incomplete-link", o = n.length - i.length - 3, s = v(n, o);
-  if (s === -1) return n;
-  let l = `${n.slice(0, s + 1)}x${n.slice(o)}`, a = j(l, e), c = a.startsWith(l) ? a.slice(l.length) : "";
+var Y = (n) => n === true;
+var T = { SINGLE_TILDE: 0, COMPARISON_OPERATORS: 5, HTML_TAGS: 10, SETEXT_HEADINGS: 15, LINKS: 20, EMPHASIS: 30, INLINE_CODE: 50, KATEX: 70, INLINE_KATEX: 75, DEFAULT: 100 };
+var Ir = [{ handler: { name: "singleTilde", handle: te, priority: T.SINGLE_TILDE }, optionKey: "singleTilde" }, { handler: { name: "comparisonOperators", handle: En, priority: T.COMPARISON_OPERATORS }, optionKey: "comparisonOperators" }, { handler: { name: "htmlTags", handle: zn, priority: T.HTML_TAGS }, optionKey: "htmlTags" }, { handler: { name: "setextHeadings", handle: Jn, priority: T.SETEXT_HEADINGS }, optionKey: "setextHeadings" }, { handler: { name: "links", handle: an, priority: T.LINKS }, optionKey: "links", earlyReturn: (n) => n.endsWith("](streamdown:incomplete-link)") || n.endsWith(`](${S})`) }, { handler: { name: "emphasis", handle: (n) => n, priority: T.EMPHASIS }, optionKey: "italic" }, { handler: { name: "inlineCode", handle: N, priority: T.INLINE_CODE }, optionKey: "inlineCode" }, { handler: { name: "katex", handle: on, priority: T.KATEX }, optionKey: "katex" }, { handler: { name: "inlineKatex", handle: ln, priority: T.INLINE_KATEX }, optionKey: "inlineKatex" }];
+var Er = (n, e, t) => {
+  let r = g(n);
+  if (r.openSpan || O(r, n.length - 1, e.inlineMath) || P(t == null ? void 0 : t.katex) && on(n) !== n || Y(t == null ? void 0 : t.inlineKatex) && ln(n) !== n) return n;
+  let i = n.endsWith(`](${S})`) ? S : "streamdown:incomplete-link", s = n.length - i.length - 3, o = j(n, s);
+  if (o === -1) return n;
+  let l = `${n.slice(0, o + 1)}x${n.slice(s)}`, a = X(l, e), c = a.startsWith(l) ? a.slice(l.length) : "";
   if (c === "") return n;
   let u = n + c;
-  return j(u, e) === u ? u : n;
+  return X(u, e) === u ? u : n;
 };
-var lr = (n) => {
+var Mr = (n) => {
   var i;
-  let e = (i = n == null ? void 0 : n.linkMode) != null ? i : "protocol", t = { bold: P(n == null ? void 0 : n.bold), boldItalic: P(n == null ? void 0 : n.boldItalic), inlineCode: P(n == null ? void 0 : n.inlineCode), inlineMath: an(n == null ? void 0 : n.inlineKatex), italic: P(n == null ? void 0 : n.italic), strikethrough: P(n == null ? void 0 : n.strikethrough) }, r = t.bold || t.boldItalic || t.italic || t.strikethrough;
-  return or.filter(({ handler: o, optionKey: s }) => o.name === "links" ? P(n == null ? void 0 : n.links) || P(n == null ? void 0 : n.images) : o.name === "emphasis" ? r : o.name === "inlineKatex" ? an(n == null ? void 0 : n.inlineKatex) : P(n == null ? void 0 : n[s])).map(({ handler: o, earlyReturn: s }) => o.name === "links" ? { handler: A(E({}, o), { handle: (l) => ln(l, e, t.inlineCode) }), earlyReturn: e === "protocol" ? s : void 0, finish: r ? (l) => sr(l, t, n) : void 0 } : o.name === "emphasis" ? { handler: A(E({}, o), { handle: (l) => j(l, t) }), earlyReturn: s } : { handler: o, earlyReturn: s });
+  let e = (i = n == null ? void 0 : n.linkMode) != null ? i : "protocol", t = { bold: P(n == null ? void 0 : n.bold), boldItalic: P(n == null ? void 0 : n.boldItalic), cjkAutolinkBoundary: Y(n == null ? void 0 : n.cjkAutolinkBoundary), inlineCode: P(n == null ? void 0 : n.inlineCode), inlineMath: Y(n == null ? void 0 : n.inlineKatex), italic: P(n == null ? void 0 : n.italic), strikethrough: P(n == null ? void 0 : n.strikethrough) }, r = t.bold || t.boldItalic || t.italic || t.strikethrough;
+  return Ir.filter(({ handler: s, optionKey: o }) => s.name === "links" ? P(n == null ? void 0 : n.links) || P(n == null ? void 0 : n.images) : s.name === "emphasis" ? r : s.name === "inlineKatex" ? Y(n == null ? void 0 : n.inlineKatex) : P(n == null ? void 0 : n[o])).map(({ handler: s, earlyReturn: o }) => s.name === "links" ? { handler: E(I({}, s), { handle: (l) => an(l, e, t.inlineCode) }), earlyReturn: e === "protocol" ? o : void 0, finish: r ? (l) => Er(l, t, n) : void 0 } : s.name === "emphasis" ? { handler: E(I({}, s), { handle: (l) => X(l, t) }), earlyReturn: o } : { handler: s, earlyReturn: o });
 };
-var ar = (n) => {
+var Or = (n) => {
   let e = n.length - 1;
-  if (n[e] !== "\\" || I(n, e)) return false;
-  let t = h(n);
-  return t.regions[e] === f.PROSE && !C(t, e);
+  if (n[e] !== "\\" || M(n, e)) return false;
+  let t = g(n);
+  return t.regions[e] === h.PROSE && !O(t, e);
 };
-var cr = (n, e) => {
-  var l;
+var Rr = (n, e) => {
+  var a;
   if (!n || typeof n != "string") return n;
-  let t = n.endsWith(" ") && !n.endsWith("  ") ? n.slice(0, -1) : n, r = lr(e), i = ((l = e == null ? void 0 : e.handlers) != null ? l : []).map((a) => {
-    var c;
-    return { handler: A(E({}, a), { priority: (c = a.priority) != null ? c : S.DEFAULT }), earlyReturn: void 0, finish: void 0 };
-  }), o = [...r, ...i].sort((a, c) => {
-    var u, d;
-    return ((u = a.handler.priority) != null ? u : 0) - ((d = c.handler.priority) != null ? d : 0);
-  }), s = (a) => {
-    let c = a;
-    for (let { handler: u, earlyReturn: d, finish: g } of o) if (c = u.handle(c), d != null && d(c)) return g ? g(c) : c;
-    return c.endsWith(" ") && !c.endsWith("  ") ? c.slice(0, -1) : c;
+  let t = e != null && e.pendingInlineMarkers ? cn(n, e) : n, r = re(t, e), i = Mr(e), s = ((a = e == null ? void 0 : e.handlers) != null ? a : []).map((c) => {
+    var u;
+    return { handler: E(I({}, c), { priority: (u = c.priority) != null ? u : T.DEFAULT }), earlyReturn: void 0, finish: void 0 };
+  }), o = [...i, ...s].sort((c, u) => {
+    var d, f;
+    return ((d = c.handler.priority) != null ? d : 0) - ((f = u.handler.priority) != null ? f : 0);
+  }), l = (c) => {
+    let u = c;
+    for (let { handler: d, earlyReturn: f, finish: p } of o) if (u = d.handle(u), f != null && f(u)) return p ? p(u) : u;
+    return re(u, e);
   };
   try {
-    if (!ar(t)) return s(t);
-    let a = `${t}\\`, c = s(a);
-    return c === a ? t : c;
+    if (!Or(r)) return l(r);
+    let c = `${r}\\`, u = l(c);
+    return u === c ? r : u;
   } finally {
-    hn();
+    pn();
   }
 };
-var ci = cr;
+var wi = Rr;
 
 // scripts/orca-vendor/orca/chat-list-item-numbers.ts
 function keepTypedListItemNumber(list2, typed2, store) {
@@ -11600,7 +11759,7 @@ function parseMarkdown(text4) {
   if (text4.includes("[!")) forEachGitHubCallout(tree, (quote, kind) => quote.callout = kind);
   return tree;
 }
-var closeMarks = (text4) => ci(text4, { linkMode: "text-only", katex: false, inlineKatex: false });
+var closeMarks = (text4) => wi(text4, { linkMode: "text-only", katex: false, inlineKatex: false });
 export {
   closeMarks,
   parseMarkdown
