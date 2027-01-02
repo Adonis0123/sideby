@@ -326,7 +326,7 @@ In the panel, a click on a call copies it.
 
 ### A skill in a Chat
 
-Where Orca supports insertion, each click asks it to add the skill, even while it looks up the previous one. If Orca opens a list instead of showing a badge, select the matching skill. If the row says "Copied", only the call is on the clipboard. Paste it into your Chat. The last successful copy stays on the clipboard.
+Where Orca supports insertion, each click asks it to add the skill, even while it looks up the previous one. If Orca opens a list instead of showing a badge, select the matching skill. If the row says "Copied", paste it into your Chat. Orca opens its list with that skill chosen: press Enter or Tab to take it, then go on typing or press Enter again to send. The last successful copy stays on the clipboard.
 
 Good to know:
 
@@ -334,8 +334,8 @@ Good to know:
   - **Claude Code**: this works in Chats that Orca starts through sideby. There is nothing to set up.
   - **Antigravity CLI**: turn it on once. Click **Let skills run anywhere** at the bottom of the Skills tab, or run `sideby skills anywhere setup agy`. Both show the change first, and you can undo it.
 - If a row says "Paste at start of message", this is not on for that AI yet. At the start of a message the skill runs without it. `sideby skills anywhere` shows where it is on.
-- A copied Codex call has a space before `$deploy` to separate it from your draft. There is no space after it, so Codex can suggest the skill.
-- If a skill shares its name with a built-in Chat command such as `/clear`, type your prompt after `/clear ` before pressing Enter: Orca trims trailing spaces on send and runs a bare `/clear` as a Chat command.
+- No list after you paste `/deploy`? It stands right behind a word. Type a space or start a new line first, then paste. `$deploy` for Codex brings its own space.
+- If a skill shares its name with a built-in Chat command such as `/clear`, the list chooses the command, and Enter runs it: `/clear` then clears the conversation. To use the skill, type a space and your prompt behind it before you press Enter.
 
 On **Running** in Orca, a session that waits for your next prompt also offers up to three skills you use most at that point. One click there **sends** the skill to that session.
 

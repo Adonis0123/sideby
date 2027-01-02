@@ -15,8 +15,12 @@ const ANSWER_MS = 2_000
 // WHY: Orca runs plugins in Electron or in a runtime of its own (1.4.323), which names this folder only in its environment.
 export const resourcesOf = ({ resourcesPath, env }) => resourcesPath || env.ORCA_APP_RESOURCES_PATH || ''
 
-// A space after $name closes the Codex picker. A slash command can only start at character zero (ADR-0173).
-export const callText = (call) => (call.startsWith('$') ? ` ${call}` : `${call} `)
+/**
+ * The one form of a call on the clipboard (ADR-0178). WHY: Orca opens its list, with the skill chosen, only while the
+ * cursor touches the name, so white space after it breaks every paste into a Chat. A space in front would stop Claude
+ * Code from running a `/` call that starts the message; Codex needs one to keep `$name` off the word before it.
+ */
+export const callText = (call) => (call.startsWith('$') ? ` ${call}` : call)
 
 let client = null
 /** The tabs of one workspace on this computer's Orca, or null when it gives no answer. */

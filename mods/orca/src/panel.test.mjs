@@ -1577,7 +1577,7 @@ test('rapid terminal clicks keep their order and cannot follow a focus change (A
       ['term_a', '/draft '],
       ['term_a', '/plan '],
     ])
-    assert.equal(at.orca.clip, '/plan ')
+    assert.equal(at.orca.clip, '/plan')
     const next = deferred()
     at.holds.insert = { draft: next.promise }
     await at.tap(0)
@@ -1633,7 +1633,7 @@ test('a double click types once into a terminal, also when the panel learns betw
     at.orca.clip = ''
     now += 160
     await at.tap(1)
-    assert.equal(at.orca.clip, '/plan ')
+    assert.equal(at.orca.clip, '/plan')
     at.see('chat', 'chat_b', 'codex')
     at.leave()
     now += 160
@@ -1667,7 +1667,7 @@ test('a click made while the view opens belongs to the Chat of that moment, and 
         await at.settle()
         await at.tap(0)
         const once = count()
-        assert.equal(once, insert ? 1 : '/draft ')
+        assert.equal(once, insert ? 1 : '/draft')
         now += 100
         await at.tap(0)
         assert.equal(count(), once, 'a double click before anything is known')
@@ -1705,13 +1705,13 @@ test('what was typed but could not be copied leaves the row before it as it is (
   at.see('terminal', 'term_a', 'claude')
   at.orca.keeps = false
   await at.tap(1)
-  assert.deepEqual([at.orca.typed, at.orca.clip], [[['term_a', '/plan ']], '/draft '])
+  assert.deepEqual([at.orca.typed, at.orca.clip], [[['term_a', '/plan ']], '/draft'])
   assert.equal(at.says(0), 'Copied')
   at.orca.keeps = true
   at.see('terminal', 'term_b', 'claude')
   at.leave()
   await at.tap(1)
-  assert.equal(at.orca.clip, '/plan ')
+  assert.equal(at.orca.clip, '/plan')
   assert.equal(at.says(0).trim(), '')
   await at.close()
 })
@@ -1789,7 +1789,7 @@ test('slow clipboard writes, hung reopen lists, ranked pushes, cross-workspace t
     ])
     clipHold.resolve()
     await slowClip.settle()
-    assert.equal(slowClip.orca.clip, '/plan ')
+    assert.equal(slowClip.orca.clip, '/plan')
     await slowClip.close()
 
     const ranked = await mountSkills()

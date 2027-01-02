@@ -1,6 +1,6 @@
 # ADR-0168: Insert a skill directly when Orca offers `chat.insertInput`, and otherwise keep the Chat set across focus changes without Tab
 
-Date: 2026-12-30. Status: accepted; amended by ADR-0169: decision 2 (the picked set) is gone, decision 1 is tried wherever no terminal is in front, and decision 4 now covers a single skill and Antigravity CLI. Amends ADR-0162, ADR-0160 decision 4, ADR-0135 (`agy` manual skills) and ADR-0143. Clicks into a terminal stay as they were. Decision 4 is superseded by ADR-0177: a copy holds no path.
+Date: 2026-12-30. Status: accepted; amended by ADR-0169: decision 2 (the picked set) is gone, decision 1 is tried wherever no terminal is in front, and decision 4 now covers a single skill and Antigravity CLI. Amends ADR-0162, ADR-0160 decision 4, ADR-0135 (`agy` manual skills) and ADR-0143. Clicks into a terminal stay as they were. Decision 4 is superseded by ADR-0177: a copy holds no path. Decision 3 is superseded by ADR-0178: a copy ends with the name.
 
 ## Context
 

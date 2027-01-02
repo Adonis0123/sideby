@@ -2693,10 +2693,10 @@ test('a click types the call of the AI in front and copies it after; anywhere el
     const { say } = await ask(method, input)
     return [say, ...done]
   }
-  const ok = ['ask claude deploy', 'type term_a /deploy ', 'typed true', 'focus term_a', 'copy /deploy ']
+  const ok = ['ask claude deploy', 'type term_a /deploy ', 'typed true', 'focus term_a', 'copy /deploy']
   assert.deepEqual(await click({ name: 'deploy', text: 'rm -rf x', terminal: 'term_z' }), [null, ...ok])
 
-  const tried = ['ask claude deploy', 'type term_a /deploy ', 'typed false', 'focus term_a', 'copy /deploy ']
+  const tried = ['ask claude deploy', 'type term_a /deploy ', 'typed false', 'focus term_a', 'copy /deploy']
   for (const code of ['action_failed', 'unavailable', 'timeout']) {
     refusal = code
     assert.deepEqual(await click(), ['no-answer', ...tried], 'it may be there, so no second try')
@@ -2716,7 +2716,7 @@ test('a click types the call of the AI in front and copies it after; anywhere el
     snap = inFront(orcaTab())
     assert.deepEqual(
       await click(),
-      [say, 'ask claude deploy', 'type term_a /deploy ', `typed ${typed}`, 'focus term_b', 'copy /deploy '],
+      [say, 'ask claude deploy', 'type term_a /deploy ', `typed ${typed}`, 'focus term_b', 'copy /deploy'],
       `the user left while Orca answered: ${code || 'accepted'}`,
     )
   }
@@ -2724,27 +2724,23 @@ test('a click types the call of the AI in front and copies it after; anywhere el
   snap = inFront(orcaTab())
   refusal = ''
   screen = null
-  assert.deepEqual(await click(), ['paste', 'focus term_a', 'copy /deploy '], 'no screen, no keys')
+  assert.deepEqual(await click(), ['paste', 'focus term_a', 'copy /deploy'], 'no screen, no keys')
   screen = { source: 'stream', tail: ['❯ old prompt'] }
   assert.deepEqual(
     await click(),
-    ['paste', 'focus term_a', 'copy /deploy '],
+    ['paste', 'focus term_a', 'copy /deploy'],
     'old output cannot authorize input',
   )
   screen = null
   whileReading = () => {
     snap = inFront(orcaTab({ terminal: 'term_b' }))
   }
-  assert.deepEqual(
-    await click(),
-    ['paste', 'focus term_b', 'copy /deploy '],
-    'the keyboard is not taken back',
-  )
+  assert.deepEqual(await click(), ['paste', 'focus term_b', 'copy /deploy'], 'the keyboard is not taken back')
   whileReading = () => {}
   snap = inFront(orcaTab())
   screen = { source: 'screen', tail: [] }
   hold = { reason: 'screen-unreadable' }
-  assert.deepEqual(await click(), ['screen-unreadable', 'ask claude deploy', 'focus term_a', 'copy /deploy '])
+  assert.deepEqual(await click(), ['screen-unreadable', 'ask claude deploy', 'focus term_a', 'copy /deploy'])
 
   // WHY: between the look and the keys the user may go on; a terminal nobody looks at any more gets none.
   hold = { text: '/deploy ' }
@@ -2754,12 +2750,12 @@ test('a click types the call of the AI in front and copies it after; anywhere el
       { agentStatus: { agentType: 'claude', state: 'waiting' } },
       'waits-for-you',
       'focus term_a',
-      'copy /deploy ',
+      'copy /deploy',
     ],
-    [{ agentStatus: { state: 'done' } }, 'no-host', 'focus term_a', 'copy /deploy '],
+    [{ agentStatus: { state: 'done' } }, 'no-host', 'focus term_a', 'copy /deploy'],
     [{ agentStatus: { agentType: 'codex', state: 'done' } }, 'copied', 'focus term_a', 'copy  $deploy'],
-    [{ terminal: 'term_b' }, 'copied', 'focus term_b', 'copy /deploy '],
-    [{ viewMode: 'chat' }, 'paste', 'copy /deploy '],
+    [{ terminal: 'term_b' }, 'copied', 'focus term_b', 'copy /deploy'],
+    [{ viewMode: 'chat' }, 'paste', 'copy /deploy'],
   ]
   for (const [more, say, ...then] of moves) {
     snap = inFront(orcaTab())
@@ -2800,20 +2796,20 @@ test('a click types the call of the AI in front and copies it after; anywhere el
       ...done.filter((d) => /^(type |copy)/.test(d)),
     ]
   }
-  const once = [null, null, null, 'type term_a /deploy ', 'copy /deploy ']
+  const once = [null, null, null, 'type term_a /deploy ', 'copy /deploy']
   assert.deepEqual(await twice(), once, 'one double click is one call')
   assert.deepEqual(
     await twice(() => {
       snap = inFront(orcaTab({ viewMode: 'chat' }))
     }),
-    [null, 'paste', 'paste', 'type term_a /deploy ', 'copy /deploy ', 'copy /deploy ', 'copy /deploy '],
+    [null, 'paste', 'paste', 'type term_a /deploy ', 'copy /deploy', 'copy /deploy', 'copy /deploy'],
     'a Chat that came to the front since gets its own',
   )
   assert.deepEqual(
     await twice(() => {
       snap = inFront(orcaTab())
     }),
-    ['paste', null, null, 'copy /deploy ', 'type term_a /deploy ', 'copy /deploy '],
+    ['paste', null, null, 'copy /deploy', 'type term_a /deploy ', 'copy /deploy'],
     'nobody left a Chat but the user, so the first press in the terminal is a new click',
   )
   snap = inFront(orcaTab())
@@ -2839,8 +2835,8 @@ test('a click types the call of the AI in front and copies it after; anywhere el
     assert.deepEqual(await click(), want)
   }
   const waits = { agentStatus: { agentType: 'claude', state: 'waiting' } }
-  await only(orcaTab(waits), ['waits-for-you', 'focus term_a', 'copy /deploy '])
-  const ended = ['no-host', 'focus term_a', 'copy /deploy ']
+  await only(orcaTab(waits), ['waits-for-you', 'focus term_a', 'copy /deploy'])
+  const ended = ['no-host', 'focus term_a', 'copy /deploy']
   await only(orcaTab({ agentStatus: { state: 'done' } }), ended)
   for (const [pid, want] of [
     [process.pid, [null, ...ok]],
@@ -2869,16 +2865,16 @@ test('a click types the call of the AI in front and copies it after; anywhere el
   await only({ ...restored, agentStatus: { state: 'done' } }, ended)
   await only({ ...restored, incarnationId: 'run-2' }, ended)
   whileAsking = () => (live = false)
-  await only(restored, ['no-host', 'ask codex deploy', 'typed false', 'focus term_a', 'copy /deploy '])
+  await only(restored, ['no-host', 'ask codex deploy', 'typed false', 'focus term_a', 'copy /deploy'])
   await only(restored, ended)
   whileAsking = () => {}
   hold = { text: '/deploy ' }
-  await only(orcaTab({ viewMode: 'chat' }), ['paste', 'copy /deploy '])
+  await only(orcaTab({ viewMode: 'chat' }), ['paste', 'copy /deploy'])
   const chat = { type: 'agent-session', id: 'chat_a', agent: 'codex', isActive: true, sessionId: 's1' }
   await only(chat, ['paste', 'copy  $deploy'])
-  await only({ type: 'browser', id: 'web' }, ['copied', 'copy /deploy '])
+  await only({ type: 'browser', id: 'web' }, ['copied', 'copy /deploy'])
   assert.equal((await ask('skills.front')).cutOff, false)
-  await only(null, ['copied', 'copy /deploy '])
+  await only(null, ['copied', 'copy /deploy'])
   assert.equal((await ask('skills.front')).cutOff, true, 'Orca does not say its tabs')
 
   assert.deepEqual(await click({ name: 'deploy', family: 'codex' }, 'skills.copy'), [
@@ -2895,6 +2891,19 @@ test('a click types the call of the AI in front and copies it after; anywhere el
     'the manifest names every access the clicks need',
   )
 })
+
+/**
+ * ADR-0178: when Orca 1.4.328 opens its list for the text before the cursor (`native-chat-picker-triggers.ts`).
+ * WHY: a test that only repeats the copied text passes with any text, also with one that no Chat makes a skill of.
+ */
+const OPENS_LIST = { '/': /^\/\S*$|\s\/[^\s/]*$/, $: /(?:^|\s)\$\S*$/ }
+function opensList(text, what) {
+  const opens = OPENS_LIST[text.trim()[0]]
+  for (const draft of ['', 'fix this ', '看一下\n'])
+    assert.match(draft + text, opens, `${what}: pasted behind ${JSON.stringify(draft)} Orca shows no list`)
+  if (text.startsWith(' '))
+    assert.equal(text.trim()[0], '$', `${what}: Claude Code runs no call behind a space`)
+}
 
 test('a click in a Chat copies the name of that one skill and nothing else, and says where it must stand first (ADR-0169, ADR-0177)', async () => {
   let anywhere = { claude: false, agy: false }
@@ -2968,25 +2977,26 @@ test('a click in a Chat copies the name of that one skill and nothing else, and 
     await new Promise((done) => setTimeout(done, 5))
     if (got.say === 'paste') assert.equal('taken' in got, false, 'nothing is picked')
     assert.doesNotMatch(clip, /SKILL\.md/, 'a path is never in what the user pastes')
+    if (clip !== 'kept') opensList(clip, name)
     return [got.say, clip]
   }
   for (const [agent, name, text, say = 'paste'] of [
-    ['claude', 'draft', '/draft '],
-    ['claude', 'own', '/own ', 'first'],
-    ['claude', 'mine', '/mine ', 'first'],
-    ['claude', 'seen', '/seen '],
-    ['claude', 'old-own', '/old-own ', 'first'],
-    ['claude', 'old-mine', '/old-mine ', 'first'],
+    ['claude', 'draft', '/draft'],
+    ['claude', 'own', '/own', 'first'],
+    ['claude', 'mine', '/mine', 'first'],
+    ['claude', 'seen', '/seen'],
+    ['claude', 'old-own', '/old-own', 'first'],
+    ['claude', 'old-mine', '/old-mine', 'first'],
     ['claude', 'sql', ' $sql', 'no-skill'],
-    ['agy', 'draft', '/draft '],
-    ['agy', 'own', '/own ', 'first'],
-    ['agy', 'mine', '/mine '],
-    ['agy', 'old-own', '/old-own ', 'first'],
-    ['agy', 'old-mine', '/old-mine '],
+    ['agy', 'draft', '/draft'],
+    ['agy', 'own', '/own', 'first'],
+    ['agy', 'mine', '/mine'],
+    ['agy', 'old-own', '/old-own', 'first'],
+    ['agy', 'old-mine', '/old-mine'],
     ['codex', 'draft', ' $draft'],
     ['codex', 'own', ' $own'],
-    ['grok', 'own', '/own '],
-    [undefined, 'own', '/own '],
+    ['grok', 'own', '/own'],
+    [undefined, 'own', '/own'],
     [undefined, 'sql', ' $sql'],
   ]) {
     at(agent)
@@ -3011,7 +3021,7 @@ test('a click in a Chat copies the name of that one skill and nothing else, and 
     for (const [agent, say] of Object.entries({ claude, agy })) {
       at(agent)
       await ask('skills.list')
-      assert.deepEqual(await click('own'), [say, '/own '], `${agent} with ${JSON.stringify(set)}`)
+      assert.deepEqual(await click('own'), [say, '/own'], `${agent} with ${JSON.stringify(set)}`)
     }
   }
   at('claude')
@@ -3019,7 +3029,7 @@ test('a click in a Chat copies the name of that one skill and nothing else, and 
   await ask('skills.use', { name: 'draft' })
   await ask('skills.use', { name: 'own' })
   await ask('skills.use', { name: 'draft' })
-  assert.equal(clip, '/draft ', 'one click, one skill, also the second time')
+  assert.equal(clip, '/draft', 'one click, one skill, also the second time')
   assert.deepEqual(await click('draft', { inserted: true, mirror: false }), [null, 'kept'])
   assert.deepEqual(await click('absent', { inserted: true }), [null, 'kept'])
   works = false
@@ -3037,14 +3047,14 @@ test('a click in a Chat copies the name of that one skill and nothing else, and 
   const place = (await ask('skills.list')).place
   const refused = { copyOnly: true, originFamily: 'claude', originPlace: place }
   const calls = host.calls.length
-  assert.deepEqual(await click('own', refused), ['first', '/own '])
+  assert.deepEqual(await click('own', refused), ['first', '/own'])
   tab = null
-  assert.deepEqual(await click('own', refused), ['paste', '/own '], 'nobody says which Chat that is')
+  assert.deepEqual(await click('own', refused), ['paste', '/own'], 'nobody says which Chat that is')
   assert.deepEqual(await click('sql', refused), ['paste', ' $sql'])
   for (const [was, is, text, say] of [
-    ['codex', 'claude', '/own ', 'first'],
+    ['codex', 'claude', '/own', 'first'],
     ['claude', 'codex', ' $own', 'paste'],
-    ['claude', 'agy', '/own ', 'first'],
+    ['claude', 'agy', '/own', 'first'],
   ]) {
     at(is)
     const stale = { originFamily: was, originPlace: place, originChat: 'another' }
@@ -3058,7 +3068,7 @@ test('a click in a Chat copies the name of that one skill and nothing else, and 
   at('claude')
   const { chatKey: originChat } = await ask('skills.front')
   tab = { ...tab, agent: undefined }
-  assert.deepEqual(await click('own', { ...refused, originChat }), ['first', '/own '])
+  assert.deepEqual(await click('own', { ...refused, originChat }), ['first', '/own'])
   tab = orcaTab({ agentStatus: { agentType: 'codex', state: 'done' } })
   assert.deepEqual(await click('own', refused), ['paste', ' $own'], 'a terminal came to the front since')
   assert.equal(
@@ -3146,7 +3156,7 @@ test('each AI gets its own call, and a click stays with the workspace it was mad
     },
   })
   activeWorker = await mountWorker(main, { host })
-  const call = (place, id) => `/deploy-${place}-${id} `
+  const call = (place, id) => `/deploy-${place}-${id}`
   for (const id of ['agy', 'claude']) {
     agent = id
     await ask('skills.list')
@@ -3298,7 +3308,7 @@ test('of quick clicks in a Chat the clipboard keeps the last one (ADR-0169)', as
   assert.equal(answered, false, 'no word before the clipboard has it')
   go()
   const said = (await Promise.all(clicks)).map((got) => got.say)
-  assert.equal(copied.at(-1), '/draft ')
+  assert.equal(copied.at(-1), '/draft')
   assert.equal(said.at(-1), 'paste', 'a Chat only gets the same copy once more')
 })
 
