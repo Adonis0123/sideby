@@ -10,6 +10,26 @@ import type { OrcaDeps } from '../panel/orca.ts'
 import { UserError } from './errors.ts'
 import { ownedFolder, readSmallFile, writeFileAtomic } from './fs-safe.ts'
 
+const ORCA_CALLER_VARS = [
+  'ORCA_TERMINAL_HANDLE',
+  'ORCA_AGENT_SESSION_ID',
+  'ORCA_PANE_KEY',
+  'ORCA_AGENT_PANE',
+  'ORCA_TAB_ID',
+  'ORCA_WORKTREE_ID',
+  'ORCA_WORKSPACE_ID',
+]
+
+/**
+ * ADR-0111 amendment: Orca files a worktree under the bot whose chat or terminal creates it, also with `--no-parent`
+ * (seen with Orca 1.4.328), and the user does not find this independent task under its project.
+ */
+export function withoutOrcaCaller<T extends Record<string, string | undefined>>(env: T): T {
+  const out = { ...env }
+  for (const name of ORCA_CALLER_VARS) delete out[name]
+  return out
+}
+
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 
 export interface OrcaOpenInput {

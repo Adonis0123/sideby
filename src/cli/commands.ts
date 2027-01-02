@@ -8341,7 +8341,7 @@ async function cmdOrcaOpen(
     )
   const [
     { askLauncher, launcherProblem, quote, safePath },
-    { orcaOpen, DEFAULT_OPEN_LIMIT },
+    { orcaOpen, withoutOrcaCaller, DEFAULT_OPEN_LIMIT },
     { systemOrca },
   ] = await Promise.all([
     import('../core/terminal.ts'),
@@ -8400,7 +8400,7 @@ async function cmdOrcaOpen(
   const out = await orcaOpen(
     {
       orca: orca.run,
-      createOrca: systemOrca(rt.env, { timeoutMs: 120_000 }).run,
+      createOrca: systemOrca(withoutOrcaCaller(rt.env), { timeoutMs: 120_000 }).run,
       sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     },
     {

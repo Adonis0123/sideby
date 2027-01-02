@@ -43,7 +43,7 @@
     }
   },
   "tests": {
-    "total": 1060,
+    "total": 1061,
     "files": {
       "mods/claude/hooks/register.test.ts": 9,
       "scripts/leak-check.test.ts": 1,
@@ -130,7 +130,7 @@
       "src/core/orca-chat-bindings.test.ts": 2,
       "src/core/orca-chat-launch.test.ts": 7,
       "src/core/orca-launch-link.test.ts": 1,
-      "src/core/orca-open.test.ts": 2,
+      "src/core/orca-open.test.ts": 3,
       "src/core/orca-plugin-catalog.test.ts": 6,
       "src/core/orca-shim.test.ts": 2,
       "src/core/orca-start.test.ts": 3,
@@ -1001,6 +1001,12 @@
         "reason": "ADR-0177: writing and exactly undoing entries in Antigravity CLI's hooks.json, and the pure rule for a skill name in a message",
         "from": 1059,
         "to": 1060
+      },
+      {
+        "date": "2027-01-02",
+        "reason": "tests pure logic callable without rendering: which variables the Orca create call hides",
+        "from": 1060,
+        "to": 1061
       }
     ]
   },

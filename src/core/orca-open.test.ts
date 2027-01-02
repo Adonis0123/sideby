@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { withFakeHome } from '../../testing/index.ts'
-import { orcaOpen } from './orca-open.ts'
+import { orcaOpen, withoutOrcaCaller } from './orca-open.ts'
 
 const REPO = '/demo/code/app'
 const WT = '/demo/orca/workspaces/app/fix-login'
@@ -29,6 +29,15 @@ function fakeOrca(terminals: object[][], worktrees: object[] = []) {
 const created = (calls: string[][]) => calls.some(([a, b]) => a === 'worktree' && b === 'create')
 
 describe('sideby orca open (ADR-0111)', () => {
+  it('hides who is calling from Orca and keeps the rest of the environment', () => {
+    const env = { PATH: '/bin', ORCA_USER_DATA_PATH: '/demo/orca', ORCA_TERMINAL_HANDLE: 'term_1' }
+    assert.deepEqual(withoutOrcaCaller({ ...env, ORCA_AGENT_SESSION_ID: 's1', ORCA_WORKTREE_ID: 'w1' }), {
+      PATH: '/bin',
+      ORCA_USER_DATA_PATH: '/demo/orca',
+    })
+    assert.equal(env.ORCA_TERMINAL_HANDLE, 'term_1')
+  })
+
   it('checks before it creates, finds the repository from one of its worktrees, and types into the first terminal that is in a tab', async () => {
     await withFakeHome(async (h) => {
       const stateDir = h.path('.local/state/sideby')
