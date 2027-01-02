@@ -703,6 +703,7 @@ Exit: 0 shown or done; 10 a change was shown and waits for --yes; 2 malformed co
   skills: `sideby skills list [--dir <path>] [--family <id>] [--account <a>] [--untried] [--limit <n>] [--json]
        sideby skills workflow [<id>|auto] [--dir <path>] [--yes] [--json]
        sideby skills manual [<name>...] [--off] [--dir <path>] [--account <a>] [--yes] [--json]
+       sideby skills anywhere [setup|teardown agy] [--yes] [--json]
        sideby skills [--dir <path>] [--json]
        sideby skills apply [--dir <path>] [--off] [--yes] [--json]
 
@@ -729,6 +730,10 @@ sideby starts from then on, in any folder, do not show them to the AI, so they t
 mistake; /<name> still runs them. Codex, Grok Build, pi and Antigravity CLI still show them (Codex can only turn a skill
 off, which would stop $<name> too). A skill whose own SKILL.md says disable-model-invocation: true is listed as set by
 the skill itself. The choice is config manualSkills; no skill file is changed.
+
+sideby skills anywhere: whether a skill you name behind other text runs in an Orca Chat (\`fix this /review\`). Claude
+Code gets it from sideby when Orca starts it through sideby. Antigravity CLI needs one entry in
+~/.gemini/config/hooks.json: setup shows it and adds it with --yes, teardown takes it out. Your message is not changed.
 
 Show your skill scopes: skills that belong to some folders only. A Claude Code or Codex session sideby starts (sideby
 run, short commands, pick commands, next, Auto Handoff, AI Tasks, headless runs too) in a git repository outside
@@ -1296,6 +1301,10 @@ export async function main(
   if (first === 'unattended-hook') {
     const { runUnattendedHook } = await import('../unattended/hook.ts')
     return runUnattendedHook(rest, process.env, process.stdin, { out: process.stdout, err: process.stderr })
+  }
+  if (first === 'skill-hook') {
+    const { runSkillCallHook } = await import('../skill-call/hook.ts')
+    return runSkillCallHook(rest, process.env, process.stdin.isTTY ? '' : process.stdin, process.stdout)
   }
   if (first === 'speed-line') {
     const { runSpeedLine } = await import('../speed/grok-line.ts')

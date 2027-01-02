@@ -1,11 +1,15 @@
-// ADR-0039: this mod only shows things. It changes no prompt, response, tool call or file; responses pass through
-// unchanged and only token counts and times are kept. ADR-0174: `/handover` asks sideby to hand this session over, and
+// ADR-0039: this mod changes no prompt, response, tool call or file; responses pass through unchanged and only token
+// counts and times are kept. ADR-0177: in a Chat it adds one note the user does not see, beside a message that calls a
+// skill by name, as Claude Code itself does in a terminal. ADR-0174: `/handover` asks sideby to hand this session over, and
 // only when the user types an account or presses its button.
 
 const PANE = 'sideby-sessions'
 const HAND = 'sideby-handover'
 const HOSTS = { claude: 'Claude Code', codex: 'Codex', grok: 'Grok Build', pi: 'pi', agy: 'Antigravity' }
 const MESSAGE_LINE = /^sideby message (\S+) from (.+)$/
+// WHY: the same rule as `src/skill-call/calls.ts`; a mod cannot import it.
+const SKILL_CALL = /(?<![A-Za-z0-9_./:~$}\])<-])\/([A-Za-z0-9](?:[\w.:-]*[\w-])?)(?![\w/-]|[.:]\w)/g
+const SKILL_SOURCES = new Set(['user', 'plugin'])
 const LABEL_EVERY_MS = 30_000
 const LABEL_SETTLED_MS = 5 * 60_000
 const LABEL_SAME_LOOKS = 2
@@ -392,6 +396,38 @@ async function copy($, press, value) {
   $.ui.toast(text.copied)
 }
 
+/** ADR-0177: the skills `text` calls behind its first word, which Claude Code starts by itself only in a terminal. */
+async function calledSkills($, text) {
+  const named = [...new Set([...text.matchAll(SKILL_CALL)].map((m) => m[1]))]
+  if (!named.length) return []
+  const mine = new Set((await $.command.list()).filter((c) => SKILL_SOURCES.has(c.source)).map((c) => c.name))
+  return named.filter((name) => mine.has(name))
+}
+
+const skillNote = (name) =>
+  `The user's message contains /${name}, which is the name of a skill. If they are asking you to run it, call the Skill tool with skill: "${name}", passing any arguments they gave as args. If they only mention it, do not run it.`
+
+/**
+ * WHY: one that only the user may call is refused by the Skill tool where the message starts with another skill, or where
+ * no space stands around the name, as in Chinese. The user did call it, so the note names its file.
+ */
+async function skillFile($, name) {
+  const config = (await $.env.get('CLAUDE_CONFIG_DIR')) || `${await $.env.get('HOME')}/.claude`
+  for (const dir of [`${config}/skills`, '.claude/skills']) {
+    const file = `${dir}/${name}/SKILL.md`
+    if (await $.fs.exists(file).catch(() => false)) return file
+  }
+}
+
+const fileNote = (name, file) =>
+  `The user's message contains /${name}, which is the name of a skill. If they are asking you to run it, read ${file} and follow it for this message, without the Skill tool. If they only mention it, do not run it.`
+
+async function noteOf($, e, name) {
+  const byTool = !e.command && e.text.split(/\s+/).includes(`/${name}`)
+  const file = byTool ? undefined : await skillFile($, name)
+  return file ? fileNote(name, file) : e.command ? undefined : skillNote(name)
+}
+
 export function register(on) {
   on('session.start', async ($, e, next) => {
     const locale =
@@ -425,6 +461,14 @@ export function register(on) {
       void paneIsOpen($, HAND).then((open) => open && readHand($, { api: hand.api }))
     return next(e)
   })
+
+  on('prompt.submit', async ($, e, next) => {
+    // WHY: typed in a terminal, Claude Code says this itself.
+    if (e.origin.kind === 'composer' || e.isMeta) return next(e)
+    const called = (await calledSkills($, e.text).catch(() => [])).filter((name) => name !== e.command?.name)
+    const notes = (await Promise.all(called.map((name) => noteOf($, e, name)))).filter(Boolean)
+    return next(notes.length ? { ...e, context: [...(e.context ?? []), ...notes] } : e)
+  }).catch((_$, e, next) => next(e))
 
   on('session.receive', async ($, e, next) => {
     const first = e.origin?.kind === 'peer' ? MESSAGE_LINE.exec(e.text.split('\n', 1)[0] ?? '') : null

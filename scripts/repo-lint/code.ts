@@ -19,6 +19,7 @@ const INTERNAL = new Set([
   'network-hook',
   'unattended-hook',
   'progress-hook',
+  'skill-hook',
   'speed-line',
   'agy-statusline',
   'agy-title',

@@ -310,6 +310,11 @@ const FAST_PATH_ENTRIES: readonly FastPathEntry[] = [
     allowed: ['speed/grok-line.ts', 'core/fs-safe.ts', 'core/leaf-util.ts', 'core/paths.ts'],
   },
   {
+    entry: 'skill-call/hook.ts',
+    mustReach: 'core/leaf-util.ts',
+    allowed: ['skill-call/hook.ts', 'skill-call/calls.ts', 'core/leaf-util.ts'],
+  },
+  {
     entry: 'progress/hook.ts',
     mustReach: 'core/progress-state.ts',
     allowed: [

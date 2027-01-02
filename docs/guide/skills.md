@@ -330,7 +330,10 @@ Where Orca supports insertion, each click asks it to add the skill, even while i
 
 Good to know:
 
-- Claude Code and Antigravity CLI start a `/name` skill only at the very start of a message. When the skill is in **Only when you call it** and that AI does not see it, sideby copies the path of its `SKILL.md` too (`/deploy (~/.agents/skills/deploy/SKILL.md)`), so the AI can find it behind a picture or other text. Paste any other skill at the start.
+- The name can stand anywhere in your message, such as `fix this /deploy`, also when you type it yourself. sideby tells the AI where the skill is, beside your message, which stays as you wrote it.
+  - **Claude Code**: this works in Chats that Orca starts through sideby. There is nothing to set up.
+  - **Antigravity CLI**: turn it on once. Click **Let skills run anywhere** at the bottom of the Skills tab, or run `sideby skills anywhere setup agy`. Both show the change first, and you can undo it.
+- If a row says "Paste at start of message", this is not on for that AI yet. At the start of a message the skill runs without it. `sideby skills anywhere` shows where it is on.
 - A copied Codex call has a space before `$deploy` to separate it from your draft. There is no space after it, so Codex can suggest the skill.
 - If a skill shares its name with a built-in Chat command such as `/clear`, type your prompt after `/clear ` before pressing Enter: Orca trims trailing spaces on send and runs a bare `/clear` as a Chat command.
 

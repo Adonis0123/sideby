@@ -1,6 +1,6 @@
 # ADR-0089: Unattended Mode for Antigravity CLI (`agy`)
 
-Status: accepted
+Status: accepted (ADR-0177 adds a second entry and how both go in and out)
 Date: 2026-11-26
 
 Amends ADR-0058 (Unattended Mode denies questions by schedule) and ADR-0047 (Antigravity CLI is a Main-only Family).

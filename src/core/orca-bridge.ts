@@ -1120,12 +1120,23 @@ export function createOrcaBridgeHandler(opts: BridgeHandlerOptions) {
       case 'skills.list': {
         const cwd = str(params, 'cwd')
         const [family, account] = [str(params, 'family'), str(params, 'account')]
-        return rt.skillList({
-          dir: cwd ? resolve(untildify(cwd, home)) : home,
-          ...(family ? { family } : {}),
-          ...(account ? { account } : {}),
-          ...(bool(params, 'all') ? { all: true } : {}),
-        })
+        const [list, anywhere] = await Promise.all([
+          rt.skillList({
+            dir: cwd ? resolve(untildify(cwd, home)) : home,
+            ...(family ? { family } : {}),
+            ...(account ? { account } : {}),
+            ...(bool(params, 'all') ? { all: true } : {}),
+          }),
+          rt.skillCalls(),
+        ])
+        return { ...list, anywhere }
+      }
+
+      // ADR-0177: with `apply` only after the user said yes in the panel to what the plan shows.
+      case 'skills.anywhere': {
+        const setup = rt.skillCallsSetup('agy')
+        if (bool(params, 'undo')) return setup.teardown()
+        return bool(params, 'apply') ? setup.apply() : setup.plan()
       }
 
       // ADR-0141: the choice is config `skillWorkflow`, the same for every list.

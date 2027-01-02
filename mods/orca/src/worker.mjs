@@ -1750,6 +1750,7 @@ async function bridgeSetOrcaTarget(value, signal) {
 
 const bridgeSetWorkflow = (params, signal) => bridgeSkills('skills.workflow', params, signal, 5_000)
 const bridgeSetManual = (params, signal) => bridgeSkills('skills.manual', params, signal, 5_000)
+const bridgeSetAnywhere = (params, signal) => bridgeSkills('skills.anywhere', params, signal, 10_000)
 async function bridgeSetOrcaAutoTag(enabled, signal) {
   const b = await bridgeClient.call('orca.autoTag', { enabled: Boolean(enabled) }, { signal })
   if (b.ok || (!b.bridgeError && !b.unsupported)) return b
@@ -2273,17 +2274,6 @@ function hidesSkill(s, family) {
   // own word for it, not the user's choice.
   return family === 'claude' ? Boolean(s.manual || s.manualBy) : s.manual === true
 }
-const skillFile = (origin) => (/[\\/]SKILL\.md$/.test(origin) ? origin : `${origin}/SKILL.md`)
-const folderOf = (path) => path.replace(/[\\/]SKILL\.md$/, '').replace(/[\\/][^\\/]+$/, '')
-const lookedInBy = (data, family) => data?.families?.find?.((f) => f.id === family)?.lookedIn
-/** ADR-0173: only a tie within this AI's folders needs its own load order. */
-function ownFile(origins, reads, ordered = false) {
-  if (!Array.isArray(origins) || !Array.isArray(reads)) return undefined
-  const own = origins.filter((path) => typeof path === 'string' && path && reads.includes(folderOf(path)))
-  if (!ordered && own.length > 1) return ''
-  return own.length ? skillFile(own[0]) : undefined
-}
-const SKILL_FILE_MS = 2_000
 
 const NEEDS_NEWER = 'The installed sideby does not list skills yet. Update sideby, then restart Orca.'
 async function bridgeSkills(method, params, signal, timeoutMs) {
@@ -2347,6 +2337,7 @@ let deps = {
   setOrcaAutoTag: bridgeSetOrcaAutoTag,
   setWorkflow: bridgeSetWorkflow,
   setManual: bridgeSetManual,
+  setAnywhere: bridgeSetAnywhere,
   platform: process.platform,
   findSideby: resolveSidebyExec,
   tagOrcaChat: bridgeTagOrcaChat,
@@ -2488,6 +2479,7 @@ export function setWorkerDepsForTest(overrides) {
     setOrcaAutoTag: overrides?.setOrcaAutoTag ?? bridgeSetOrcaAutoTag,
     setWorkflow: overrides?.setWorkflow ?? bridgeSetWorkflow,
     setManual: overrides?.setManual ?? bridgeSetManual,
+    setAnywhere: overrides?.setAnywhere ?? bridgeSetAnywhere,
     platform: overrides?.platform ?? process.platform,
     findSideby: overrides?.findSideby ?? (overrides ? async () => null : resolveSidebyExec),
     tagOrcaChat: overrides?.tagOrcaChat ?? bridgeTagOrcaChat,
@@ -4088,7 +4080,15 @@ export default function activate(orca) {
       .catch(() => null)
     if (!res?.ok)
       return { failed: { ok: false, why: res?.unsupported ? 'old' : res?.missing ? 'missing' : '' } }
-    const { skills = [], flow = [], scenes = [], flowIntro = '', workflow, workflows } = res.data ?? {}
+    const {
+      skills = [],
+      flow = [],
+      scenes = [],
+      flowIntro = '',
+      workflow,
+      workflows,
+      anywhere,
+    } = res.data ?? {}
     const tags = new Map(skills.map((s) => [s.name, []]))
     const steps = flow.flatMap((b) => b.steps.flatMap((x) => x.nodes))
     for (const at of [...scenes, ...steps])
@@ -4099,11 +4099,7 @@ export default function activate(orca) {
       const hosts = Object.entries(s.families ?? {}).filter(([, f]) => able(f))
       if (!hosts.length) return []
       const { name, hint, hintFrom, description, note, scene, installedAt, installedFrom } = s
-      const fileFor = (id) => ownFile(s.origins, lookedInBy(res.data, id))
-      hidden.set(
-        name,
-        new Map(['claude', 'agy'].filter((id) => hidesSkill(s, id)).map((id) => [id, fileFor(id)])),
-      )
+      hidden.set(name, new Set(['claude', 'agy'].filter((id) => hidesSkill(s, id))))
       return {
         name,
         calls: Object.fromEntries(hosts.map(([id, f]) => [id, f.invocation])),
@@ -4138,6 +4134,7 @@ export default function activate(orca) {
         flowIntro,
         workflow,
         workflows,
+        anywhere,
         flow: flow.map((b) => ({
           branch: b.branch,
           steps: b.steps.map((x) =>
@@ -4151,7 +4148,7 @@ export default function activate(orca) {
     return {
       rank,
       names: [...known],
-      known: { folder: cwd, calls: new Map(rows.map((s) => [s.name, s.calls])), hidden },
+      known: { calls: new Map(rows.map((s) => [s.name, s.calls])), hidden, anywhere },
     }
   }
 
@@ -4249,6 +4246,23 @@ export default function activate(orca) {
     shownSkills.clear()
     return { ok: true, changed: res.data?.changed !== false, list: await skillsNow() }
   })
+  // WHY: a file kept on one line would else push what is added out of sight.
+  const shortLines = (diff) =>
+    String(diff ?? '')
+      .split('\n')
+      .map((l) => (l.length > 200 ? `${l.slice(0, 80)} … ${l.slice(-80)}` : l))
+      .join('\n')
+  // ADR-0177: the one entry in Antigravity CLI's hooks file: what would change first, and the change after the user's yes.
+  orca.panels.handle('skills.anywhere', async (input) => {
+    const [undo, apply] = [input?.undo === true, input?.apply === true]
+    const res = await deps.setAnywhere(undo ? { undo } : { apply }, controller.signal).catch(() => null)
+    const at = undo ? (res?.data?.ok === true ? 'done' : '') : res?.data?.status
+    if (res?.ok && at === 'ready' && !apply) return { ok: true, diff: shortLines(res.data.diff) }
+    if (!res?.ok || !['done', 'enabled'].includes(at))
+      return { ok: false, why: String(res?.data?.message ?? '').slice(0, 500) }
+    shownSkills.clear()
+    return { ok: true, changed: res.data.changed === true, list: await skillsNow() }
+  })
   let keyboardTurn = 0
   orca.panels.handle('skills.front', async (input) => {
     if (input?.atClick === true) keyboardTurn++
@@ -4331,36 +4345,19 @@ export default function activate(orca) {
   const copyLast = async (text) => (await copyAs(++copies, text)) === 'copied'
 
   /**
-   * ADR-0169: the SKILL.md of the copy this AI loads, or '' where it sees the skill by itself or nobody says which file
-   * that is. A path of another AI's copy could be another text, so it is never given instead.
+   * ADR-0177: a Chat gets the call and nothing else, as the user would type it. Behind other text Claude Code and
+   * Antigravity CLI do not run a skill they hide, which sideby tells them beside the message; `first` where it cannot.
    */
-  async function hiddenFileOf(name, family, { folder, hidden }) {
-    const file = hidden.get(name)?.get(family)
-    if (file !== '') return file ?? ''
-    // WHY: asked about one AI, sideby puts the copy that AI loads first. That reads the folders again, well under 200 ms.
-    const own = deps
-      .listSkills({ ...(folder ? { cwd: folder } : {}), family, all: true }, controller.signal)
-      .then((res) => {
-        const from = res?.data?.skills?.find((s) => s.name === name)?.origins
-        return ownFile(from, lookedInBy(res?.data, family), true) ?? ''
-      })
-      .catch(() => '')
-    let timer
-    const late = new Promise((done) => {
-      timer = setTimeout(() => done(''), SKILL_FILE_MS)
-      timer.unref?.()
-    })
-    return Promise.race([own, late]).finally(() => clearTimeout(timer))
-  }
-  /**
-   * ADR-0169, ADR-0173: Codex finds `$name` once a space parts it from the word before.
-   * Claude Code and Antigravity CLI run `/name` only at the start, so a hidden skill brings its file along.
-   */
-  async function chatTextOf(name, family, known) {
+  function chatCopyOf(name, family, known, inTerminal) {
     const calls = known.calls.get(name)
     const own = Object.hasOwn(calls, family) ? calls[family] : undefined
-    const file = own ? await hiddenFileOf(name, family, known) : ''
-    return `${callText(own ?? callOf(calls))}${file ? `(${file}) ` : ''}`
+    // WHY: in a terminal, also one drawn as a Chat, Claude Code finds the name by itself.
+    const found = known.anywhere?.[family] === true || (inTerminal && family === 'claude')
+    const first = own && known.hidden.get(name)?.has(family) && !found
+    return {
+      text: callText(own ?? callOf(calls)),
+      say: family && !own ? 'no-skill' : first ? 'first' : 'paste',
+    }
   }
 
   // ADR-0139, ADR-0169: one click is one skill. The call goes to the AI's input in the terminal in front, or the panel
@@ -4378,10 +4375,10 @@ export default function activate(orca) {
       const known = await knownIn(place, now)
       const calls = known?.calls.get(name)
       return async () => {
-        const text = calls ? await chatTextOf(name, family, known) : ''
-        const got = text ? await copyAs(n, text) : 'not-copied'
-        const say = got !== 'copied' ? got : family && !calls[family] ? 'no-skill' : 'paste'
-        return { say, family: now.family, copied: got === 'copied' }
+        if (!calls) return { say: 'not-copied', family: now.family, copied: false }
+        const { text, say } = chatCopyOf(name, family, known, now.inTerminal === true)
+        const got = await copyAs(n, text)
+        return { say: got === 'copied' ? say : got, family: now.family, copied: got === 'copied' }
       }
     }
     if (opts.inserted) {

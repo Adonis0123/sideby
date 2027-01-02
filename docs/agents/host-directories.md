@@ -31,6 +31,11 @@ These continue the **Invariants** in `AGENTS.md`, and only hold what no check ca
 - Setup creates `hooks.json` exclusively, and changes it under the settings lock and only while its hash is unchanged.
 - Teardown reads the file again right before deleting it, and never removes a parent folder.
 
+## skills anywhere setup agy
+
+- The same file, lock and hash rules as `unattended setup agy`; each entry of sideby's is added and removed by itself.
+- `skill-hook` checks only whether a `SKILL.md` is there and reads `exclude` in the CLI's `skills.json`. It never opens a skill, and keeps or logs nothing of the message.
+
 ## unattended setup grok
 
 - Teardown removes the hook file only while it matches byte for byte, and the `hooks` folder only when that left it empty.

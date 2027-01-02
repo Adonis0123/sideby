@@ -2529,12 +2529,12 @@ test('only a terminal the user sees as one is typed into (ADR-0139)', () => {
     [
       'f: drawn as a Chat',
       inFront(orcaTab({ viewMode: 'chat' })),
-      { kind: 'chat', agent: 'claude', pane: 'term_a' },
+      { kind: 'chat', agent: 'claude', inTerminal: true, pane: 'term_a' },
     ],
     [
       'f: a Chat pane',
       inFront(orcaTab({ parentLayout: { chatLeafId: 'leaf_a' } })),
-      { kind: 'chat', agent: 'claude', pane: 'term_a' },
+      { kind: 'chat', agent: 'claude', inTerminal: true, pane: 'term_a' },
     ],
     ['an Orca Chat', inFront(chat), { kind: 'chat', agent: 'codex' }],
     [
@@ -2896,9 +2896,8 @@ test('a click types the call of the AI in front and copies it after; anywhere el
   )
 })
 
-test('a click in a Chat copies that one skill, written so that its AI runs it anywhere in a message (ADR-0169)', async () => {
-  const folders = ['~/.agents/skills', '~/x']
-  let reads = folders
+test('a click in a Chat copies the name of that one skill and nothing else, and says where it must stand first (ADR-0169, ADR-0177)', async () => {
+  let anywhere = { claude: false, agy: false }
   let clip = ''
   let works = true
   let screen = null
@@ -2908,7 +2907,6 @@ test('a click in a Chat copies that one skill, written so that its AI runs it an
   }
   const skill = (name, families, more) => ({
     name,
-    origins: [`~/.agents/skills/${name}`, `~/.claude/skills/${name}`],
     families: Object.fromEntries(
       Object.entries(families).map(([id, hides]) => [
         id,
@@ -2939,7 +2937,7 @@ test('a click in a Chat copies that one skill, written so that its AI runs it an
     listSkills: async () => ({
       ok: true,
       data: {
-        ...(reads && { families: ['claude', 'agy'].map((id) => ({ id, lookedIn: reads })) }),
+        ...(anywhere && { anywhere }),
         skills: [
           skill('draft', { claude: false, codex: false, agy: false, grok: false }),
           skill('own', { claude: true, codex: true, agy: true, grok: false }, own),
@@ -2947,8 +2945,6 @@ test('a click in a Chat copies that one skill, written so that its AI runs it an
           skill('seen', { claude: false }, mine),
           skill('old-own', { claude: null, agy: null }, own),
           skill('old-mine', { claude: null, agy: null }, mine),
-          skill('file', { claude: true }, { ...own, origins: ['~/x/file/SKILL.md'] }),
-          skill('nowhere', { claude: true }, { ...own, origins: [] }),
           skill('sql', { codex: false }),
         ],
       },
@@ -2971,23 +2967,21 @@ test('a click in a Chat copies that one skill, written so that its AI runs it an
     const got = await ask('skills.use', { name, ...more })
     await new Promise((done) => setTimeout(done, 5))
     if (got.say === 'paste') assert.equal('taken' in got, false, 'nothing is picked')
+    assert.doesNotMatch(clip, /SKILL\.md/, 'a path is never in what the user pastes')
     return [got.say, clip]
   }
-  const pathOf = (name) => `(~/.agents/skills/${name}/SKILL.md)`
   for (const [agent, name, text, say = 'paste'] of [
     ['claude', 'draft', '/draft '],
-    ['claude', 'own', `/own ${pathOf('own')} `],
-    ['claude', 'mine', `/mine ${pathOf('mine')} `],
+    ['claude', 'own', '/own ', 'first'],
+    ['claude', 'mine', '/mine ', 'first'],
     ['claude', 'seen', '/seen '],
-    ['claude', 'old-own', `/old-own ${pathOf('old-own')} `],
-    ['claude', 'old-mine', `/old-mine ${pathOf('old-mine')} `],
-    ['claude', 'file', '/file (~/x/file/SKILL.md) '],
-    ['claude', 'nowhere', '/nowhere '],
+    ['claude', 'old-own', '/old-own ', 'first'],
+    ['claude', 'old-mine', '/old-mine ', 'first'],
     ['claude', 'sql', ' $sql', 'no-skill'],
     ['agy', 'draft', '/draft '],
-    ['agy', 'own', `/own ${pathOf('own')} `],
+    ['agy', 'own', '/own ', 'first'],
     ['agy', 'mine', '/mine '],
-    ['agy', 'old-own', `/old-own ${pathOf('old-own')} `],
+    ['agy', 'old-own', '/old-own ', 'first'],
     ['agy', 'old-mine', '/old-mine '],
     ['codex', 'draft', ' $draft'],
     ['codex', 'own', ' $own'],
@@ -3008,14 +3002,19 @@ test('a click in a Chat copies that one skill, written so that its AI runs it an
   }
 
   at('claude')
-  for (const none of [undefined, []]) {
-    reads = none
-    await ask('skills.list')
-    assert.deepEqual(await click('own'), ['paste', '/own '])
-    assert.deepEqual(await click('file'), ['paste', '/file '], 'also where there is one copy')
+  for (const [set, claude, agy] of [
+    [{ claude: true, agy: false }, 'paste', 'first'],
+    [{ claude: false, agy: true }, 'first', 'paste'],
+    [undefined, 'first', 'first'],
+  ]) {
+    anywhere = set
+    for (const [agent, say] of Object.entries({ claude, agy })) {
+      at(agent)
+      await ask('skills.list')
+      assert.deepEqual(await click('own'), [say, '/own '], `${agent} with ${JSON.stringify(set)}`)
+    }
   }
-  reads = folders
-  await ask('skills.list')
+  at('claude')
 
   await ask('skills.use', { name: 'draft' })
   await ask('skills.use', { name: 'own' })
@@ -3038,18 +3037,18 @@ test('a click in a Chat copies that one skill, written so that its AI runs it an
   const place = (await ask('skills.list')).place
   const refused = { copyOnly: true, originFamily: 'claude', originPlace: place }
   const calls = host.calls.length
-  assert.deepEqual(await click('own', refused), ['paste', `/own ${pathOf('own')} `])
+  assert.deepEqual(await click('own', refused), ['first', '/own '])
   tab = null
   assert.deepEqual(await click('own', refused), ['paste', '/own '], 'nobody says which Chat that is')
   assert.deepEqual(await click('sql', refused), ['paste', ' $sql'])
-  for (const [was, is, text] of [
-    ['codex', 'claude', `/own ${pathOf('own')} `],
-    ['claude', 'codex', ' $own'],
-    ['claude', 'agy', `/own ${pathOf('own')} `],
+  for (const [was, is, text, say] of [
+    ['codex', 'claude', '/own ', 'first'],
+    ['claude', 'codex', ' $own', 'paste'],
+    ['claude', 'agy', '/own ', 'first'],
   ]) {
     at(is)
     const stale = { originFamily: was, originPlace: place, originChat: 'another' }
-    assert.deepEqual(await click('own', { ...stale, copyOnly: true }), ['paste', text], `${was} to ${is}`)
+    assert.deepEqual(await click('own', { ...stale, copyOnly: true }), [say, text], `${was} to ${is}`)
     assert.deepEqual(
       await click('own', { ...stale, inserted: true }),
       [null, text],
@@ -3059,7 +3058,7 @@ test('a click in a Chat copies that one skill, written so that its AI runs it an
   at('claude')
   const { chatKey: originChat } = await ask('skills.front')
   tab = { ...tab, agent: undefined }
-  assert.deepEqual(await click('own', { ...refused, originChat }), ['paste', `/own ${pathOf('own')} `])
+  assert.deepEqual(await click('own', { ...refused, originChat }), ['first', '/own '])
   tab = orcaTab({ agentStatus: { agentType: 'codex', state: 'done' } })
   assert.deepEqual(await click('own', refused), ['paste', ' $own'], 'a terminal came to the front since')
   assert.equal(
@@ -3097,17 +3096,12 @@ test('a click in a Chat copies that one skill, written so that its AI runs it an
   assert.ok(next < seq, 'by its name, not by a count or a clock')
 })
 
-test('each AI gets the file of the copy it loads, and a click stays with the workspace it was made in (ADR-0169)', async () => {
+test('each AI gets its own call, and a click stays with the workspace it was made in (ADR-0169)', async () => {
   let clip = ''
-  let copies
   let ws = 'a'
   let looking
   let agent = 'claude'
-  let answers = true
-  let ambiguous = false
-  let reading
   const asked = []
-  const folders = { claude: '~/.claude/skills', agy: '~/.agents/skills' }
   main.setWorkerDepsForTest({
     readSessions: async () => ({ sessions: [], error: null }),
     readOrcaChats: async () => null,
@@ -3120,33 +3114,10 @@ test('each AI gets the file of the copy it loads, and a click stays with the wor
     skillUsage: async () => ({ ok: true, data: { calls: {} } }),
     listSkills: async ({ cwd, family }) => {
       if (family) asked.push(family)
-      if (family && !answers) return { ok: false }
-      if (family) await reading
-      const at = cwd?.startsWith('/work/') ? `${cwd}/skills` : ''
-      const ids = family === 'agy' ? ['agy', 'claude'] : ['claude', 'agy']
-      const dir = (id) => (at ? `${at}/${id}` : folders[id])
-      const own = copies[ids[0]]
-      const state = (id) => ({
-        state: 'listed',
-        invocation: '/deploy',
-        ...(copies[id] ? { manual: true } : {}),
-        ...(own ? { hides: copies[id] } : {}),
-      })
-      return {
-        ok: true,
-        data: {
-          families: ids.map((id) => ({ id, lookedIn: ambiguous ? ids.map(dir) : [dir(id)] })),
-          skills: [
-            {
-              name: 'deploy',
-              manual: own,
-              ...(own ? { manualBy: 'own' } : {}),
-              origins: ids.map((id) => `${dir(id)}/deploy`),
-              families: { claude: state('claude'), agy: state('agy') },
-            },
-          ],
-        },
-      }
+      const at = /^\/work\/(\w)/.exec(cwd ?? '')?.[1] ?? 'none'
+      const state = (id) => ({ state: 'listed', invocation: `/deploy-${at}-${id}`, hides: true })
+      const families = { claude: state('claude'), agy: state('agy') }
+      return { ok: true, data: { skills: [{ name: 'deploy', manual: true, manualBy: 'own', families }] } }
     },
     readTabs: async () => ({
       ...inFront({ type: 'agent-session', id: `tab_${ws}`, agent, isActive: true, sessionId: ws }),
@@ -3175,50 +3146,13 @@ test('each AI gets the file of the copy it loads, and a click stays with the wor
     },
   })
   activeWorker = await mountWorker(main, { host })
-  const file = (place, id) => `/deploy (/work/${place}/skills/${id}/deploy/SKILL.md) `
-  for (const [claude, agy] of [
-    [true, true],
-    [true, false],
-    [false, true],
-  ]) {
-    copies = { claude, agy }
+  const call = (place, id) => `/deploy-${place}-${id} `
+  for (const id of ['agy', 'claude']) {
+    agent = id
     await ask('skills.list')
-    for (const [id, hidden] of Object.entries(copies)) {
-      agent = id
-      await ask('skills.use', { name: 'deploy' })
-      assert.equal(clip, hidden ? file('a', id) : '/deploy ', `${id} of ${JSON.stringify(copies)}`)
-    }
+    await ask('skills.use', { name: 'deploy' })
+    assert.equal(clip, call('a', id))
   }
-  assert.deepEqual(asked, [], 'the list already resolves one file per AI')
-  ambiguous = true
-  await ask('skills.list')
-  await ask('skills.use', { name: 'deploy' })
-  assert.equal(clip, file('a', 'agy'), 'multiple readable files require the AI-specific order')
-  assert.deepEqual(asked, ['agy'])
-  answers = false
-  await ask('skills.use', { name: 'deploy' })
-  assert.equal(clip, '/deploy ', 'no path is better than one of another AI')
-  answers = true
-
-  let release
-  reading = new Promise((done) => {
-    release = done
-  })
-  const first = ask('skills.use', { name: 'deploy' })
-  await new Promise((done) => setImmediate(done))
-  agent = 'claude'
-  const next = ask('skills.use', { name: 'deploy' })
-  await new Promise((done) => setImmediate(done))
-  const firstDone = asked.length
-  release()
-  assert.equal((await next).say, 'paste')
-  assert.equal((await first).say, 'replaced', 'a slow folder check cannot hold up another Chat')
-  assert.equal(clip, '/deploy ')
-  assert.equal(firstDone, 3, 'only the hidden skill needed a lookup')
-
-  copies = { claude: true, agy: true }
-  agent = 'claude'
-  await ask('skills.list')
   const { chatKey: originChat } = await ask('skills.front')
   const { place: originPlace } = await ask('skills.list')
   const origin = { name: 'deploy', originPlace, originChat, originFamily: 'claude' }
@@ -3227,16 +3161,16 @@ test('each AI gets the file of the copy it loads, and a click stays with the wor
     agent = is
     await ask('skills.list')
     await ask('skills.use', { name: 'deploy' })
-    assert.equal(clip, file('b', is))
+    assert.equal(clip, call('b', is))
     for (const how of ['inserted', 'copyOnly']) {
       clip = ''
       await ask('skills.use', { ...origin, [how]: true })
-      assert.equal(clip, file('a', 'claude'), `${how}, clicked before the user went to another workspace`)
+      assert.equal(clip, call('a', 'claude'), `${how}, clicked before the user went to another workspace`)
     }
   }
   for (const [from, its] of [
-    ['', '/deploy (~/.claude/skills/deploy/SKILL.md) '],
-    ['a', file('a', 'claude')],
+    ['', call('none', 'claude')],
+    ['a', call('a', 'claude')],
   ]) {
     ws = from
     agent = 'claude'
@@ -3269,6 +3203,51 @@ test('each AI gets the file of the copy it loads, and a click stays with the wor
   assert.equal((await ask('skills.use', { ...unknown, copyOnly: true })).say, 'not-copied')
   assert.equal((await ask('skills.use', { ...unknown, inserted: true })).copied, false)
   assert.equal(clip, 'kept', 'a place nobody listed is not read')
+  assert.deepEqual(asked, [], 'a click reads no folder again')
+})
+
+test("the entry for Antigravity CLI is added only with the user's yes, and a refusal says why (ADR-0177)", async () => {
+  const asked = []
+  let answer = { ok: true, data: { status: 'enabled' } }
+  let on = false
+  main.setWorkerDepsForTest({
+    readSessions: async () => ({ sessions: [], error: null }),
+    readOrcaChats: async () => null,
+    readOrcaCliAgents: async () => [],
+    skillUsage: async () => ({ ok: true, data: { calls: {} } }),
+    listSkills: async () => ({ ok: true, data: { skills: [], anywhere: { claude: false, agy: on } } }),
+    setAnywhere: async (params) => {
+      asked.push(params)
+      on = params.apply === true
+      return answer
+    },
+    readTabs: async () => null,
+    pollIntervalMs: 0,
+  })
+  activeWorker = await mountWorker(main, {
+    host: mockHost({
+      results: { 'workspace.readContext': { terminals: [] }, 'agents.list': { agents: [] } },
+    }),
+  })
+  assert.equal((await ask('skills.anywhere', {})).ok, true)
+  assert.deepEqual(asked.pop(), { apply: false }, 'a question alone changes nothing')
+  answer = {
+    ok: true,
+    data: { status: 'ready', diff: `-${'x\r'.repeat(20_000)}\n+${'x\r'.repeat(20_000)},\n+  "new"\n` },
+  }
+  const shown = (await ask('skills.anywhere', {})).diff
+  assert.ok(shown.length < 500 && shown.endsWith('+  "new"\n'), 'what is added is always in sight')
+  asked.pop()
+  answer = { ok: true, data: { status: 'enabled' } }
+  const added = await ask('skills.anywhere', { apply: true })
+  assert.equal(added.list.anywhere.agy, true)
+  answer = { ok: true, data: { ok: true } }
+  assert.equal((await ask('skills.anywhere', { undo: true })).list.anywhere.agy, false)
+  assert.deepEqual(asked, [{ apply: true }, { undo: true }])
+  answer = { ok: true, data: { status: 'blocked', message: 'it is a symbolic link' } }
+  assert.deepEqual(await ask('skills.anywhere', { apply: true }), { ok: false, why: 'it is a symbolic link' })
+  answer = { ok: false }
+  assert.deepEqual(await ask('skills.anywhere', { apply: true }), { ok: false, why: '' })
 })
 
 test('of quick clicks in a Chat the clipboard keeps the last one (ADR-0169)', async () => {

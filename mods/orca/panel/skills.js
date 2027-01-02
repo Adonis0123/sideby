@@ -32,6 +32,7 @@ const TEXT = {
   en: {
     search: 'Search skills',
     paste: () => 'Copied',
+    first: () => 'Copied. Paste at start of message.',
     limited: () => 'Orca rate limit. Try again shortly.',
     copying: () => 'Copying…',
     inserting: () => 'Inserting…',
@@ -86,6 +87,20 @@ const TEXT = {
     less: 'Show less',
     auto: 'Auto',
     cutOff: 'Cannot tell which tab is active here, so clicking a skill only copies it.',
+    anywhere: {
+      offer: 'In this chat, skills run only at the start of a message.',
+      turnOn: 'Let skills run anywhere',
+      ask: 'To let skills run anywhere, sideby will add one setting to ~/.gemini/config/hooks.json. It works in every Antigravity session on this computer. Your messages are not changed.',
+      change: 'See the change',
+      add: 'Add setting',
+      notNow: 'Not now',
+      busy: 'Saving…',
+      on: 'On. Skills now run anywhere in a message, also in chats already open.',
+      off: 'Setting removed. Skills run only at the start of a message again.',
+      undo: 'Undo',
+      failed: 'Could not update the setting. Nothing was changed.',
+      again: 'Try again',
+    },
     emptyTitle: 'No skills yet',
     emptyText: 'Ask your AI to write a skill, or add one with this command:',
     noMatchTitle: (q) => `No skills match “${q}”`,
@@ -102,6 +117,7 @@ const TEXT = {
   zh: {
     search: '搜索技能',
     paste: () => '已复制',
+    first: () => '已复制，请粘贴到消息最开头',
     limited: () => 'Orca 已限制连点，稍后再试',
     copying: () => '正在复制…',
     inserting: () => '正在填入…',
@@ -168,6 +184,20 @@ const TEXT = {
     less: '收起',
     auto: '自动',
     cutOff: '无法识别当前所在的标签页，点击技能只会复制。',
+    anywhere: {
+      offer: '在这个聊天里，技能只在消息开头生效。',
+      turnOn: '让技能在任意位置生效',
+      ask: '为了让技能在任意位置生效，sideby 会在 ~/.gemini/config/hooks.json 里添加一条设置，对本机所有 Antigravity 会话有效，不会改动你的消息。',
+      change: '查看改动',
+      add: '添加设置',
+      notNow: '暂不',
+      busy: '正在保存…',
+      on: '已开启，技能写在消息任意位置都能生效，已打开的聊天也一样。',
+      off: '已移除这条设置，技能又只在消息开头生效。',
+      undo: '撤销',
+      failed: '没能更新设置，没有改动任何内容。',
+      again: '重试',
+    },
     emptyTitle: '还没有技能',
     emptyText: '让 AI 写一个技能，或运行这条命令添加：',
     noMatchTitle: (q) => `没有找到「${q}」`,
@@ -198,7 +228,7 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
   let tries = 0
   let canInsert = typeof insertSkill === 'function'
   // WHY: `fresh` is seen since the view was opened (an older look only draws rows); undefined chatKey means unread.
-  let front = { family: '', terminal: false, chatKey: undefined, cutOff: false, fresh: false }
+  let front = { family: '', chat: false, terminal: false, chatKey: undefined, cutOff: false, fresh: false }
   /** WHY: counts what is one stay in this view, so an answer to a question from the stay before says nothing about now. */
   let stay = 0
   let heard = { worker: '', seq: 0, list: 0 }
@@ -291,6 +321,92 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
     { class: 'k-foot' },
     el('div', { class: 'k-fold-in' }, el('div', { class: 'k-foot-line' }, t.cutOff)),
   )
+  // ADR-0177: '' offers, then 'ask' (with `diff`), 'on', 'off', 'failed' (with `why`) or 'later'.
+  let anywhere = { at: '' }
+  let footSays = ''
+  let footHeld = false
+  async function setAnywhere(params) {
+    // WHY: the words stay while it is saved, so the line does not fold to one word and open again.
+    const buttons = [...foot.querySelectorAll('button')]
+    footHeld = foot.contains(document.activeElement)
+    for (const b of buttons) b.disabled = true
+    if (buttons[0]) buttons[0].textContent = t.anywhere.busy
+    footSays = ''
+    const got = await request('skills.anywhere', params).catch(() => null)
+    anywhere = got?.ok
+      ? { at: params.undo ? 'off' : 'on', undo: got.changed === true }
+      : { at: 'failed', why: got?.why, params }
+    if (got?.list) take(got.list)
+    drawFoot()
+  }
+  // WHY: the change is known before the user is asked for it, so a file sideby cannot change says so here.
+  async function askAnywhere() {
+    const got = await request('skills.anywhere', {}).catch(() => null)
+    if (got?.list) take(got.list)
+    anywhere = !got?.ok
+      ? { at: 'failed', why: got?.why }
+      : got.diff
+        ? { at: 'ask', diff: got.diff }
+        : { at: 'on' }
+    drawFoot()
+  }
+  function anywhereLine() {
+    const a = t.anywhere
+    const go = (at) => () => {
+      anywhere = { at }
+      drawFoot()
+    }
+    const row = (text, ...buttons) => [
+      el('p', { class: 'k-foot-text' }, text),
+      el(
+        'div',
+        { class: 'k-acts' },
+        buttons.map(([label, run]) => el('button', { class: 'k-btn', type: 'button', onclick: run }, label)),
+      ),
+    ]
+    if (anywhere.at === 'ask') {
+      const [text, acts] = row(a.ask, [a.add, () => setAnywhere({ apply: true })], [a.notNow, go('later')])
+      const change = el(
+        'details',
+        { class: 'k-foot-diff' },
+        el('summary', {}, a.change),
+        el('pre', {}, anywhere.diff),
+      )
+      return [text, change, acts]
+    }
+    if (anywhere.at === 'on')
+      return row(a.on, ...(anywhere.undo ? [[a.undo, () => setAnywhere({ undo: true })]] : []))
+    if (anywhere.at === 'off') return row(a.off, [a.turnOn, askAnywhere])
+    if (anywhere.at === 'failed') {
+      const { params } = anywhere
+      return row(anywhere.why || a.failed, [a.again, params ? () => setAnywhere(params) : askAnywhere])
+    }
+    return row(a.offer, [a.turnOn, askAnywhere])
+  }
+  function drawFoot() {
+    const some = list?.ok && list.skills.length > 0
+    const cannotTell = front.cutOff && !canInsert && some
+    const inChat = some && front.chat && front.family === 'agy'
+    // WHY: it can be changed elsewhere, and the list read since is right.
+    if (list?.anywhere && anywhere.at === (list.anywhere.agy ? 'off' : 'on')) anywhere = { at: '' }
+    const offer = inChat && (list.anywhere?.agy === false ? anywhere.at !== 'later' : anywhere.at !== '')
+    const wasOpen = foot.classList.contains('open')
+    foot.className = cannotTell || offer ? 'k-foot open' : 'k-foot'
+    // WHY: the text stays while its fold shuts, and the same text is not drawn again under the pointer.
+    const says = cannotTell ? 'cutOff' : offer ? JSON.stringify(anywhere) : footSays
+    if (says === footSays) return
+    footSays = says
+    const line = foot.querySelector('.k-foot-line')
+    const fold = line.parentElement
+    const was = line.offsetHeight
+    const held = footHeld || line.contains(document.activeElement)
+    footHeld = false
+    line.replaceChildren(...(cannotTell ? [t.cutOff] : anywhereLine()))
+    if (held) line.querySelector('button')?.focus({ preventScroll: true })
+    const to = line.offsetHeight
+    if (wasOpen && was !== to && !matchMedia('(prefers-reduced-motion: reduce)').matches)
+      fold.animate?.([{ height: `${was}px` }, { height: `${to}px` }], { duration: 160, easing: 'ease-out' })
+  }
   // WHY: a status inside a button is read by nobody, not even a screen reader.
   const live = el('p', { class: 'k-live', role: 'status' })
   const node = el(
@@ -435,6 +551,11 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
       !hasNewer(at, n)
     ) {
       const say = mine.limited && got.say === 'paste' ? 'limited' : got.say
+      // WHY: "Not now" is for now: who meets the limit again gets the offer again, and a click ends the word of success.
+      if (anywhere.at === (say === 'first' ? 'later' : 'on')) {
+        anywhere = { at: '' }
+        drawFoot()
+      }
       const gone = say === 'replaced' || (n < clip && copyHint(say))
       tell(at, gone ? null : say, { call, n, quiet: last !== mine })
     }
@@ -1172,8 +1293,7 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
     // WHY: morph keeps the mounted nodes, including the one under the pointer.
     for (const node of box.querySelectorAll('.k-say')) hints.get(node._key).node = node
     announce()
-    const cannotTell = front.cutOff && !canInsert && list?.ok && list.skills.length > 0
-    foot.className = cannotTell ? 'k-foot open' : 'k-foot'
+    drawFoot()
   }
 
   function clearFeedback() {
@@ -1187,6 +1307,7 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
     if (!got || !isNewest(got)) return
     const next = {
       family: got.family ?? front.family,
+      chat: got.chat === true,
       terminal: got.terminal === true,
       chatKey: got.chatKey,
       cutOff: got.cutOff === true,
@@ -1209,7 +1330,8 @@ export function createSkillsView({ el, svgIcon, morph, request, insertSkill, zh,
     if (opening && !front.fresh && last.stay === stay && last.chatKey === undefined)
       Object.assign(last, { chatKey, terminal: terminal === true, family: family ?? '' })
     // WHY: no answer says nothing about the tab in front, nor does a list the worker sends once its uses are counted.
-    if (!got.lost && family !== undefined) see({ family, terminal, chatKey, workerId, frontSeq, cutOff })
+    if (!got.lost && family !== undefined)
+      see({ family, chat, terminal, chatKey, workerId, frontSeq, cutOff })
     if (got.ok) tries = 0
     // WHY: a list on the screen stays when a later read fails or could not count the use, and the same list draws
     // nothing again.

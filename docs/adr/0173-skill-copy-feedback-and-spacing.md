@@ -1,6 +1,6 @@
 # ADR-0173: One paste format and one current copy in Orca Skills
 
-Date: 2026-12-31. Status: accepted. Amends ADR-0160 decision 3 for terminal screen reads, ADR-0141 decision 6 for the clipboard, ADR-0168 and ADR-0169 for Codex pastes, ADR-0139 and ADR-0141 for Codex terminal input, and ADR-0169 and ADR-0170 for a second click while Orca is inserting.
+Date: 2026-12-31. Status: accepted. Amends ADR-0160 decision 3 for terminal screen reads, ADR-0141 decision 6 for the clipboard, ADR-0168 and ADR-0169 for Codex pastes, ADR-0139 and ADR-0141 for Codex terminal input, and ADR-0169 and ADR-0170 for a second click while Orca is inserting. ADR-0177: a copy for a Chat holds no path.
 
 ## Context
 

@@ -2390,7 +2390,7 @@ async function runSetup(
   a: ParsedArgs,
   io: Io,
   rt: Runtime,
-  command: 'quota' | 'handoff' | 'unattended',
+  command: 'quota' | 'handoff' | 'unattended' | 'skills anywhere',
   sub: 'setup' | 'teardown',
   familyId: string,
   setup: ReturnType<Runtime['quotaSetup']>,
@@ -6951,8 +6951,9 @@ export async function cmdSkills(a: ParsedArgs, io: Io): Promise<number> {
   if (a.positionals[0] === 'list') return cmdSkillsList(a, io)
   if (a.positionals[0] === 'workflow') return cmdSkillsWorkflow(a, io)
   if (a.positionals[0] === 'manual') return cmdSkillsManual(a, io)
+  if (a.positionals[0] === 'anywhere') return cmdSkillsAnywhere(a, io)
   const usage =
-    'usage: sideby skills [--dir <path>] [--json] | sideby skills list [--dir <path>] [--family <id>] [--account <a>] [--untried] [--limit <n>] | sideby skills workflow [<id>|auto] [--dir <path>] [--yes] | sideby skills manual [<name>...] [--off] [--yes] | sideby skills apply [--dir <path>] [--off] [--yes]'
+    'usage: sideby skills [--dir <path>] [--json] | sideby skills list [--dir <path>] [--family <id>] [--account <a>] [--untried] [--limit <n>] | sideby skills workflow [<id>|auto] [--dir <path>] [--yes] | sideby skills manual [<name>...] [--off] [--yes] | sideby skills anywhere [setup|teardown agy] [--yes] | sideby skills apply [--dir <path>] [--off] [--yes]'
   if (a.positionals.length || a.rest.length) throw new UsageError(usage)
   for (const k of ['family', 'account', 'limit', 'untried'])
     if (a.flags.has(k)) throw new UsageError(`--${k} goes with \`sideby skills list\`; ${usage}`)
@@ -7120,6 +7121,39 @@ async function cmdSkillsWorkflow(a: ParsedArgs, io: Io): Promise<number> {
     io.out(c.dim(`Switch: sideby skills workflow <id>${where} --yes`))
   }
   return waits ? EXIT_PREVIEW : 0
+}
+
+async function cmdSkillsAnywhere(a: ParsedArgs, io: Io): Promise<number> {
+  const usage = 'usage: sideby skills anywhere [setup|teardown agy] [--yes] [--json]'
+  const [sub, family, ...more] = a.positionals.slice(1)
+  if (a.rest.length || more.length || (sub !== undefined && !family)) throw new UsageError(usage)
+  for (const k of a.flags.keys())
+    if (k !== 'json' && !(k === 'yes' && sub === 'setup'))
+      throw new UsageError(`--${k} does not go with this; ${usage}`)
+  const rt = await createRuntime()
+  if (sub === 'setup' || sub === 'teardown')
+    return runSetup(a, io, rt, 'skills anywhere', sub, family!, rt.skillCallsSetup(family!))
+  if (sub !== undefined) throw new UsageError(usage)
+  const on = await rt.skillCalls()
+  if (a.flags.has('json')) {
+    json(io, { action: 'anywhere', anywhere: on })
+    return 0
+  }
+  const line = (title: string, yes: boolean, no: string) =>
+    io.out(`${yes ? c.green('●') : c.yellow('○')} ${title}: ${yes ? 'runs anywhere in a message' : no}`)
+  io.out('A skill you name in an Orca Chat, such as `fix this /review`:')
+  line(
+    'Claude Code',
+    on.claude,
+    'put it first in the message. It runs anywhere once Orca starts Claude Code through sideby (`sideby run claude --`) and you opened a Chat',
+  )
+  line(
+    'Antigravity CLI',
+    on.agy,
+    'put it first in the message, or run `sideby skills anywhere setup agy` (it shows the change first)',
+  )
+  io.out(c.dim('Codex, Grok Build and pi need nothing from sideby.'))
+  return 0
 }
 
 async function cmdSkillsManual(a: ParsedArgs, io: Io): Promise<number> {

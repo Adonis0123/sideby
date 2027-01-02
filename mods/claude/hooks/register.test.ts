@@ -389,3 +389,36 @@ test('the pane says what to do when sideby fails', async ($, on) => {
   expect((await ui.find({ type: 'Text', text: /broken/ }))?.text).toBe('Config is broken: fix it')
   await ui.unmount()
 })
+
+test('a skill named behind other text in a Chat comes with a note the user does not see', async ($, on) => {
+  engine(on, { ...SIDEBY_ENV, CLAUDE_CONFIG_DIR: '/demo/me/.claude-work' }, ANSWER)
+  const entered: { text: string; context: readonly string[] }[] = []
+  on('command.list', () => ({
+    value: [
+      { name: 'review', description: '', source: 'user' },
+      { name: 'ship', description: '', source: 'plugin' },
+      { name: 'clear', description: '', source: 'builtin' },
+    ],
+  }))
+  on('fs.exists', (_, e) => ({ value: e.path === '/demo/me/.claude-work/skills/ship/SKILL.md' }))
+  on('prompt.submit', (_, e) => {
+    entered.push({ text: e.text, context: e.context ?? [] })
+    return { text: e.text }
+  })
+  const notes = async (text: string, more = {}) => {
+    await $.prompt.submit({ text, origin: { kind: 'sdk' }, wait: false, ...more } as never)
+    const got = entered.pop()!
+    expect(got.text).toBe(text)
+    return got.context.map((c) => `${/\/([\w:-]+)/.exec(c)?.[1]}${c.includes('/SKILL.md') ? ' by file' : ''}`)
+  }
+  expect(await notes('fix this /review ')).toEqual(['review'])
+  expect(await notes('fix this /review /ship and /review')).toEqual(['review', 'ship'])
+  expect(await notes('see /tmp, /clear and /unknown')).toEqual([])
+  expect(await notes('看一下/review。再看 /usr/review')).toEqual(['review'])
+  expect(await notes('用/ship。')).toEqual(['ship by file'])
+  expect(await notes('/ship it', { command: { name: 'ship', args: 'it' } })).toEqual([])
+  expect(await notes('/review /ship', { command: { name: 'review', args: '/ship' } })).toEqual([
+    'ship by file',
+  ])
+  expect(await notes('fix this /review', { origin: { kind: 'composer' } })).toEqual([])
+})

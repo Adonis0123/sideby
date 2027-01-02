@@ -269,6 +269,7 @@ import {
   writeShellInitFile,
   writeShellInitStamp,
 } from './core/shell-init.ts'
+import { agySkillCallsSetup, markClaudeChat, skillCallsAnywhere } from './core/skill-calls.ts'
 import {
   applyRepoFiles,
   deliveryOf,
@@ -697,6 +698,10 @@ export interface Runtime {
   unattendedStatus(): Promise<UnattendedStatus>
   /** Plan, apply and teardown for a Family that installs Unattended Mode into its global hooks file (ADR-0089). */
   unattendedSetup?(family: string): AgyUnattendedSetup
+  /** ADR-0177: per AI, whether a skill named behind other text in a Chat runs. */
+  skillCalls(): Promise<Record<'claude' | 'agy', boolean>>
+  /** ADR-0177: plan, apply and teardown of what makes it run; only Antigravity CLI needs a setup. */
+  skillCallsSetup(family: string): AgyUnattendedSetup
   /** Output speed (spec §3.52, ADR-0109): for each Host the user has an Account of, whether its sessions show it. */
   speedStatus(known?: readonly Account[]): Promise<SpeedOverview>
   /** Plan, apply and teardown of the speed status line in each Grok Account (ADR-0109); a UserError for another Family. */
@@ -3435,12 +3440,16 @@ export async function createRuntime(
         baseEnv: env,
         bus,
       })
-      if (command === 'run' && p.family.id === 'claude' && config.claudeMod !== false)
+      let noted = false
+      if (command === 'run' && p.family.id === 'claude' && config.claudeMod !== false) {
+        const before = p.args.length
         p.args = await withClaudeMod(p.args, {
           bin: await which(p.bin, p.env),
           env: p.env,
           stateDir: paths.stateDir,
         })
+        noted = p.args.length > before
+      }
       // WHY: sideby's pi extension (spec §3.32 step 3b): a view only, so it too comes after every `launch.before`.
       if (command === 'run' && p.family.id === 'pi' && config.piMod !== false)
         p.args = withPiMod(p.args, piModFile(), {
@@ -3519,6 +3528,7 @@ export async function createRuntime(
         if (agyMod.cleanup) p.cleanup = agyMod.cleanup
       }
       await sessionReady(p, command === 'run', { ...opts, skillScopes: true })
+      if (noted) await markClaudeChat(paths.stateDir, p.env, userArgs, now())
       if (
         command === 'run' &&
         p.family.id === 'claude' &&
@@ -3551,6 +3561,24 @@ export async function createRuntime(
           { code: 'no-setup' },
         )
       return setup
+    },
+    async skillCalls() {
+      const fresh = await loadConfig(paths.configFile).catch(() => null)
+      return skillCallsAnywhere({
+        home: paths.home,
+        stateDir: paths.stateDir,
+        env,
+        claudeMod: (fresh ?? config).claudeMod !== false,
+        now: now(),
+      })
+    },
+    skillCallsSetup(familyId) {
+      if (familyOf(familyId).id !== 'agy')
+        throw new UserError(
+          `only Antigravity CLI needs this setup: run \`sideby skills anywhere setup agy\`. ${familyId === 'claude' ? 'Claude Code gets it from sideby when sideby starts the session.' : `${familyOf(familyId).title} needs nothing from sideby.`}`,
+          { code: 'no-setup' },
+        )
+      return agySkillCallsSetup({ home: paths.home, stateDir: paths.stateDir, env })
     },
     async speedStatus(known) {
       const fresh = await loadConfig(paths.configFile).catch(() => null)

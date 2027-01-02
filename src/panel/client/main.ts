@@ -8026,6 +8026,7 @@ const sl = {
   folds: {},
   tip: null,
   ask: null,
+  any: null,
   moves: 0,
   turn: 0,
   easing: false,
@@ -8106,9 +8107,83 @@ function skillToolbar() {
       fam,
       flow,
     ),
+    any: h('div', { class: 'skp-any' }, h('div')),
+    anySig: '',
     flow,
     flowSig: '',
   }
+}
+// ADR-0177: one line while Antigravity CLI runs a skill only at the start of a message; the change shows before it is made.
+async function skillAnywhere(params) {
+  if (sl.any?.busy) return
+  sl.any = { ...sl.any, busy: true }
+  drawSkillAnywhere()
+  try {
+    const r = await api('/api/skills/anywhere', params)
+    if (r.plan?.status === 'ready') sl.any = { plan: r.plan }
+    else {
+      const ok = r.done ?? r.plan?.status === 'enabled'
+      sl.any = null
+      if (r.anywhere) sl.data = { ...sl.data, anywhere: r.anywhere }
+      const undo = ok && r.changed && !params.undo
+      toast(ok ? t(params.undo ? 'skp.anyOff' : 'skp.anyOn') : r.message || r.plan?.message, {
+        kind: ok ? 'ok' : 'fail',
+        key: 'skill-anywhere',
+        ...(undo
+          ? {
+              action: { label: t('toast.undo'), run: () => skillAnywhere({ confirm: true, undo: true }) },
+              duration: 10000,
+            }
+          : {}),
+      })
+      if (r.plan?.status === 'enabled') loadSkills()
+    }
+  } catch (e) {
+    sl.any = null
+    toast(t('skp.anyFailed', { msg: e.message }), { kind: 'fail', key: 'skill-anywhere' })
+  }
+  drawSkillAnywhere()
+}
+function drawSkillAnywhere() {
+  const box = sl.els?.any
+  if (!box) return
+  const open =
+    sl.data.anywhere?.agy === false && sl.data.families.some((f) => f.id === 'agy') && !BOOT.readOnly
+  const { plan, busy } = sl.any ?? {}
+  const sig = JSON.stringify([open, plan?.diff, busy])
+  if (sig === sl.els.anySig) return
+  sl.els.anySig = sig
+  const button = (cls, label, onclick) =>
+    h('button', { class: 'btn ' + cls, type: 'button', disabled: busy ? '' : null, onclick }, label)
+  box.classList.toggle('open', open)
+  box.inert = !open
+  // WHY: the words stay while the fold shuts.
+  if (!open) return
+  const was = box.firstChild.offsetHeight
+  swapKids(box.firstChild, [
+    h(
+      'div',
+      { class: 'skp-ask-box' },
+      h('p', null, t(plan ? 'skp.anyAsk' : 'skp.any')),
+      plan ? h('pre', { class: 'diff' }, plan.diff) : null,
+      h(
+        'div',
+        { class: 'btn-row' },
+        plan
+          ? button('btn-primary', t('skp.anyAdd'), () => skillAnywhere({ confirm: true }))
+          : button('', t('skp.anySet'), () => skillAnywhere({})),
+        plan
+          ? button('', t('skp.anyNo'), () => {
+              sl.any = null
+              drawSkillAnywhere()
+            })
+          : null,
+      ),
+    ),
+  ])
+  const to = box.firstChild.offsetHeight
+  if (was && was !== to && moving())
+    box.firstChild.animate([{ height: was + 'px' }, { height: to + 'px' }], { duration: 160, easing: EASE })
 }
 const SKILL_FLOW_NAMES = { 'My workflow': 'skp.workflowMine', 'Idea to ship': 'skp.workflowCommon' }
 const skillFlowName = (w) =>
@@ -8696,7 +8771,8 @@ function renderSkillsPage() {
     const pick = skillFlowPick()
     setKids(sl.els.flow, pick ? [pick] : [])
   }
-  const { chips, list, bar } = sl.els
+  const { chips, list, bar, any } = sl.els
+  drawSkillAnywhere()
   const shown = ['all', 'usable', 'recent', 'untried'].filter(
     (f) =>
       f === 'all' ||
@@ -8816,6 +8892,7 @@ function renderSkillsPage() {
   setKids(box, [
     ...kids,
     sl.els.error,
+    any,
     bar,
     chips,
     sl.els.problems,

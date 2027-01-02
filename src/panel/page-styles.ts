@@ -1620,11 +1620,15 @@ span.skp-eye { display: grid; place-items: center; color: var(--faint); }
 .skp-ask > .reveal-in { padding-bottom: 0; }
 .skp-ask-box { margin-top: 12px; padding: 12px; border-radius: var(--radius-md); background: var(--surface-2); font-size: 13px; }
 .skp-ask-box p { margin: 0 0 4px; overflow-wrap: anywhere; }
-.skp-ask-box .btn-row { margin-top: 12px; }
+.skp-ask-box .btn-row { display: flex; gap: 8px; margin-top: 12px; }
 .skp-row.off .skp-name b, .skp-row.off .skp-hint { color: var(--faint); }
 .skp-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
 .skp-empty p { margin: 0; }
 .skp-error:not(:empty) { margin-bottom: 12px; }
+.skp-any { display: grid; grid-template-rows: 0fr; visibility: hidden; transition: grid-template-rows 160ms, visibility 160ms; }
+.skp-any.open { grid-template-rows: 1fr; visibility: inherit; }
+.skp-any > div { min-height: 0; overflow: hidden; }
+.skp-any .skp-ask-box { margin: 0 0 12px; }
 :where(:root[data-width=narrow], :root[data-width=phone]) .skp-row { grid-template-columns: minmax(0, 1fr) auto; }
 :where(:root[data-width=narrow], :root[data-width=phone]) .skp-row .skp-eye { grid-area: 1 / 2; }
 :where(:root[data-width=narrow], :root[data-width=phone]) .skp-tip { padding-left: 16px; }

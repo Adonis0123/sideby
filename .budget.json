@@ -43,9 +43,9 @@
     }
   },
   "tests": {
-    "total": 1053,
+    "total": 1060,
     "files": {
-      "mods/claude/hooks/register.test.ts": 8,
+      "mods/claude/hooks/register.test.ts": 9,
       "scripts/leak-check.test.ts": 1,
       "scripts/local.test.ts": 2,
       "scripts/orca-plugin-move.test.ts": 1,
@@ -162,6 +162,7 @@
       "src/core/sidechat-sources.test.ts": 11,
       "src/core/sidechat-whole.test.ts": 16,
       "src/core/sidechat.test.ts": 3,
+      "src/core/skill-calls.test.ts": 4,
       "src/core/skill-check.test.ts": 1,
       "src/core/skill-delivery.test.ts": 2,
       "src/core/skill-list.test.ts": 1,
@@ -251,6 +252,7 @@
       "src/quota/claude-statusline.test.ts": 6,
       "src/quota/statusline-tap.test.ts": 4,
       "src/runtime.test.ts": 1,
+      "src/skill-call/hook.test.ts": 2,
       "src/speed/grok-line.test.ts": 2,
       "src/unattended/attended.test.ts": 5,
       "src/unattended/hook.test.ts": 23,
@@ -987,6 +989,18 @@
         "reason": "covers data writes: builds the notifier app in the state directory, leaves nothing after a failed build and writes nothing for a demo HOME",
         "from": 1052,
         "to": 1053
+      },
+      {
+        "date": "2027-01-02",
+        "reason": "ADR-0177: writing and exactly undoing entries in Antigravity CLI's hooks.json, and the pure rule for a skill name in a message",
+        "from": 1053,
+        "to": 1059
+      },
+      {
+        "date": "2027-01-02",
+        "reason": "ADR-0177: writing and exactly undoing entries in Antigravity CLI's hooks.json, and the pure rule for a skill name in a message",
+        "from": 1059,
+        "to": 1060
       }
     ]
   },

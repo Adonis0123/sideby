@@ -330,7 +330,10 @@ Orca 支持直接填入时，每次点击都会请求插入。上一个 skill �
 
 另外要知道：
 
-- Claude Code 和 Antigravity CLI 只在消息最开头启动 `/name` skill。如果这个 skill 在「**只在你点的时候用**」里，而且这个 AI 看不到它，sideby 会连它的 `SKILL.md` 路径一起复制（`/deploy (~/.agents/skills/deploy/SKILL.md)`），贴在图片或文字后面 AI 也找得到。其他 skill 请粘贴在最开头。
+- 名字写在消息哪里都可以，比如 `改一下这里 /deploy`，自己打字也一样。sideby 会在消息之外告诉 AI 这个 skill 在哪，你写的消息不变。
+  - **Claude Code**：Orca 通过 sideby 启动的 Chat 里直接可用，不用设置。
+  - **Antigravity CLI**：要打开一次。点「技能」页底部的「**让技能在任意位置生效**」，或运行 `sideby skills anywhere setup agy`。两种方式都会先给你看改动，也可以撤销。
+- 如果某一行写着「请粘贴到消息最开头」，说明这个 AI 还没打开。放在消息最开头时，不打开也能运行。`sideby skills anywhere` 会显示哪些已经打开。
 - 复制给 Codex 的 `$deploy` 前面有一个空格，能和草稿中的文字隔开。末尾不加空格，Codex 才能显示候选。
 - 如果 skill 与 Chat 内置命令同名（比如 `clear`），请在 `/clear ` 后面先打上提问文字再按回车：Orca 发送时会去掉末尾空格，单独发送 `/clear` 会触发内置清空会话命令。
 

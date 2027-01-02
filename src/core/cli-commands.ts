@@ -184,6 +184,18 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     feature: 'page.skills',
   },
   {
+    id: 'skills.anywhere',
+    group: 'accounts',
+    usage: 'sideby skills anywhere [setup|teardown agy] [--yes]',
+    help: 'see whether a skill you name anywhere in a message runs in an Orca Chat, and set it up for Antigravity CLI with one entry in ~/.gemini/config/hooks.json (shows the change first; teardown takes it out)',
+    summary: {
+      en: 'Let a skill run wherever its name stands in a message',
+      zh: '让技能名写在消息哪里都能运行',
+    },
+    example: 'sideby skills anywhere setup agy',
+    feature: 'page.skills',
+  },
+  {
     id: 'skills',
     group: 'accounts',
     usage: 'sideby skills [--dir <path>]',

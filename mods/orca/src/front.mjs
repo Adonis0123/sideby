@@ -63,6 +63,7 @@ export function frontOf(snap, terminals) {
     return {
       kind: 'chat',
       agent,
+      inTerminal: true,
       ...(tab.isActive === true && typeof tab.terminal === 'string' ? { pane: tab.terminal, ...last } : {}),
     }
   const shown = tab.parentLayout && tab.isActive === true && (tab.viewMode ?? 'terminal') === 'terminal'

@@ -21151,6 +21151,7 @@ var TEXT = {
   en: {
     search: "Search skills",
     paste: () => "Copied",
+    first: () => "Copied. Paste at start of message.",
     limited: () => "Orca rate limit. Try again shortly.",
     copying: () => "Copying…",
     inserting: () => "Inserting…",
@@ -21202,6 +21203,20 @@ var TEXT = {
     less: "Show less",
     auto: "Auto",
     cutOff: "Cannot tell which tab is active here, so clicking a skill only copies it.",
+    anywhere: {
+      offer: "In this chat, skills run only at the start of a message.",
+      turnOn: "Let skills run anywhere",
+      ask: "To let skills run anywhere, sideby will add one setting to ~/.gemini/config/hooks.json. It works in every Antigravity session on this computer. Your messages are not changed.",
+      change: "See the change",
+      add: "Add setting",
+      notNow: "Not now",
+      busy: "Saving…",
+      on: "On. Skills now run anywhere in a message, also in chats already open.",
+      off: "Setting removed. Skills run only at the start of a message again.",
+      undo: "Undo",
+      failed: "Could not update the setting. Nothing was changed.",
+      again: "Try again"
+    },
     emptyTitle: "No skills yet",
     emptyText: "Ask your AI to write a skill, or add one with this command:",
     noMatchTitle: (q2) => `No skills match “${q2}”`,
@@ -21216,6 +21231,7 @@ var TEXT = {
   zh: {
     search: "搜索技能",
     paste: () => "已复制",
+    first: () => "已复制，请粘贴到消息最开头",
     limited: () => "Orca 已限制连点，稍后再试",
     copying: () => "正在复制…",
     inserting: () => "正在填入…",
@@ -21282,6 +21298,20 @@ var TEXT = {
     less: "收起",
     auto: "自动",
     cutOff: "无法识别当前所在的标签页，点击技能只会复制。",
+    anywhere: {
+      offer: "在这个聊天里，技能只在消息开头生效。",
+      turnOn: "让技能在任意位置生效",
+      ask: "为了让技能在任意位置生效，sideby 会在 ~/.gemini/config/hooks.json 里添加一条设置，对本机所有 Antigravity 会话有效，不会改动你的消息。",
+      change: "查看改动",
+      add: "添加设置",
+      notNow: "暂不",
+      busy: "正在保存…",
+      on: "已开启，技能写在消息任意位置都能生效，已打开的聊天也一样。",
+      off: "已移除这条设置，技能又只在消息开头生效。",
+      undo: "撤销",
+      failed: "没能更新设置，没有改动任何内容。",
+      again: "重试"
+    },
     emptyTitle: "还没有技能",
     emptyText: "让 AI 写一个技能，或运行这条命令添加：",
     noMatchTitle: (q2) => `没有找到「${q2}」`,
@@ -21308,7 +21338,7 @@ function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, 
   let list2 = null;
   let tries2 = 0;
   let canInsert = typeof insertSkill === "function";
-  let front = { family: "", terminal: false, chatKey: void 0, cutOff: false, fresh: false };
+  let front = { family: "", chat: false, terminal: false, chatKey: void 0, cutOff: false, fresh: false };
   let stay = 0;
   let heard = { worker: "", seq: 0, list: 0 };
   const ended = /* @__PURE__ */ new Set();
@@ -21391,6 +21421,81 @@ function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, 
     { class: "k-foot" },
     el2("div", { class: "k-fold-in" }, el2("div", { class: "k-foot-line" }, t.cutOff))
   );
+  let anywhere = { at: "" };
+  let footSays = "";
+  let footHeld = false;
+  async function setAnywhere(params) {
+    const buttons = [...foot.querySelectorAll("button")];
+    footHeld = foot.contains(document.activeElement);
+    for (const b of buttons) b.disabled = true;
+    if (buttons[0]) buttons[0].textContent = t.anywhere.busy;
+    footSays = "";
+    const got = await request("skills.anywhere", params).catch(() => null);
+    anywhere = got?.ok ? { at: params.undo ? "off" : "on", undo: got.changed === true } : { at: "failed", why: got?.why, params };
+    if (got?.list) take(got.list);
+    drawFoot();
+  }
+  async function askAnywhere() {
+    const got = await request("skills.anywhere", {}).catch(() => null);
+    if (got?.list) take(got.list);
+    anywhere = !got?.ok ? { at: "failed", why: got?.why } : got.diff ? { at: "ask", diff: got.diff } : { at: "on" };
+    drawFoot();
+  }
+  function anywhereLine() {
+    const a = t.anywhere;
+    const go = (at2) => () => {
+      anywhere = { at: at2 };
+      drawFoot();
+    };
+    const row2 = (text4, ...buttons) => [
+      el2("p", { class: "k-foot-text" }, text4),
+      el2(
+        "div",
+        { class: "k-acts" },
+        buttons.map(([label, run]) => el2("button", { class: "k-btn", type: "button", onclick: run }, label))
+      )
+    ];
+    if (anywhere.at === "ask") {
+      const [text4, acts] = row2(a.ask, [a.add, () => setAnywhere({ apply: true })], [a.notNow, go("later")]);
+      const change = el2(
+        "details",
+        { class: "k-foot-diff" },
+        el2("summary", {}, a.change),
+        el2("pre", {}, anywhere.diff)
+      );
+      return [text4, change, acts];
+    }
+    if (anywhere.at === "on")
+      return row2(a.on, ...anywhere.undo ? [[a.undo, () => setAnywhere({ undo: true })]] : []);
+    if (anywhere.at === "off") return row2(a.off, [a.turnOn, askAnywhere]);
+    if (anywhere.at === "failed") {
+      const { params } = anywhere;
+      return row2(anywhere.why || a.failed, [a.again, params ? () => setAnywhere(params) : askAnywhere]);
+    }
+    return row2(a.offer, [a.turnOn, askAnywhere]);
+  }
+  function drawFoot() {
+    const some = list2?.ok && list2.skills.length > 0;
+    const cannotTell = front.cutOff && !canInsert && some;
+    const inChat = some && front.chat && front.family === "agy";
+    if (list2?.anywhere && anywhere.at === (list2.anywhere.agy ? "off" : "on")) anywhere = { at: "" };
+    const offer = inChat && (list2.anywhere?.agy === false ? anywhere.at !== "later" : anywhere.at !== "");
+    const wasOpen = foot.classList.contains("open");
+    foot.className = cannotTell || offer ? "k-foot open" : "k-foot";
+    const says = cannotTell ? "cutOff" : offer ? JSON.stringify(anywhere) : footSays;
+    if (says === footSays) return;
+    footSays = says;
+    const line2 = foot.querySelector(".k-foot-line");
+    const fold3 = line2.parentElement;
+    const was = line2.offsetHeight;
+    const held2 = footHeld || line2.contains(document.activeElement);
+    footHeld = false;
+    line2.replaceChildren(...cannotTell ? [t.cutOff] : anywhereLine());
+    if (held2) line2.querySelector("button")?.focus({ preventScroll: true });
+    const to = line2.offsetHeight;
+    if (wasOpen && was !== to && !matchMedia("(prefers-reduced-motion: reduce)").matches)
+      fold3.animate?.([{ height: `${was}px` }, { height: `${to}px` }], { duration: 160, easing: "ease-out" });
+  }
   const live = el2("p", { class: "k-live", role: "status" });
   const node2 = el2(
     "section",
@@ -21509,6 +21614,10 @@ function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, 
     if (got.copied ?? !["not-copied", "replaced", "no-answer"].includes(got.say)) copied(n, at2);
     if (mine2.stay === stay && mine2.place === list2?.place && (last === mine2 || last.row !== at2) && !hasNewer(at2, n)) {
       const say = mine2.limited && got.say === "paste" ? "limited" : got.say;
+      if (anywhere.at === (say === "first" ? "later" : "on")) {
+        anywhere = { at: "" };
+        drawFoot();
+      }
       const gone = say === "replaced" || n < clip && copyHint(say);
       tell(at2, gone ? null : say, { call, n, quiet: last !== mine2 });
     }
@@ -22136,8 +22245,7 @@ function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, 
     morph2(box, el2("div", { class: "k-list" }, content3()));
     for (const node3 of box.querySelectorAll(".k-say")) hints.get(node3._key).node = node3;
     announce();
-    const cannotTell = front.cutOff && !canInsert && list2?.ok && list2.skills.length > 0;
-    foot.className = cannotTell ? "k-foot open" : "k-foot";
+    drawFoot();
   }
   function clearFeedback() {
     for (const timer2 of hush.values()) clearTimeout(timer2);
@@ -22149,6 +22257,7 @@ function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, 
     if (!got || !isNewest(got)) return;
     const next = {
       family: got.family ?? front.family,
+      chat: got.chat === true,
       terminal: got.terminal === true,
       chatKey: got.chatKey,
       cutOff: got.cutOff === true,
@@ -22164,7 +22273,8 @@ function createSkillsView({ el: el2, svgIcon: svgIcon2, morph: morph2, request, 
     heard.list = frontSeq || heard.list;
     if (opening && !front.fresh && last.stay === stay && last.chatKey === void 0)
       Object.assign(last, { chatKey, terminal: terminal === true, family: family ?? "" });
-    if (!got.lost && family !== void 0) see({ family, terminal, chatKey, workerId, frontSeq, cutOff });
+    if (!got.lost && family !== void 0)
+      see({ family, chat, terminal, chatKey, workerId, frontSeq, cutOff });
     if (got.ok) tries2 = 0;
     const same2 = got.place === void 0 || got.place === list2?.place;
     const uncounted = list2?.ranked && !got.ranked && got.workflow === list2.workflow;

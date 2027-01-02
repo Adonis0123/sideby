@@ -1926,6 +1926,12 @@ function layerTheme(colors: ResolvedColors, portal: ResolvedTheme): ResolvedThem
   return { ...portal, light: [...portal.light, ...own.light], dark: [...portal.dark, ...own.dark] }
 }
 
+/** ADR-0177: the Skills page's list always says where a skill named anywhere runs. */
+async function skillPage(rt: Runtime) {
+  const [list, anywhere] = await Promise.all([rt.skillList({ dir: rt.paths.home }), rt.skillCalls()])
+  return { ...list, anywhere }
+}
+
 export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
   const basePath = normalizeBase(opts.basePath)
   const view = (opts as { [PANEL_VIEW]?: 'accounts' | 'network' })[PANEL_VIEW] ?? 'accounts'
@@ -2712,8 +2718,24 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
       run: () =>
         coalesce('skills', async () => {
           const rt = await getRuntime()
-          return rt.skillList({ dir: rt.paths.home })
+          return skillPage(rt)
         }),
+    },
+    // ADR-0177: the plan first; `confirm` only after the user saw the change, `undo` takes the entry out again.
+    '/api/skills/anywhere': {
+      writes: (body) => body.confirm === true,
+      async run(body) {
+        const rt = await getRuntime()
+        const setup = rt.skillCallsSetup('agy')
+        if (body.confirm !== true) return { plan: await setup.plan() }
+        const r = body.undo === true ? await setup.teardown() : await setup.apply()
+        return {
+          done: 'ok' in r ? r.ok : r.status === 'enabled',
+          changed: r.changed === true,
+          message: r.message,
+          anywhere: await rt.skillCalls(),
+        }
+      },
     },
     '/api/skills/workflow': {
       writes: () => true,
@@ -2735,7 +2757,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         const off = body.off === true
         const apply = body.confirm === true
         const r = await rt.skillManual({ dir, names, off, apply, restore: body.undo === true })
-        return apply ? { ...r, list: await rt.skillList({ dir }) } : r
+        return apply ? { ...r, list: await skillPage(rt) } : r
       },
     },
     '/api/skills/usage': {

@@ -1,6 +1,6 @@
 # ADR-0039: Show and reach Live Sessions across Accounts
 
-Status: accepted
+Status: accepted (ADR-0177: the mod adds a note beside a Chat message)
 Date: 2026-10-20
 
 ## Context

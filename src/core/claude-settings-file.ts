@@ -11,7 +11,7 @@ export type Json = Record<string, unknown>
 
 export const isObj = isPlainObject as (v: unknown) => v is Json
 
-function detectIndent(text: string): string | number {
+export function detectIndent(text: string): string | number {
   const m = /^([ \t]+)"/m.exec(text)
   if (!m) return 2
   const lead = m[1] as string

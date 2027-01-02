@@ -4063,6 +4063,28 @@ export const OUTPUT_SCHEMAS: Record<string, TSchema> = {
     },
     { title: 'sideby skills manual --json' },
   ),
+  'skills-anywhere': Type.Object(
+    {
+      schemaVersion: Version,
+      action: Type.Literal('anywhere'),
+      anywhere: Type.Object(
+        { claude: Type.Boolean(), agy: Type.Boolean() },
+        {
+          description:
+            'Per AI, whether a skill named behind other text in an Orca Chat runs (ADR-0177). claude: Orca started a Claude Chat through sideby in the last 30 days. agy: `sideby skills anywhere setup agy --yes` added its hook.',
+        },
+      ),
+    },
+    { title: 'sideby skills anywhere --json' },
+  ),
+  'skills-anywhere-setup': Type.Object(
+    { schemaVersion: Version, family: Str, applied: Type.Boolean(), plan: QuotaSetupPlan },
+    { title: 'sideby skills anywhere setup --json' },
+  ),
+  'skills-anywhere-teardown': Type.Object(
+    { schemaVersion: Version, family: Str, ok: Type.Boolean(), message: Str, diff: Type.Optional(Str) },
+    { title: 'sideby skills anywhere teardown --json' },
+  ),
   'skill-workflow': Type.Object(
     {
       schemaVersion: Version,

@@ -4112,6 +4112,30 @@ mark {
   background: var(--sb-chrome);
 }
 
+.k-foot-text {
+  margin: 0;
+}
+
+.k-foot-text ~ .k-acts {
+  margin-top: 6px;
+}
+
+.k-foot-diff {
+  margin-top: 4px;
+}
+
+.k-foot-diff summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.k-foot-diff pre {
+  max-height: 180px;
+  margin: 4px 0 0;
+  overflow: auto;
+  font-size: 11px;
+}
+
 .k-go:focus-visible,
 .k-more:focus-visible,
 .k-part:focus-visible,
