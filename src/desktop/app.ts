@@ -16,6 +16,9 @@ export type Runner = (cmd: string, args: string[]) => Promise<boolean>
 export const defaultRunner: Runner = (cmd, args) =>
   new Promise((resolve) => execFile(cmd, args, { timeout: 60_000 }, (err) => resolve(!err)))
 
+export const LSREGISTER =
+  '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister'
+
 export interface AppContext {
   home: string
   env: Env
@@ -77,17 +80,23 @@ export interface LauncherSpec {
   url?: string
   platform: AppPlatform
   xdg: { XDG_CONFIG_HOME?: string; XDG_STATE_HOME?: string }
+  /** ADR-0176: `sideby app install` and its own advice when left out. */
+  writtenBy?: string
+  retry?: string
 }
 
 export function launcherScript(s: LauncherSpec): string {
+  const retry = s.retry ?? 'Run sideby app install again in a terminal.'
   const opener = s.platform === 'darwin' ? 'open' : 'xdg-open'
   const alert =
     s.platform === 'darwin'
-      ? `/usr/bin/osascript -e 'display alert "sideby could not start" message "Run sideby app install again in a terminal. Details: '"$LOG"'"' >/dev/null 2>&1`
-      : `command -v notify-send >/dev/null 2>&1 && notify-send "sideby could not start" "Run sideby app install again in a terminal. Details: $LOG"`
+      ? `/usr/bin/osascript -e 'display alert "sideby could not start" message "${retry} Details: '"$LOG"'"' >/dev/null 2>&1`
+      : `command -v notify-send >/dev/null 2>&1 && notify-send "sideby could not start" "${retry} Details: $LOG"`
   const lines = [
     '#!/bin/sh',
-    `# ${APP_MARKER}: written by \`sideby app install\` (\`sideby update\` runs it again). Run it yourself after upgrading Node.`,
+    s.writtenBy
+      ? `# Written by ${s.writtenBy}.`
+      : `# ${APP_MARKER}: written by \`sideby app install\` (\`sideby update\` runs it again). Run it yourself after upgrading Node.`,
     `NODE=${shq(s.node)}`,
     `ENTRY=${shq(s.entry)}`,
     `URL=${shq(s.url ?? '')}`,
@@ -332,10 +341,7 @@ export async function installApp(ctx: AppContext, opts: InstallOptions): Promise
       await rm(tmp, { recursive: true, force: true })
       throw err
     }
-    await run(
-      '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister',
-      ['-f', app],
-    )
+    await run(LSREGISTER, ['-f', app])
     files.push(
       app,
       join(app, 'Contents', 'Info.plist'),

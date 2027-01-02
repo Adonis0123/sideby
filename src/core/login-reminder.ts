@@ -11,10 +11,12 @@ const TEXT = {
   en: (ref: string) => ({
     title: `${ref} needs you to sign in again`,
     body: `Its sign-in expired. Use “Sign in again” in sideby, or run: sideby login ${ref}`,
+    click: `Its sign-in expired. Click here to sign in again in sideby, or run: sideby login ${ref}`,
   }),
   zh: (ref: string) => ({
     title: `${ref} 需要重新登录`,
     body: `登录已过期。在 sideby 里点「重新登录」，或在终端运行：sideby login ${ref}`,
+    click: `登录已过期。点这里打开 sideby 重新登录，或在终端运行：sideby login ${ref}`,
   }),
 }
 
@@ -55,6 +57,13 @@ const systemNotify: Notify = (title, body) => {
   })
 }
 
+/** ADR-0176: on macOS a click on sideby's own notification opens the Panel, one from `osascript` opens Script Editor. */
+async function fromApp(o: { env: Env; stateDir: string }, title: string, body: string): Promise<boolean> {
+  if (process.platform !== 'darwin') return false
+  const { notifyFromApp } = await import('../desktop/notifier.ts')
+  return notifyFromApp({ env: o.env, stateDir: o.stateDir, title, body })
+}
+
 const RETRY_MS = 60 * 60_000
 
 /** ADR-0158: `workedAt`: which ending was told; `at`: when; `failed`: no notification could be started then. */
@@ -93,7 +102,9 @@ export async function remindLogin(o: {
       .catch(() => null)
     if (told && (now - told.at < RETRY_MS || (!told.failed && workedAt <= told.workedAt))) return false
     const text = TEXT[o.lang ?? 'en'](o.ref)
-    const shown = await (o.notify ?? systemNotify)(text.title, text.body)
+    const shown = o.notify
+      ? await o.notify(text.title, text.body)
+      : (await fromApp(o, text.title, text.click)) || (await systemNotify(text.title, text.body))
     const next: Told = { workedAt, at: now, ...(shown ? {} : { failed: true }) }
     await writeFileAtomic(file, `${JSON.stringify(next)}\n`, 0o600)
     return shown

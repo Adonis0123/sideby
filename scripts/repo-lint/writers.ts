@@ -86,6 +86,7 @@ const WRITERS = new Set<string>([
   'core/unattended.ts',
   'core/update.ts',
   'desktop/app.ts',
+  'desktop/notifier.ts',
   'families/agy/deliver.ts',
   'families/agy/mod.ts',
   'families/agy/quota.ts',

@@ -2,7 +2,7 @@
 
 Date: 2026-12-29 · Status: accepted
 
-Amends ADR-0010 and ADR-0157 (what starts an Auto Handoff) and ADR-0071 (what counts as an Expired Login, and what ends one). Reverses the "no OS notification" assumption of the 2026-11-09 login-expiry grill.
+Amended by ADR-0176 (on macOS a click on the notification opens the Panel). Amends ADR-0010 and ADR-0157 (what starts an Auto Handoff) and ADR-0071 (what counts as an Expired Login, and what ends one). Reverses the "no OS notification" assumption of the 2026-11-09 login-expiry grill.
 
 ## Context
 

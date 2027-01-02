@@ -193,7 +193,7 @@ Claude Code 的登录可能已经过期，但账号看起来仍是已登录：�
 - 面板在那一行标 **登录已过期**，旁边是 **重新登录**（在你的终端里打开 `sideby login <账号>`）；只要有账号过期，顶部就有一条横幅。两个目录同一个登录合成一行时，会写明是哪个目录过期。状态栏在该账号旁标 **⚠ 登录已过期**。
 - `sideby next`、挑选命令（pick command）、面板推荐和自动接力在你重新登录前都跳过它。
 - 打开自动接力时，登录失效的 Claude Code 会话或 Orca 聊天会自动换到下一个账号继续，和额度用完时一样。与登录无关的错误（403、key 无效、断网）不会换账号。
-- 每次过期弹一条桌面通知，写明要登录哪个账号。系统可能不显示它，所以横幅和状态栏标记一直都在。用 `sideby config set login.remind false --yes` 关掉。
+- 每次过期弹一条桌面通知，写明要登录哪个账号。在 macOS 上点它会打开面板，顶部就有**重新登录**；第一次 macOS 会问是否允许 sideby 发通知，允许后才显示提醒。系统可能不显示它，所以横幅和状态栏标记一直都在。用 `sideby config set login.remind false --yes` 关掉。
 
 账号下一次会话成功或额度查询成功后，标记自动消失。`sideby login`（或 **重新登录**）正常结束后，如果额度查询开着，sideby 立刻查一次这个账号的额度，并打印 `claude:work is signed in again`；否则面板显示 **已重新登录，等待确认**，直到下一次会话确认。Claude Code 的各种提示里，只有它自己说 “Login reached its time limit”、“OAuth session expired and could not be refreshed” 或 “OAuth access token has expired” 才算，会话里和额度查询的回答里都一样：只有 `/login` 提示或 “Invalid API key” 不算过期。带自动接力的会话里，“Not logged in” 也算。API 账号从不检查，目前检查 Claude Code、Grok 和 Antigravity CLI（`agy`）。
 

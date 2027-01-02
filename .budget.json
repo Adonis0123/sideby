@@ -43,7 +43,7 @@
     }
   },
   "tests": {
-    "total": 1052,
+    "total": 1053,
     "files": {
       "mods/claude/hooks/register.test.ts": 8,
       "scripts/leak-check.test.ts": 1,
@@ -184,6 +184,7 @@
       "src/core/unattended.test.ts": 7,
       "src/core/update.test.ts": 12,
       "src/desktop/app.test.ts": 4,
+      "src/desktop/notifier.test.ts": 1,
       "src/families/agy/deliver.test.ts": 5,
       "src/families/agy/history.test.ts": 3,
       "src/families/agy/index.test.ts": 10,
@@ -980,6 +981,12 @@
         "reason": "ADR-0124: the new order of the two Grok quota asks is pure parsing of what a Host answers, called without rendering, and it must never leak that answer",
         "from": 1050,
         "to": 1052
+      },
+      {
+        "date": "2027-01-02",
+        "reason": "covers data writes: builds the notifier app in the state directory, leaves nothing after a failed build and writes nothing for a demo HOME",
+        "from": 1052,
+        "to": 1053
       }
     ]
   },
