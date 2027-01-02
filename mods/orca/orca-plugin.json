@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "sideby-sessions",
   "name": "sideby Sessions",
-  "version": "0.103.1",
+  "version": "0.104.0",
   "description": "See every Claude Code, Codex, Grok, pi and Antigravity session of all your accounts in one sidebar. Search, read and resume them, ask a question about a running session without interrupting it (Side chat), and click a skill into what you type. Needs the free sideby app.",
   "icon": "assets/icon.png",
   "cover": {
