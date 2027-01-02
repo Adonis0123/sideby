@@ -1698,12 +1698,24 @@ span.skp-eye { display: grid; place-items: center; color: var(--faint); }
 .hide-btn .ic { width: 16px; height: 16px; }
 .hide-btn.is-on { color: var(--muted); }
 .hide-btn:disabled { opacity: .4; cursor: not-allowed; }
-.disabled-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 10px 14px; margin-bottom: 12px; border: 1px solid color-mix(in srgb, var(--warn-bar) 40%, var(--border-strong)); border-radius: var(--radius-md); background: color-mix(in srgb, var(--warn-soft) 55%, var(--surface)); animation: chip-in var(--duration-base) var(--ease-out); }
-.disabled-bar-title { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 500; color: var(--warn); }
-.disabled-bar-title .ic { width: 14px; height: 14px; }
-.disabled-bar-items { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.disabled-item { display: inline-flex; align-items: center; gap: 6px; padding: 3px 4px 3px 9px; border: 1px solid var(--border-strong); border-radius: 999px; background: var(--surface); font-size: 12px; }
-.disabled-item-meta { color: var(--muted); }
+.disabled-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 12px; margin-bottom: 12px; border: 1px solid var(--border); border-radius: var(--radius-xl); background: color-mix(in srgb, var(--surface-2) 65%, var(--surface)); animation: chip-in var(--duration-base) var(--ease-out); }
+.disabled-bar-title { display: inline-flex; align-items: center; gap: 6px; padding-left: 2px; font-size: 12px; font-weight: 500; color: var(--muted); white-space: nowrap; }
+.disabled-bar-title .ic { width: 13px; height: 13px; color: var(--warn-bar); }
+.disabled-bar-items { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.disabled-item { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; max-width: 100%; padding: 2px 3px 2px 9px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); font-size: 12px; line-height: 1.3; }
+.disabled-item.is-readonly { padding-right: 9px; }
+.disabled-item .badge-xs { margin-left: -2px; }
+.disabled-item-name { font-weight: 500; color: var(--text); white-space: nowrap; }
+.disabled-item-meta { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.disabled-item-meta::before { content: "·"; color: var(--faint); flex: none; }
+.disabled-resume { display: inline-flex; align-items: center; gap: 4px; flex: none; height: 22px; padding: 0 8px; margin-left: 2px; border: 0; border-radius: calc(var(--radius-lg) - 3px); background: var(--accent-soft); color: var(--accent); font: inherit; font-size: 12px; font-weight: 500; line-height: 1; cursor: pointer; white-space: nowrap; transition: background-color var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out), transform var(--duration-fast) var(--ease-out); }
+.disabled-resume .ic { width: 11px; height: 11px; }
+.disabled-resume:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 18%, var(--surface)); }
+.disabled-resume:active:not(:disabled) { background: color-mix(in srgb, var(--accent) 24%, var(--surface)); transform: scale(.97); }
+.disabled-resume:focus-visible { outline: var(--focus-outline); outline-offset: 1px; box-shadow: var(--focus-ring); }
+.disabled-resume:disabled { opacity: .55; cursor: progress; transform: none; }
+:where(:root[data-width=phone]) .disabled-item { flex-wrap: wrap; row-gap: 4px; }
+:where(:root[data-width=phone]) .disabled-resume { height: 26px; padding: 0 10px; }
 
 /* Unattended Mode (spec §3.37): the status card (green while on, amber while paused), the chooser under it, the
    Schedule's rows of day chips and times, and what sessions left for the user, grouped by session. Parts that come
@@ -1901,10 +1913,10 @@ input.ua-time::placeholder { color: var(--faint); }
 @media (prefers-reduced-motion: reduce) {
   .sk, .spin, .hidden-bar, .disabled-bar, .is-spinning svg, .toast, .toast.bump, .toast.toast-out, .view-in > *, .set-pane.view-in, .row.flash, .sess-row.flash, .sess-msg, .seg-badge, .card.flash, .pulse, .sess-busy .sess-dot, .over-spin, .sess-over.is-new, .sess-over.is-leaving, .menu, .menu.float-out, .dialog[open], .dialog[open]::backdrop, .enter, .fade-in, .hist-list.swap-in, .tip-body, .tip-float, .row-run.is-done .ic, .tab[aria-selected=true]::after { animation: none; }
   .skp-group::details-content { transition: none; }
-  .skp-group > summary .ic, .bar > span, .chev, .row, .sess-row, .over-opt, .sess-copy, .hist-row, .hist-cont, .hist-proj, .hist-catbody, .hist-opt, .hist-list, .icon-btn, .seg-btn, .menu-item, .set-tab, .link-btn, .tag-btn, .email-btn, .btn, .chip-btn, .set-link .ic, .dialog, .dialog[open], .dialog::backdrop, .tab, .tab::before, .tab .ic, .hp-status { transition: none; }
+  .skp-group > summary .ic, .bar > span, .chev, .row, .sess-row, .over-opt, .sess-copy, .hist-row, .hist-cont, .hist-proj, .hist-catbody, .hist-opt, .hist-list, .icon-btn, .seg-btn, .menu-item, .set-tab, .link-btn, .tag-btn, .email-btn, .btn, .chip-btn, .disabled-resume, .set-link .ic, .dialog, .dialog[open], .dialog::backdrop, .tab, .tab::before, .tab .ic, .hp-status { transition: none; }
   .sc-tab.enter, .sc-file.enter, .sc-now > *, .sc-jump, .sc-in, .sc-asks { animation: none; }
   .sc-tab, .sc-box, .sc-offer, .sc-drop, .sc-file-img, .sc-file-bar, .sc-did, button.sc-step-go, .sc-step-go .ic { transition: none; }
   .btn.sc-jump:active:not(:disabled) { transform: translateX(-50%); }
-  :is(.btn, .icon-btn, .seg-btn, .set-tab, .chip-btn):active:not(:disabled), .set-link:hover .ic, .dialog:not([open]) { transform: none; }
+  :is(.btn, .icon-btn, .seg-btn, .set-tab, .chip-btn, .disabled-resume):active:not(:disabled), .set-link:hover .ic, .dialog:not([open]) { transform: none; }
 }
 `

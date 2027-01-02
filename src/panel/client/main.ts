@@ -56,6 +56,7 @@ const ui = {
   copiedTimer: null,
   resetRef: null,
   refreshRef: null,
+  disablingTarget: null,
   appNew: null,
   highlight: null,
   fade: true,
@@ -5563,16 +5564,21 @@ async function undoDisable(undo) {
   }
 }
 async function toggleDisable(target, disable, label) {
-  if (BOOT.readOnly) return
+  if (BOOT.readOnly || ui.disablingTarget === target) return
+  ui.disablingTarget = target
+  renderAccounts()
   try {
     const r = await api('/api/disabled', { target, disable })
     S.state.disabled = r.disabled || {}
+    ui.disablingTarget = null
     renderDisplayed()
     toast(t(disable ? 'disable.pausedToast' : 'disable.resumedToast', { target: label }), {
       action: r.undo ? { label: t('order.undo'), run: () => undoDisable(r.undo) } : null,
     })
     load({ silent: true })
   } catch (e) {
+    ui.disablingTarget = null
+    renderAccounts()
     toast(t('disable.failed', { msg: e.message }), { kind: 'fail' })
   }
 }
@@ -5608,6 +5614,23 @@ function disabledBar() {
   )
   if (!fams.length && !accEntries.length) return null
   const apiActiveCounts = {}
+  const resumeBtn = (target, label) => {
+    if (BOOT.readOnly) return null
+    const busy = ui.disablingTarget === target
+    return h(
+      'button',
+      {
+        class: 'disabled-resume',
+        type: 'button',
+        disabled: busy,
+        'aria-busy': busy ? 'true' : null,
+        onclick: () => toggleDisable(target, false, label),
+      },
+      icon('play'),
+      t('disable.resumeBtn'),
+    )
+  }
+  const itemCls = 'disabled-item' + (BOOT.readOnly ? ' is-readonly' : '')
   const chips = fams
     .map((fam) => {
       const title = family(fam).title
@@ -5623,37 +5646,21 @@ function disabledBar() {
           : t('disable.subsOnly')
       return h(
         'span',
-        { class: 'disabled-item', 'data-key': 'dis-fam:' + fam },
-        h('span', { class: 'mono' }, title),
+        { class: itemCls, 'data-key': 'dis-fam:' + fam },
+        badge(fam, 'xs'),
+        h('span', { class: 'disabled-item-name' }, title),
         h('span', { class: 'disabled-item-meta' }, meta),
-        BOOT.readOnly
-          ? null
-          : h(
-              'button',
-              { class: 'btn btn-sm', type: 'button', onclick: () => toggleDisable(fam, false, title) },
-              icon('play'),
-              t('disable.resumeBtn'),
-            ),
+        resumeBtn(fam, title),
       )
     })
     .concat(
       accEntries.map((item) =>
         h(
           'span',
-          { class: 'disabled-item', 'data-key': 'dis-acc:' + item.ref },
-          h('span', { class: 'mono' }, item.ref),
-          BOOT.readOnly
-            ? null
-            : h(
-                'button',
-                {
-                  class: 'btn btn-sm',
-                  type: 'button',
-                  onclick: () => toggleDisable(item.ref, false, item.ref),
-                },
-                icon('play'),
-                t('disable.resumeBtn'),
-              ),
+          { class: itemCls, 'data-key': 'dis-acc:' + item.ref },
+          badge(item.fam, 'xs'),
+          h('span', { class: 'disabled-item-name mono' }, item.ref),
+          resumeBtn(item.ref, item.ref),
         ),
       ),
     )
@@ -5667,6 +5674,7 @@ function disabledBar() {
         accEntries.map((x) => x.ref).join(','),
         JSON.stringify(d.keep || {}),
         JSON.stringify(apiActiveCounts),
+        ui.disablingTarget || '',
         BOOT.readOnly,
         lang,
       ]),
